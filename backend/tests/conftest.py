@@ -14,11 +14,12 @@ pytest_plugins = ["pytester"]
 #: two-device transfer files (named ``*peersync*``), ``sync`` the other replica-sync files (named
 #: ``*sync*``), ``stores`` the other store files (named ``*store*``), ``scenes`` the other scene files
 #: (named ``*scene*``), ``app`` the browser app's files (named ``test_app*``, or ``*_page*`` for a page's own
-#: tests), and ``rest`` every other file.
+#: tests), and ``rest`` every other file. The app and rest groups each have an earlier and later
+#: shard, split by filename to keep both groups within the CI job budget.
 #: Each file belongs to exactly one shard by its name, so together they always run the whole suite;
-#: unset runs everything. Several shards joined by ``+`` run in one job (macOS runs the suite in two).
+#: unset runs everything. Several shards joined by ``+`` run in one job.
 SHARDS = ("store-explorations", "deletion-explorations", "explorations", "sync", "peersync", "stores", "scenes",
-          "app", "rest")
+          "app", "app-late", "rest", "rest-late")
 
 
 def is_exploration(name: str) -> bool:
@@ -42,7 +43,9 @@ def shard_of(name: str) -> str:
         return "stores"
     if "scene" in name:
         return "scenes"
-    return "app" if name.startswith("test_app") or "_page" in name else "rest"
+    if name.startswith("test_app") or "_page" in name:
+        return "app" if name < "test_app_play.py" else "app-late"
+    return "rest" if name < "test_j" else "rest-late"
 
 
 def asked_shards() -> tuple[str, ...]:

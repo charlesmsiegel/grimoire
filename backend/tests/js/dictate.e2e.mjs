@@ -79,7 +79,8 @@ test("a dictated draft with a spoken correction is editable, and nothing is post
   await until(() => strip() && byText(strip(), "button", "Dictate").length, 15000, "ready to dictate");
   assert.ok(strip().textContent.includes("Nothing is posted until you press Post."));
   assert.ok(strip().textContent.includes("Listens for English (US)."));
-  const composer = () => main.querySelector("div.chat-composer").querySelector("textarea");
+  const composerBox = () => main.querySelector("div.chat-composer");
+  const composer = () => composerBox().querySelector("textarea");
   const note = () => strip().querySelector("div.chat-dictate-note").textContent;
   assert.equal(microphone.opened, 0, "the microphone is not opened before Dictate");
 
@@ -109,8 +110,12 @@ test("a dictated draft with a spoken correction is editable, and nothing is post
 
   // the invented name is the player's to spell: the draft is theirs to edit
   type(composer(), "We meet Quillon at the west gate");
-  const post = byText(main.querySelector("div.chat-composer"), "button", "Post")[0];
-  await until(() => !post.disabled, 15000, "Post");
+  // The mounted composer can accept dictation before the scene has loaded and posting is ready.
+  const post = await until(() => {
+    const box = composerBox();
+    if (!box.querySelector("label").textContent.includes("Playing ")) return null;
+    return byText(box, "button", "Post").find((button) => !button.disabled);
+  }, 15000, "the loaded chat with Post ready");
   post.click();
   await until(() => composer().value === "", 30000, "the composer cleared by the post");
   const after = await call("open", { chat: CHAT });
