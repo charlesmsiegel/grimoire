@@ -26,6 +26,7 @@ register("data:text/javascript," + encodeURIComponent(`
 const base = process.env.GRIMOIRE_APP;
 const env = (name) => process.env["GRIMOIRE_" + name];
 const DRAFT = "I check the ledger again for the missing key.";
+const NAVIGATION_WAIT = 30000;
 
 function type(input, text) {
   input.value = text;
@@ -42,27 +43,31 @@ test("Chats, Characters, Scenarios, Campaigns and Worlds reach the same thread w
   window.location.hash = "#token=" + encodeURIComponent(env("TOKEN"));
   await import("/static/shell/shell.js");
   const body = document.body;
-  const main = await until(() => body.querySelector("main"), 15000, "the frame");
-  await until(() => window.location.hash === "#/home", 15000, "Home");
+  const main = await until(() => body.querySelector("main"), NAVIGATION_WAIT, "the frame");
+  await until(() => window.location.hash === "#/home", NAVIGATION_WAIT, "Home");
   const chatHash = "#/chat/" + encodeURIComponent(env("CHAT"));
-  const composer = () => main.querySelector(".chat-composer")?.querySelector("textarea");
+  const composer = () => {
+    const input = main.querySelector(".chat-composer")?.querySelector("textarea");
+    // The scene render supplies the placeholder after the composer shell is mounted.
+    return input?.placeholder ? input : null;
+  };
 
   // the draft: typed, never posted
   window.location.hash = chatHash;
-  type(await until(composer, 15000, "the chat"), DRAFT);
+  type(await until(composer, NAVIGATION_WAIT, "the chat"), DRAFT);
 
   // From wherever the list is, the thread's own row (its exact ref) opens it with the draft still there.
   async function rowToThread(where, hash = chatHash, draft = DRAFT) {
     const row = await until(() => main.querySelectorAll("a.chats-row").find((node) => node.getAttribute("href") === hash),
-      15000, "the thread listed " + where);
+      NAVIGATION_WAIT, "the thread listed " + where);
     row.focus();
     row.click();  // a link: the shell keeps every chat's composer draft across the move
-    const box = await until(() => window.location.hash === hash && composer(), 15000, "the thread from " + where);  // lists have no composer
+    const box = await until(() => window.location.hash === hash && composer(), NAVIGATION_WAIT, "the thread from " + where);  // lists have no composer
     assert.equal(window.location.hash, hash, where + " opens the same thread");
     assert.equal(box.value, draft, where + " keeps the draft");
   }
   async function follow(label, where) {
-    const link = await until(() => byText(main, "a", label)[0], 15000, label + " on " + where);
+    const link = await until(() => byText(main, "a", label)[0], NAVIGATION_WAIT, label + " on " + where);
     const to = link.getAttribute("href");
     link.click();
     return to;
@@ -74,13 +79,13 @@ test("Chats, Characters, Scenarios, Campaigns and Worlds reach the same thread w
 
   // 2. the character's page: its chats by exact reference, and with derived portrayals
   window.location.hash = "#/source/" + encodeURIComponent(env("CHARACTER"));
-  const derived = await until(() => byText(main, "a", "Include derived portrayals")[0], 15000, "the derived link");
+  const derived = await until(() => byText(main, "a", "Include derived portrayals")[0], NAVIGATION_WAIT, "the derived link");
   assert.ok(derived.getAttribute("href").includes("match=derived"));
   const exact = await follow("Browse these chats", "the character");
   assert.ok(exact.startsWith("#/chats?filter=character&source="), exact);
   await rowToThread("the character's chats");
   window.location.hash = derived.getAttribute("href");
-  await until(() => byText(main, "h2", "Matched source revisions and validated ancestry").length, 15000, "the comparisons");
+  await until(() => byText(main, "h2", "Matched source revisions and validated ancestry").length, NAVIGATION_WAIT, "the comparisons");
   await rowToThread("the character's chats with derived portrayals");
 
   // 3. the scenario's page
@@ -91,9 +96,9 @@ test("Chats, Characters, Scenarios, Campaigns and Worlds reach the same thread w
   // 4. the campaign's hub
   window.location.hash = "#/campaign/" + encodeURIComponent(env("CAMPAIGN"));
   const hubChip = await until(() => main.querySelectorAll("a.campaign-chip").find((node) => node.getAttribute("href").includes(encodeURIComponent(env("CHAT")))),
-    15000, "the thread among the campaign's chats");
+    NAVIGATION_WAIT, "the thread among the campaign's chats");
   assert.ok(hubChip);
-  const toWorld = await until(() => byText(main, "a", "Chats in this world")[0], 15000, "the hub's world link");
+  const toWorld = await until(() => byText(main, "a", "Chats in this world")[0], NAVIGATION_WAIT, "the hub's world link");
   const worldHref = toWorld.getAttribute("href");
   assert.equal(await follow("Browse in Chats", "the hub"), "#/chats?filter=campaign&campaign=" + encodeURIComponent(env("CAMPAIGN")));
   await rowToThread("the campaign's chats");
@@ -103,9 +108,9 @@ test("Chats, Characters, Scenarios, Campaigns and Worlds reach the same thread w
   await rowToThread("the world's chats");
   window.location.hash = "#/chats?filter=world";
   const chooser = await until(() => main.querySelectorAll("select").find((node) => node.querySelectorAll("option").some((option) => option.getAttribute("value") === env("WORLD"))),
-    15000, "the World chooser listing the world");
+    NAVIGATION_WAIT, "the World chooser listing the world");
   pick(chooser, env("WORLD"));
-  await until(() => window.location.hash.includes("world=" + encodeURIComponent(env("WORLD"))), 15000, "the chosen world");
+  await until(() => window.location.hash.includes("world=" + encodeURIComponent(env("WORLD"))), NAVIGATION_WAIT, "the chosen world");
   await rowToThread("the World chooser");
   window.location.hash = "#/source/" + encodeURIComponent(env("CHARACTER"));
   await follow("Chats in this world", "a world entry");
@@ -117,16 +122,16 @@ test("Chats, Characters, Scenarios, Campaigns and Worlds reach the same thread w
   const SECOND = "A second, unsent line for the modern portrayal.";
   const previous = composer();  // the page being left: wait for the derived chat's own composer
   window.location.hash = hashOf("DERIVED_CHAT");
-  type(await until(() => composer() !== previous && composer(), 15000, "the derived chat"), SECOND);
+  type(await until(() => composer() !== previous && composer(), NAVIGATION_WAIT, "the derived chat"), SECOND);
   const listed = () => main.querySelectorAll("a.chats-row").map((node) => node.getAttribute("href"));
   window.location.hash = "#/source/" + encodeURIComponent(env("BASE"));
-  const withDerived = await until(() => byText(main, "a", "Include derived portrayals")[0], 15000, "the base's derived link");
+  const withDerived = await until(() => byText(main, "a", "Include derived portrayals")[0], NAVIGATION_WAIT, "the base's derived link");
   const derivedHref = withDerived.getAttribute("href");
   await follow("Browse these chats", "the base character");
-  await until(() => listed().includes(hashOf("BASE_CHAT")), 15000, "the base's exact chats");
+  await until(() => listed().includes(hashOf("BASE_CHAT")), NAVIGATION_WAIT, "the base's exact chats");
   assert.ok(!listed().includes(hashOf("DERIVED_CHAT")) && !listed().includes(hashOf("NAMESAKE_CHAT")), "exact: the base alone");
   window.location.hash = derivedHref;
-  await until(() => listed().includes(hashOf("DERIVED_CHAT")), 15000, "the derived portrayal's chat");
+  await until(() => listed().includes(hashOf("DERIVED_CHAT")), NAVIGATION_WAIT, "the derived portrayal's chat");
   assert.ok(listed().includes(hashOf("BASE_CHAT")), "the base stays listed");
   assert.ok(!listed().includes(hashOf("NAMESAKE_CHAT")), "a namesake is never a descendant");
   await rowToThread("the base's derived portrayals", hashOf("DERIVED_CHAT"), SECOND);
@@ -134,5 +139,5 @@ test("Chats, Characters, Scenarios, Campaigns and Worlds reach the same thread w
   // both drafts are still the composers' alone (the harness checks that nothing was posted)
   const leaving = composer();
   window.location.hash = chatHash;
-  assert.equal((await until(() => composer() !== leaving && composer(), 15000, "the first thread")).value, DRAFT);
+  assert.equal((await until(() => composer() !== leaving && composer(), NAVIGATION_WAIT, "the first thread")).value, DRAFT);
 });

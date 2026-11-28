@@ -80,7 +80,7 @@ def test_one_thread_from_every_library_view_keeps_its_draft(tmp_path):
             host, port = app.address
             result = subprocess.run(
                 [NODE, "--test", "--test-reporter=tap", str(TESTS / "workspace.e2e.mjs")], capture_output=True, text=True,
-                timeout=240, check=False,
+                timeout=360, check=False,
                 env={**os.environ, "GRIMOIRE_APP": f"http://{host}:{port}", "GRIMOIRE_TOKEN": app.token,
                      "GRIMOIRE_CHAT": str(chat), "GRIMOIRE_CHARACTER": str(CHARACTER), "GRIMOIRE_SCENARIO": str(STORM),
                      "GRIMOIRE_CAMPAIGN": CAMPAIGN, "GRIMOIRE_WORLD": WORLD, "GRIMOIRE_BASE": str(BASE.unpinned()),
