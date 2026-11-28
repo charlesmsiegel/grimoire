@@ -84,7 +84,7 @@ def test_shards_joined_by_plus_run_together_and_a_wrong_name_is_refused():
         assert result.returncode != 0 and "GRIMOIRE_TEST_SHARD" in result.stderr + result.stdout, wrong
 
 
-def _compat_cells() -> list[tuple[str, str, str | None]]:
+def _compat_cells() -> list[tuple[str, str, str | None, int | None]]:
     """The compat matrix's cells, read structurally (no YAML dependency): the ``os`` x ``python`` x
     ``shard`` product, and one cell per ``include`` entry. Each entry must name an OS outside the
     product, so that GitHub adds it as a cell of its own rather than merging it into the product's."""
@@ -93,25 +93,28 @@ def _compat_cells() -> list[tuple[str, str, str | None]]:
     matrix = compat[compat.index("      matrix:\n"):compat.index("    steps:")]
     assert not re.search(r"""(?m)^[ \t]+['"]?exclude['"]?[ \t]*:""", matrix), "compat matrix excludes cells"
     product, _, include = matrix.partition("        include:\n")
+    assert not re.search(r"""(?m)^[ \t]+['"]?timeout['"]?[ \t]*:""", product), "timeout is a compat matrix axis"
     dimensions = {key: [value.strip().strip('"') for value in values.split(",")]
                   for key, values in re.findall(r"\n        (os|python|shard): \[(.+?)\]", product)}
-    cells = [(os_name, python, shard) for os_name in dimensions["os"] for python in dimensions["python"]
+    cells = [(os_name, python, shard, None) for os_name in dimensions["os"] for python in dimensions["python"]
              for shard in dimensions.get("shard", [None])]
-    for os_name, body in re.findall(r"- os: (\S+)\n((?:\s+\w+: .+\n)*)", include):
+    for os_name, body in re.findall(r"^ {10}- os: (\S+)\n((?:^ {12}.+\n)*)", include, re.MULTILINE):
         assert os_name not in dimensions["os"], f"an include entry for {os_name} would merge into the product"
         python = re.search(r'python: "([\d.]+)"', body)
         shard = re.search(r"shard: (\S+)", body)
-        cells.append((os_name, python.group(1), shard.group(1) if shard else None))
+        timeout = re.search(r"""(?m)^ {12}['"]?timeout['"]?[ \t]*:[ \t]*(\S+)""", body)
+        cells.append((os_name, python.group(1), shard.group(1) if shard else None,
+                      int(timeout.group(1)) if timeout else None))
     return cells
 
 
 def test_the_workflow_runs_every_shard_on_every_sharded_os():
     """Every OS and Python runs each shard exactly once, and the compat job passes the shard on."""
     cells = _compat_cells()
-    assert len(cells) == len(set(cells))
-    runs: dict[tuple[str, str], list[str | None]] = {}
+    assert len(cells) == len({cell[:3] for cell in cells})
+    runs: dict[tuple[str, str], list[str]] = {}
     jobs: dict[tuple[str, str], list[str]] = {}
-    for os_name, python, shard in cells:
+    for os_name, python, shard, _ in cells:
         assert shard is not None, f"{os_name} py{python} runs the whole suite in one job"
         runs.setdefault((os_name, python), []).extend(shard.split("+"))
         jobs.setdefault((os_name, python), []).append(shard)
@@ -128,6 +131,18 @@ def test_the_workflow_runs_every_shard_on_every_sharded_os():
     compat = text[text.index("\n  compat:"):]
     step = compat[compat.index("run: python -m pytest"):]
     assert re.match(r"run: python -m pytest backend/tests -q\n\s+env:\n\s+GRIMOIRE_TEST_SHARD: \$\{\{ matrix.shard \}\}", step)
+
+
+def test_the_workflow_applies_only_the_bounded_windows_timeout_overrides():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    domain_at, voice_at, compat_at = (text.index(f"\n  {name}:") for name in ("domain", "voice", "compat"))
+    assert "\n    timeout-minutes: 30\n" in text[domain_at:voice_at]
+    assert "\n    timeout-minutes: 20\n" in text[voice_at:compat_at]
+    assert "\n    timeout-minutes: ${{ matrix.timeout || 30 }}\n" in text[compat_at:], "compat does not apply the cell timeout"
+    overrides = {(os_name, python, shard): timeout for os_name, python, shard, timeout in _compat_cells()
+                 if timeout is not None}
+    assert overrides == {("windows-latest", "3.11", "app-late"): 45,
+                         ("windows-latest", "3.11", "rest-late"): 45}, "unexpected compat timeout overrides"
 
 
 def test_the_domain_job_runs_every_shard_once():
@@ -159,3 +174,17 @@ def test_the_workflow_validation_refuses_excluded_cells(job, excluded, validate,
     monkeypatch.setattr(sys.modules[__name__], "WORKFLOW", modified)
     with pytest.raises(AssertionError, match=message):
         validate()
+
+
+def test_the_workflow_validation_rejects_unused_and_misplaced_timeouts(tmp_path, monkeypatch):
+    text = WORKFLOW.read_text(encoding="utf-8")
+    modified = tmp_path / "ci.yml"
+    monkeypatch.setattr(sys.modules[__name__], "WORKFLOW", modified)
+    modified.write_text(text.replace("${{ matrix.timeout || 30 }}", "30"), encoding="utf-8")
+    with pytest.raises(AssertionError, match="compat does not apply the cell timeout"):
+        test_the_workflow_applies_only_the_bounded_windows_timeout_overrides()
+    moved = text.replace("shard: app-late\n            timeout: 45\n", "shard: app-late\n")
+    moved = moved.replace("shard: app\n", "shard: app\n            timeout: 45\n")
+    modified.write_text(moved, encoding="utf-8")
+    with pytest.raises(AssertionError, match="unexpected compat timeout overrides"):
+        test_the_workflow_applies_only_the_bounded_windows_timeout_overrides()
