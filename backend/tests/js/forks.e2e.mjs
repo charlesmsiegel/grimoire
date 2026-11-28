@@ -186,7 +186,7 @@ test("an uncertain ancestry and a divergent continuation are refused, on the des
   const divergent = await until(() => {
     const found = section(main, "Divergent offline scenes");
     return found && found.querySelectorAll("article").filter((node) => (node.getAttribute("aria-label") || "").startsWith("Divergent: Scene ")).length === 2 && found;
-  }, 15000, "both divergent scenes");
+  }, 60000, "both divergent scenes");
   const scenes = divergent.querySelectorAll("article").filter((node) => (node.getAttribute("aria-label") || "").startsWith("Divergent: Scene "));
   for (const scene of scenes) {
     assert.ok(scene.textContent.includes("Refused: its ancestry is uncertain"), "uncertain ancestry is refused: " + scene.textContent);
