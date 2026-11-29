@@ -11,9 +11,10 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
+from grimoire.principals import is_human, is_valid_principal
+
 from .resource import ResourcePath
 
-_PRINCIPAL = re.compile(r"[a-z0-9][a-z0-9:_.-]{0,63}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -41,15 +42,6 @@ class Reason(StrEnum):
 
 _ORDER = tuple(Permission)
 CONSEQUENTIAL = frozenset({Permission.APPLY, Permission.EXECUTE})
-
-
-def is_valid_principal(value: object) -> bool:
-    return (type(value) is str and _PRINCIPAL.fullmatch(value) is not None
-            and not value.endswith(":"))
-
-
-def is_human(principal: str) -> bool:
-    return is_valid_principal(principal) and principal.startswith("human:")
 
 
 def payload_digest(payload: bytes) -> str:

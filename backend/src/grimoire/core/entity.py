@@ -18,8 +18,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import ClassVar, Literal, Protocol
 
+from grimoire.principals import is_human
+
+from .abilities import MAX_ABILITIES, Abilities, Ability
 from .facets import Agent, Communicative, Durable, Facet, FacetBundle, FacetError, FacetSet, Portable
-from .identity import InstanceRef, SourceRef, validate_segment
+from .identity import ChatRef, InstanceRef, SourceRef, validate_segment
 from .index import DefinitionIndex
 from .json_value import JsonObject, JsonValueError, freeze_object
 from .model import CampaignActor, CharacterDefinition
@@ -30,6 +33,8 @@ NATURES = frozenset({"individual", "template"})
 #: Keys an ``extras`` mapping may never use: the envelope owns the address and schema.
 ADDRESS_KEYS = frozenset({"ref", "address", "source_id", "campaign_id", "schema",
                           "kind", "entity_id", "instance_id", "revision"})
+GROWTH_KEY = "personal_growth"
+HISTORY_MAX = 4000
 
 
 class EntityError(ValueError):
@@ -157,6 +162,27 @@ class Individuality:
 
 
 @dataclass(frozen=True, slots=True)
+class LearnedAbility:
+    """A campaign actor's ability and the human decision that recorded its learning."""
+
+    ability: Ability
+    history: str
+    chat: ChatRef
+    by: str
+    audience: Literal["table", "director"]
+
+    def __post_init__(self) -> None:
+        if type(self.ability) is not Ability or type(self.chat) is not ChatRef:
+            raise _invalid("learning needs an Ability and the exact ChatRef")
+        if type(self.history) is not str or not self.history.strip() or len(self.history) > HISTORY_MAX:
+            raise _invalid(f"training history needs 1 to {HISTORY_MAX} characters of nonempty text")
+        if not is_human(self.by):
+            raise _invalid("learning recorder must identify a human principal")
+        if type(self.audience) is not str or self.audience not in ("table", "director"):
+            raise _invalid("learning audience must be table or director")
+
+
+@dataclass(frozen=True, slots=True)
 class EntityInstance:
     """One individual in one campaign, whoever controls it."""
 
@@ -168,6 +194,7 @@ class EntityInstance:
     state: tuple[StateValue, ...] = ()
     extras: JsonObject = JsonObject()
     individuality: Individuality | None = None
+    learned: tuple[LearnedAbility, ...] = ()
 
     FIELDS: ClassVar[frozenset[str]] = frozenset({"source", "local_name", "added", "replaced", "state",
                                                  "individuality"})
@@ -192,6 +219,22 @@ class EntityInstance:
         object.__setattr__(self, "extras", _extras(self.extras, self.FIELDS))
         if self.individuality is not None:
             _check_individuality(self)
+        learned = _learned(self.learned, self.ref.campaign_id)
+        if learned and GROWTH_KEY in self.extras:
+            raise EntityError("existing personal_growth data occupies the learning field", "growth_slot_occupied")
+        object.__setattr__(self, "learned", learned)
+
+
+def _learned(values: object, campaign: str) -> tuple[LearnedAbility, ...]:
+    if not isinstance(values, (list, tuple)):
+        raise _invalid("learned abilities must be a list or tuple")
+    if len(values) > MAX_ABILITIES:
+        raise _invalid(f"more than {MAX_ABILITIES} learned abilities")
+    if any(type(entry) is not LearnedAbility or entry.chat.campaign_id != campaign for entry in values):
+        raise _invalid("every learning entry must belong to the instance's campaign")
+    if len({entry.ability.id for entry in values}) != len(values):
+        raise EntityError("a learned ability id appears twice", "duplicate_ability")
+    return tuple(values)
 
 
 def _check_individuality(instance: EntityInstance) -> None:
@@ -287,6 +330,13 @@ def _compose(traits: Iterable[Facet], instance: EntityInstance) -> tuple[FacetSe
                               "added_shadows_trait")
         chosen[facet.name] = (facet, "added")
     try:
+        if instance.learned:
+            if Agent.name not in chosen:
+                raise EntityError("learned abilities require an effective agent", "not_agent")
+            original, origin = chosen.get(Abilities.name, (Abilities(), "added"))
+            assert isinstance(original, Abilities)
+            learned = tuple(entry.ability for entry in instance.learned)
+            chosen[Abilities.name] = replace(original, abilities=original.abilities + learned), origin
         facets = FacetSet(tuple(facet for facet, _ in chosen.values()))
     except FacetError as error:
         raise EntityError(str(error), error.reason) from None

@@ -77,6 +77,8 @@ ADAPTERS = frozenset({"grimoire.adjudicationstore", "grimoire.app", "grimoire.ar
                       "grimoire.evidencestore", "grimoire.graphstore", "grimoire.holdingstore", "grimoire.imagestore",
                       # Inference orchestration owns runtime/provider calls and replay locks.
                       "grimoire.actor_inference", "grimoire.ensemble",
+                      # Character learning (089) reviews and writes the native actor through the store.
+                      "grimoire.character_growth",
                       "grimoire.import_v1", "grimoire.investigationstore", "grimoire.judgepanel", "grimoire.ledgers", "grimoire.library", "grimoire.mechanicsstore", "grimoire.mediaapi", "grimoire.migrate_v1",
                       "grimoire.memorystore", "grimoire.rollstore", "grimoire.rumorledger", "grimoire.rumorstore", "grimoire.narration_review", "grimoire.obstaclestore", "grimoire.offscreen", "grimoire.offscreenstore", "grimoire.partystore", "grimoire.peersync", "grimoire.possessionstore", "grimoire.providers",
                       "grimoire.play", "grimoire.preparation", "grimoire.quickstart", "grimoire.rebasestore", "grimoire.reviewapi",
@@ -111,6 +113,7 @@ class PurePackage:
 
 
 PURE_PACKAGES = (
+    PurePackage("grimoire.principals", ("grimoire.principals",)),
     # Authored mechanics modules (086): validation, sheets and recorded-dice grading; drafts and revisions are
     # the adapter ``grimoire.mechanicsstore``.
     PurePackage("grimoire.mechanics", ("grimoire.mechanics",)),
@@ -118,7 +121,8 @@ PURE_PACKAGES = (
     PurePackage("grimoire.rulesets", ("grimoire.rulesets", "grimoire.core"),
                 never_import=("grimoire.core.inference",)),
     # The fiction domain. `core.inference` is a separate vocabulary that core does not import.
-    PurePackage("grimoire.core", ("grimoire.core",), never_import=("grimoire.core.inference",)),
+    PurePackage("grimoire.core", ("grimoire.core", "grimoire.principals"),
+                never_import=("grimoire.core.inference",)),
     PurePackage("grimoire.core.inference", ("grimoire.core.inference",)),
     PurePackage("grimoire.intent", ("grimoire.intent",)),
     # Pure continuity graph and provenance values; native JSON/envelope codecs live in continuitywire.
@@ -178,7 +182,7 @@ PURE_PACKAGES = (
     PurePackage("grimoire.obstacles", ("grimoire.obstacles", "grimoire.adjudication", "grimoire.core",
                                        "grimoire.graph", "grimoire.holdings"),
                 never_import=("grimoire.core.inference",)),
-    PurePackage("grimoire.security", ("grimoire.security",)),
+    PurePackage("grimoire.security", ("grimoire.security", "grimoire.principals")),
     # Tags, pins and saved filters: values, tag rules and codec; the files are the adapter ``grimoire.shelfstore``.
     PurePackage("grimoire.shelf", ("grimoire.shelf", "grimoire.core"), never_import=("grimoire.core.inference",)),
     # Voice performance (083): the casting, the plan of a chat's accepted text and its rendering through an engine it

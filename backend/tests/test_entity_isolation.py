@@ -57,7 +57,8 @@ ALLOWED = {
     "facet_errors": set(),
     "abilities": {"facet_errors", "identity", "json_value"},
     "facets": {"abilities", "facet_errors", "identity", "json_value"},
-    "entity": {"facets", "identity", "index", "json_value", "model"},
+    # 089's instance history retains structured Ability values, with the same pure validation as its facets.
+    "entity": {"abilities", "facets", "identity", "index", "json_value", "model"},
     "roster": {"authority", "entity", "identity", "index", "model"},
     "entity_codec": {"abilities", "entity", "facets", "identity", "json_value"},
     "ability_use": {"abilities", "entity", "facets", "identity"},
@@ -74,6 +75,8 @@ def test_entity_modules_import_only_their_allowlist(name):
         if isinstance(node, ast.ImportFrom) and node.level == 1:
             siblings.add(node.module)
         elif isinstance(node, ast.ImportFrom):
+            if name == "entity" and node.module == "grimoire.principals" and node.level == 0:
+                continue
             stdlib.add(node.module.split(".")[0])
         elif isinstance(node, ast.Import):
             stdlib |= {alias.name.split(".")[0] for alias in node.names}

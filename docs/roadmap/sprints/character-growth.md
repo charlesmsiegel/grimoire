@@ -1,5 +1,7 @@
 # Persistent Character Growth and Advancement
 
+**Status:** The first slice records a fictional ability and its training history on one campaign actor through the [growth commands](../../ENTITIES.md#personal-growth-089). The native proof teaches two individuals of the same species different abilities and reopens their campaign with the shared species and prior scene intact. Priced progression, evolution, generational play and the growth UI remain later milestones.
+
 **Outcome:** Characters develop distinct abilities, injuries, habits and relationships over years of play while retaining identity.
 
 ## Scope
