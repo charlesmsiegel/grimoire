@@ -67,8 +67,8 @@ from . import attitudes, transfer  # noqa: E402 -- 116: a chat copied into anoth
 
 ADAPTERS = tuple(sorted((*ADAPTERS, attitudes.ADAPTER, transfer.ADAPTER), key=lambda adapter: adapter.name))
 
-from . import growth
+from . import encounter, growth
 
-ADAPTERS = tuple(sorted((*ADAPTERS, growth.ADAPTER), key=lambda adapter: adapter.name))
+ADAPTERS = tuple(sorted((*ADAPTERS, encounter.ADAPTER, growth.ADAPTER), key=lambda adapter: adapter.name))
 
 __all__ = ["ADAPTERS"]

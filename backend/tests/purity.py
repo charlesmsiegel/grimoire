@@ -79,6 +79,8 @@ ADAPTERS = frozenset({"grimoire.adjudicationstore", "grimoire.app", "grimoire.ar
                       "grimoire.actor_inference", "grimoire.ensemble",
                       # Character learning (089) reviews and writes the native actor through the store.
                       "grimoire.character_growth",
+                      # Encounter decisions (090) write only through the owning native chat's store transaction.
+                      "grimoire.encounterstore",
                       "grimoire.import_v1", "grimoire.investigationstore", "grimoire.judgepanel", "grimoire.ledgers", "grimoire.library", "grimoire.mechanicsstore", "grimoire.mediaapi", "grimoire.migrate_v1",
                       "grimoire.memorystore", "grimoire.rollstore", "grimoire.rumorledger", "grimoire.rumorstore", "grimoire.narration_review", "grimoire.obstaclestore", "grimoire.offscreen", "grimoire.offscreenstore", "grimoire.partystore", "grimoire.peersync", "grimoire.possessionstore", "grimoire.providers",
                       "grimoire.play", "grimoire.preparation", "grimoire.quickstart", "grimoire.rebasestore", "grimoire.reviewapi",
@@ -114,6 +116,8 @@ class PurePackage:
 
 PURE_PACKAGES = (
     PurePackage("grimoire.principals", ("grimoire.principals",)),
+    PurePackage("grimoire.encounters", ("grimoire.encounters", "grimoire.core.identity", "grimoire.principals",
+                                       "grimoire.rolls", "grimoire.rulesets")),
     # Authored mechanics modules (086): validation, sheets and recorded-dice grading; drafts and revisions are
     # the adapter ``grimoire.mechanicsstore``.
     PurePackage("grimoire.mechanics", ("grimoire.mechanics",)),
