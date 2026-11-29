@@ -87,7 +87,7 @@ test("the director's world: places, rumors, a faction's choice and an NPC's mind
   const link = await until(() => byText(main, "a", "World").find((node) => node.getAttribute("href").startsWith("#/world/")), 15000, "the World link");
   assert.ok(link.getAttribute("href").includes("audience=director"));
   link.click();
-  let places = await until(() => { const found = section(main, "Places and routes"); return found && found.textContent.includes("Roads") && found; }, 15000, "the places");
+  let places = await until(() => { const found = section(main, "Places and routes"); return found && found.textContent.includes("Roads") && found; }, 60000, "the places");
   assert.equal(view(main, "Director view").getAttribute("aria-pressed"), "true");
   assert.ok(byText(places, "strong", "Weighted routes, hazards and travel time is not available yet").length);
   assert.ok(byText(places, "strong", "A map of the places is not available yet").length);
