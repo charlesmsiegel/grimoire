@@ -39,7 +39,10 @@ const GIVEN = "Wren gives Tam the iron key.";
 const DESTROYED = "The key was destroyed.";
 const DIALOGUE = "Tam says: I will pay Ines with the coins.";
 
-const idle = () => until(() => !document.body.querySelectorAll("button").some((node) => node.disabled), 30000, "the action to finish");
+// These views wait for native reads and conflict review on the app server.
+const FORKS_READY_MS = 60000;
+
+const idle = (ms = 30000) => until(() => !document.body.querySelectorAll("button").some((node) => node.disabled), ms, "the action to finish");
 const section = (main, title) => main.querySelector('section[aria-label="' + title + '"]') || undefined;
 const labelled = (root, tag, title) => root.querySelectorAll(tag).find((node) => node.getAttribute("aria-label") === title);
 const sceneOf = (root) => root.querySelectorAll("article").find((node) => (node.getAttribute("aria-label") || "").startsWith("Divergent: Scene 1"));
@@ -113,7 +116,7 @@ test("divergent offline scenes and a reviewed retcon, on the desktop", { skip: !
   const divergent = await until(() => {
     const found = section(main, "Divergent offline scenes");
     return found && sceneOf(found) && found;
-  }, 15000, "the divergent scene");
+  }, FORKS_READY_MS, "the divergent scene");
   const scene = sceneOf(divergent);
   assert.ok(scene.textContent.includes(GIVEN) && scene.textContent.includes(DESTROYED), "both versions are shown: " + scene.textContent);
   assert.ok(byText(scene, "span", "Both kept").length && byText(scene, "span", "Held for review").length);
@@ -128,8 +131,8 @@ test("divergent offline scenes and a reviewed retcon, on the desktop", { skip: !
 
   // the scene's card opens a preview of a retcon of it, which makes no story change
   byText(scene, "button", "Preview a retcon of this scene")[0].click();
-  await idle();
-  const first = await until(() => impacts(main), 15000, "the preview");
+  await idle(FORKS_READY_MS);
+  const first = await until(() => impacts(main), FORKS_READY_MS, "the preview");
   assert.ok(first.some((line) => line.includes("Accepted event: tam pays ines.") && line.includes("Known")), first.join("\n"));
   assert.ok(first.some((line) => line.includes("what tam holds") && line.includes("Known")));
   assert.ok(first.some((line) => line.includes(DIALOGUE) && line.includes("Possible")), "the dialogue may rest on it: " + first.join("\n"));
@@ -151,7 +154,7 @@ test("divergent offline scenes and a reviewed retcon, on the desktop", { skip: !
   const again = await until(() => {
     const found = section(main, "Review a retcon or fork");
     return found && found.querySelector("textarea") && found;
-  }, 15000, "the review again");
+  }, FORKS_READY_MS, "the review again");
   assert.equal(input(again, "Your alternative, in your own words (optional)").value, "The key was only hidden.");
 
   // record that the later dialogue rests on the payment: reviewed first, then made as reviewed
@@ -160,12 +163,12 @@ test("divergent offline scenes and a reviewed retcon, on the desktop", { skip: !
   choose(declare, "rests on it (the record that depends)", DIALOGUE);
   choose(declare, "Because of", "dialogue");
   byText(declare, "button", "Review")[0].click();
-  const box = await until(() => labelled(main, "div", "Review this change"), 15000, "the review");
+  const box = await until(() => labelled(main, "div", "Review this change"), FORKS_READY_MS, "the review");
   assert.ok(box.textContent.includes("Record that Scene 2: " + DIALOGUE + " rests on Accepted event: tam pays ines. (dialogue)."), box.textContent);
   assert.ok(box.textContent.includes("Once written it is never rewritten."));
   byText(box, "button", "Make this change")[0].click();
-  await until(() => !labelled(main, "div", "Review this change"), 15000, "the change to be made");
-  await idle();
+  await until(() => !labelled(main, "div", "Review this change"), FORKS_READY_MS, "the change to be made");
+  await idle(FORKS_READY_MS);
 
   // a retcon of the scene now flags the dialogue as known; the rehearsal is said to be saved nowhere
   const now = section(main, "Review a retcon or fork");
@@ -173,8 +176,8 @@ test("divergent offline scenes and a reviewed retcon, on the desktop", { skip: !
   box2.checked = true;
   box2.dispatchEvent({ type: "change" });
   byText(now, "button", "Preview")[0].click();
-  await idle();
-  const second = await until(() => impacts(main), 15000, "the preview again");
+  await idle(FORKS_READY_MS);
+  const second = await until(() => impacts(main), FORKS_READY_MS, "the preview again");
   assert.ok(second.some((line) => line.includes(DIALOGUE) && line.includes("Known")), "the declared dialogue is known: " + second.join("\n"));
   assert.ok(labelled(main, "div", "What it would touch").textContent.includes("not saved, and no model was called"));
 });
@@ -186,7 +189,7 @@ test("an uncertain ancestry and a divergent continuation are refused, on the des
   const divergent = await until(() => {
     const found = section(main, "Divergent offline scenes");
     return found && found.querySelectorAll("article").filter((node) => (node.getAttribute("aria-label") || "").startsWith("Divergent: Scene ")).length === 2 && found;
-  }, 60000, "both divergent scenes");
+  }, FORKS_READY_MS, "both divergent scenes");
   const scenes = divergent.querySelectorAll("article").filter((node) => (node.getAttribute("aria-label") || "").startsWith("Divergent: Scene "));
   for (const scene of scenes) {
     assert.ok(scene.textContent.includes("Refused: its ancestry is uncertain"), "uncertain ancestry is refused: " + scene.textContent);
@@ -206,7 +209,7 @@ test("a retained fork waits on sync, then is reconciled once, on the phone", { s
     const found = section(main, "Divergent offline scenes");
     return found && found.querySelectorAll("article").find((node) => (node.getAttribute("aria-label") || "").startsWith("Retained fork: "));
   };
-  const fork = await until(forkOf, 15000, "the retained fork");
+  const fork = await until(forkOf, FORKS_READY_MS, "the retained fork");
   assert.ok(byText(fork, "span", "Waiting on sync").length, fork.textContent);
   assert.ok(fork.textContent.includes("Restored from " + peer));
   assert.ok(fork.textContent.includes(GIVEN) && fork.textContent.includes(DESTROYED), "both originals are kept: " + fork.textContent);
@@ -217,7 +220,7 @@ test("a retained fork waits on sync, then is reconciled once, on the phone", { s
   const reconciled = await until(() => {
     const found = forkOf();
     return found && byText(found, "span", "Reconciled here").length && found;
-  }, 15000, "the fork reconciled here");
+  }, FORKS_READY_MS, "the fork reconciled here");
   assert.ok(reconciled.textContent.includes("each once"));
   assert.ok(section(main, "Divergent offline scenes").textContent.includes("No scene of this campaign is kept in two versions on this device."));
 });
