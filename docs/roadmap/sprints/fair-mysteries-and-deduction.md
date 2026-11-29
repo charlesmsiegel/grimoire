@@ -1,5 +1,7 @@
 # Fair Mysteries, Evidence and Player Deduction
 
+**Status** · Scheduled first-useful slice complete. The synthetic ferry-ledger case proves the fixed culprit and timeline through three independent routes. The player can use an unsuggested suspect's established clue, reopen mid-investigation, and substantiate the deduction. [Native API and acceptance proof](../../MYSTERIES.md)
+
 **Outcome:** Provide solvable mysteries with persistent causes, discoverable evidence and the freedom to investigate along unforeseen routes.
 
 ## Scope and ownership
