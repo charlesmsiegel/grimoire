@@ -77,10 +77,32 @@ export function canRecord(scope = globalThis) {
     && (scope.AudioContext || scope.webkitAudioContext));
 }
 
-// Start recording. At `maxSeconds` the microphone closes by itself and `onlimit` is told. Answers
+export function meanSquare(samples) {
+  let squares = 0;
+  for (const sample of samples) squares += sample * sample;
+  return samples.length ? squares / samples.length : 0;
+}
+
+function pauseAfterSpeech(rate) {
+  const enough = Math.ceil(1.5 * rate);
+  let heard = false;
+  let quiet = 0;
+  return (samples) => {
+    if (meanSquare(samples) >= 0.02 ** 2) {
+      heard = true;
+      quiet = 0;
+    } else if (heard) {
+      quiet += samples.length;
+    }
+    return quiet >= enough;
+  };
+}
+
+// Start recording. At `maxSeconds` the microphone closes by itself and `onlimit` is told.
+// Supplying `onquiet` also closes the recording after audible input and a sustained pause. Answers
 // { stop(): Promise<wav bytes or null>, cancel() }: stop gives the recording (null when nothing was captured);
 // cancel drops it. Either closes the microphone, if it is still open.
-export async function record({ maxSeconds, onlimit, scope = globalThis } = {}) {
+export async function record({ maxSeconds, onlimit, onquiet, cancelled = () => false, scope = globalThis } = {}) {
   const Context = scope.AudioContext || scope.webkitAudioContext;
   // Made and resumed while the press still counts as a gesture: after a slow permission prompt it would start
   // suspended, and no samples would ever arrive.
@@ -107,28 +129,34 @@ export async function record({ maxSeconds, onlimit, scope = globalThis } = {}) {
     })();
     return closing;
   };
-  // the limit closes the microphone here, whatever the page is doing, then tells the page
-  const reached = () => {
+  // An automatic boundary closes the microphone here before telling the page.
+  const reached = (notify) => {
     if (!open) return;
     close();
-    if (onlimit) { const tell = onlimit; onlimit = null; tell(); }
+    if (notify) notify();
   };
   try {
-    source = context.createMediaStreamSource(stream);
-    // ScriptProcessor is old but present in every browser and web view; it needs no extra module.
-    node = context.createScriptProcessor(4096, 1, 1);
-    const limit = Math.floor(maxSeconds * context.sampleRate);
-    node.onaudioprocess = (event) => {
-      if (!open) return;
-      const input = event.inputBuffer.getChannelData(0);
-      const room = limit - frames;
-      chunks.push(Float32Array.from(room < input.length ? input.subarray(0, Math.max(0, room)) : input));
-      frames += Math.max(0, Math.min(room, input.length));
-      if (frames >= limit) reached();
-    };
-    source.connect(node);
-    node.connect(context.destination);
-    timer = setTimeout(reached, maxSeconds * 1000 + 250);
+    if (cancelled()) {
+      await close();
+    } else {
+      source = context.createMediaStreamSource(stream);
+      // ScriptProcessor is old but present in every browser and web view; it needs no extra module.
+      node = context.createScriptProcessor(4096, 1, 1);
+      const limit = Math.floor(maxSeconds * context.sampleRate);
+      const paused = onquiet && pauseAfterSpeech(context.sampleRate);
+      node.onaudioprocess = (event) => {
+        if (!open) return;
+        const input = event.inputBuffer.getChannelData(0);
+        const chunk = Float32Array.from(input.subarray(0, Math.max(0, limit - frames)));
+        chunks.push(chunk);
+        frames += chunk.length;
+        if (frames >= limit) reached(onlimit);
+        else if (paused && paused(chunk)) reached(onquiet);
+      };
+      source.connect(node);
+      node.connect(context.destination);
+      if (open) timer = setTimeout(() => reached(onlimit), maxSeconds * 1000 + 250);
+    }
   } catch (error) {
     await close();
     throw error;

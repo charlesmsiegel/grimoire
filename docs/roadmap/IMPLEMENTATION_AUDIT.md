@@ -4,7 +4,7 @@
 
 **Current reconciliation:** landed base [`0f7adcfb6d3e04401284f682773f07a6f5467bc5`](https://github.com/charlesmsiegel/grimoire/commit/0f7adcfb6d3e04401284f682773f07a6f5467bc5) supports **65/119 scheduled slices** after recognizing 047, 050 and 112. The additional 049/054 proofs in [PR #696](https://github.com/charlesmsiegel/grimoire/pull/696) bring this candidate’s rows to **67/119**; 056's shared-bestiary proof and 064's scenario preparation bring them to **69/119**; 053's consolidation and 063's delayed-rumor proofs bring them to **71/119**, and the 070, 067, 072, 061 and 058 proofs to **76/119**. Later proofs and 015's measured V0.2.1 baseline (2026-11-20) bring the rows to **80/119**, and the 073, 074, 077, 078, 079, 080, 081, 082, 083, 084, 085, 086 and 087 proofs to **93/119**, and 115's Wave 8 UI exit to **94/119**, and 069's live judge-panel proof to **95/119**, and 068's labelled sampled comparison to **96/119**; with Wave 2 **5/12 scoped waves** (1, 2, 3, 4, 5) are complete. This is a bounded follow-up audit of the entries below, not a new exhaustive audit or a claim that #696 was already merged.
 
-Wave 9's UI exit brought the count to **97/119**. Campaign pacing in [PR #761](https://github.com/charlesmsiegel/grimoire/pull/761) brought it to **98/119**. Character growth in [PR #764](https://github.com/charlesmsiegel/grimoire/pull/764) brings it to **99/119** at landed `v2` [e5a07ef8](https://github.com/charlesmsiegel/grimoire/commit/e5a07ef8382043c48bcbfe91bd1e1b63da0d0371). The 090 proof below brings this candidate to **100/119**. The scoped wave count is still **5/12**.
+Wave 9's UI exit brought the count to **97/119**. Campaign pacing in [PR #761](https://github.com/charlesmsiegel/grimoire/pull/761) brought it to **98/119**. Character growth in [PR #764](https://github.com/charlesmsiegel/grimoire/pull/764) brought it to **99/119**. Tactical encounters in [PR #765](https://github.com/charlesmsiegel/grimoire/pull/765) brought it to **100/119**. The 091 proof brings this candidate to **101/119**. The scoped wave count remains **5/12**.
 
 The 2026-11-20 refresh inspected every merged change since the original [92144e17 audit](https://github.com/charlesmsiegel/grimoire/pull/678). It rechecked affected slice criteria and wave gates. Unchanged entries retain that original source/test audit. The follow-up refresh includes #691, #681 and #693 through the pinned snapshot.
 
@@ -45,7 +45,7 @@ The current reconciliation preserves the original proving obligations. Browser e
 | [7](#wave-7) | 7/7 | ☐ | 112 and 113 have real CLI/Chromium follow-up proofs. The full keyboard/screen-reader/touch acceptance gate remains unverified; scoped proofs do not close the global exit gate. |
 | [8](#wave-8) | 22/24 | ☐ | 049, 050, 051, 053, 054, 055, 056, 057, 058, 059, 060, 061, 062, 063, 064, 066, 067, 068, 069, 070, 072 and UI exit 115 are complete at their bounded first-proof boundaries; 115's real-browser, screen-reader and phone pass is unverified. 071 remains incomplete. |
 | [9](#wave-9) | 16/16 | ☐ | 073, 074, 075, 076, 077, 078, 079, 080, 081, 082, 083, 084, 085, 086 and 087 meet their bounded first slices (080 with a stand-in local recognizer), and UI exit 116 is complete at its bounded first-proof boundary; 116's real-browser, screen-reader and phone pass is unverified. |
-| [10](#wave-10) | 4/13 | ☐ | 088 offers campaign-paced obstacles in the hub. 089 records fictional learning on individual actors. 090 runs two rounds through the admitted encounter API. 095 meets the headless trade/craft proof. The remaining domain slices and UI exit 117 are open. |
+| [10](#wave-10) | 5/13 | ☐ | 088 offers campaign-paced obstacles in the hub. 089 records fictional learning on individual actors. 090 runs two rounds through the admitted encounter API. 091 coordinates chat recording and sound interruption. 095 meets the headless trade/craft proof. The remaining domain slices and UI exit 117 are open. |
 | [11](#wave-11) | 0/6 | ☐ | Scheduled domain slices and UI exit 118 are not complete. |
 | [12](#wave-12) | 0/3 | ☐ | Voice/immersion implementations and UI exit 119 are absent. |
 
@@ -802,7 +802,7 @@ All seven scheduled first-useful slices are checked, including real CLI/Chromium
 <a id="wave-10"></a>
 ## Wave 10
 
-088 provides a campaign setting for when the hub offers obstacles. 089 lets actors learn fictional abilities independently of their source. 090 records recoverable tactical turns under one reference module. 095 meets the bounded headless trade/craft proof through counted holdings. The remaining domain slices and UI exit 117 are open.
+088 provides a campaign setting for when the hub offers obstacles. 089 lets actors learn fictional abilities independently of their source. 090 records recoverable tactical turns under one reference module. 091 interrupts chat playback and keeps manual and pause-ended recordings editable before posting. 095 meets the bounded headless trade/craft proof through counted holdings. The remaining domain slices and UI exit 117 are open.
 
 <a id="slice-088"></a>
 ### 088 — Campaign Tuning
@@ -828,9 +828,9 @@ All seven scheduled first-useful slices are checked, including real CLI/Chromium
 <a id="slice-091"></a>
 ### 091 — Conversation Turn Taking
 
-- [ ] Scheduled first-useful slice ([requirements](sprints/conversation-turn-taking.md)).
-- Evidence: [`backend/src/grimoire/intent/commands.py`](../../backend/src/grimoire/intent/commands.py); [`backend/src/grimoire/play/runner.py`](../../backend/src/grimoire/play/runner.py); [`backend/src/grimoire/voice/profile.py`](../../backend/src/grimoire/voice/profile.py).
-- Scope / gap: Text stop/cancel intent exists, but no audio utterance/end-of-turn/barge-in state machine, staged audio capture or interruption proof.
+- [x] Scheduled first-useful slice ([requirements](sprints/conversation-turn-taking.md)).
+- Evidence: [Spoken turn taking](../SPEECH.md#spoken-turn-taking-091) gives the mounted chat one capture owner. The [native browser proof](../../backend/tests/js/spoken-turn.e2e.mjs) interrupts kept NPC audio and a delayed Read aloud response, pauses through a manual recording, closes a second recording on an opted-in pause, preserves a pending effect, and records one Post. The [recorder tests](../../backend/tests/js/voice_page.test.mjs) cover the exact quiet boundary, initial quiet and permission cancellation.
+- Scope / gap: The synthetic proof uses fixed browser thresholds and separately owned local speech capabilities. Real-device tuning, overlapping speakers, streaming and interruption of live generation remain open.
 
 <a id="slice-092"></a>
 ### 092 — Fair Mysteries And Deduction

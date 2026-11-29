@@ -138,16 +138,16 @@ export function browserPlayer() {
 // makeListen(ctx, chat, { player, pause }) -> { node, update(scene), stop() }, or { node: null } where the app does
 // not serve 083's plan and render. `player` plays one segment (browserPlayer() by default; null: audio cannot be
 // played here); `pause` is TEXT_PAUSE.
-export function makeListen(ctx, chat, { player = browserPlayer(), pause = TEXT_PAUSE } = {}) {
+export function makeListen(ctx, chat, { player = browserPlayer(), pause = TEXT_PAUSE, turn = null } = {}) {
   if (!ctx.has("voicecast.plan") || !ctx.has("voicecast.render")) return { node: null, update() {}, stop() {} };
   ctx.styles("listen.css");
   const { ui } = ctx;
   const { el } = ui;
   const alive = () => !(ctx.signal && ctx.signal.aborted);
   // plan: voicecast.plan's answer; at: the cue playing or next; heard: what each cue did when it was reached
-  const state = { plan: null, planning: false, playing: false, at: 0, current: -1, heard: new Map(), audio: Boolean(player),
+  const state = { plan: null, playing: false, at: 0, current: -1, heard: new Map(), audio: Boolean(player),
     refused: null, turns: null, stale: false, why: new Set() };
-  let session = 0, sound = null, drawn = null;
+  let session = 0, sound = null, drawn = null, planRequest = null;
   const rows = new Map();  // each cue's row as last drawn, with what it showed
 
   const status = el("p", { class: "chat-listen-status", role: "status", "aria-live": "polite", tabindex: "-1" });
@@ -156,6 +156,7 @@ export function makeListen(ctx, chat, { player = browserPlayer(), pause = TEXT_P
   const cues = el("ol", { class: "chat-listen-cues", "aria-label": "Cues of the scene" });
   const planButton = ui.button("Plan the scene", () => replan({ say: true }));
   const playButton = ui.button("Play", () => {
+    if (turn?.owner || state.playing || planRequest || !alive()) return;
     // the element is started within the press itself, before anything is awaited (see browserPlayer)
     if (player && state.audio && typeof player.unlock === "function") player.unlock();
     play();
@@ -200,12 +201,13 @@ export function makeListen(ctx, chat, { player = browserPlayer(), pause = TEXT_P
   if (ctx.signal) ctx.signal.addEventListener("abort", () => { session += 1; stopSound(); }, { once: true });
 
   async function replan({ say: announce = false, resume = null, why = "" } = {}) {
-    if (state.planning) return;
-    state.planning = true;
+    if (planRequest || turn?.owner) return;
+    const mine = {};
+    planRequest = mine;
     draw();
     try {
       const plan = await ctx.api("voicecast.plan", { chat });
-      if (!alive()) return;
+      if (!alive() || planRequest !== mine) return;
       state.plan = plan;
       state.refused = null;
       state.stale = false;
@@ -216,13 +218,15 @@ export function makeListen(ctx, chat, { player = browserPlayer(), pause = TEXT_P
       const told = why || (plan.cues.length ? plan.cues.length + " cue" + (plan.cues.length === 1 ? "" : "s") + ", " + voiced + " with a voice." : "Nothing has been said in this chat yet.");
       if (announce || why) say(told, { focus: Boolean(why) });
     } catch (error) {
-      if (!alive() || error.reason === "left") return;
+      if (!alive() || planRequest !== mine || error.reason === "left") return;
       state.plan = null;
       state.refused = refusalText(error) || ("The scene could not be planned: " + ui.errorText(error));
       say(state.refused, { focus: true });
     } finally {
-      state.planning = false;
-      if (alive()) draw();
+      if (planRequest === mine) {
+        planRequest = null;
+        if (alive()) draw();
+      }
     }
     if (alive() && announce && state.plan && !state.playing) playButton.focus();
   }
@@ -236,11 +240,11 @@ export function makeListen(ctx, chat, { player = browserPlayer(), pause = TEXT_P
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   async function play() {
-    if (state.playing || state.planning) return;
-    if (!state.plan || state.stale) await replan({ resume: state.plan && state.plan.cues[state.at] ? state.plan.cues[state.at].item : null });
-    if (!alive() || !state.plan) return;
-    if (!state.plan.cues.length) { say("Nothing to play: no line in this scene is cued yet."); return; }
+    if (state.playing || planRequest || turn?.owner) return;
     const mine = ++session;
+    if (!state.plan || state.stale) await replan({ resume: state.plan && state.plan.cues[state.at] ? state.plan.cues[state.at].item : null });
+    if (mine !== session || !alive() || turn?.owner || !state.plan) return;
+    if (!state.plan.cues.length) { say("Nothing to play: no line in this scene is cued yet."); return; }
     const plan = state.plan;
     if (state.at >= plan.cues.length) state.at = 0;
     state.playing = true;
@@ -264,9 +268,10 @@ export function makeListen(ctx, chat, { player = browserPlayer(), pause = TEXT_P
           draw();
           let how = segment.status === "audio" ? "ended" : "text";
           if (segment.audio && audio) {
-            sound = player(segment.audio);
-            how = await sound.done;
-            sound = null;
+            const playing = player(segment.audio);
+            sound = playing;
+            how = await playing.done;
+            if (sound === playing) sound = null;
           } else {
             await wait(pause);  // a cue not played is still given time to be read, with audio on or off
           }
@@ -345,9 +350,9 @@ export function makeListen(ctx, chat, { player = browserPlayer(), pause = TEXT_P
   function draw() {
     const plan = state.plan;
     planButton.textContent = plan ? "Plan again" : "Plan the scene";
-    planButton.disabled = state.planning || state.playing;
+    planButton.disabled = Boolean(planRequest || state.playing || turn?.owner);
     // at rest no button is off: Play is not offered where a refusal left no plan, and Stop only while it plays
-    playButton.disabled = state.planning || state.playing;
+    playButton.disabled = Boolean(planRequest || state.playing || turn?.owner);
     playButton.hidden = Boolean(state.refused && !plan);
     playButton.textContent = plan && state.at > 0 && state.at < plan.cues.length ? "Play from " + plan.cues[state.at].speaker : "Play";
     stopButton.hidden = !state.playing;
@@ -382,6 +387,14 @@ export function makeListen(ctx, chat, { player = browserPlayer(), pause = TEXT_P
     else shown.forEach((row, at) => { if (present[at] !== row) present[at].replaceWith(row); });  // only what changed
   }
 
+  turn?.subscribe((owner) => {
+    if (!alive()) return;
+    if (owner) {
+      const interrupted = state.playing || planRequest;
+      planRequest = null;
+      stop(interrupted ? "Playback stopped. Press Play to continue." : undefined);
+    } else draw();
+  });
   draw();
   return {
     node,

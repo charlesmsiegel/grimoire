@@ -75,7 +75,8 @@ function scope({ failProcessor = false, refuse = false } = {}) {
   const track = { stop() { counts.stopped += 1; } };
   return {
     counts,
-    feed(n) { node.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(n).fill(0.25) } }); },
+    feed(n, sample = 0.25) { this.feedSamples(new Float32Array(n).fill(sample)); },
+    feedSamples(samples) { node.onaudioprocess({ inputBuffer: { getChannelData: () => samples } }); },
     navigator: { mediaDevices: { async getUserMedia() {
       counts.contextBeforeAsk = counts.contexts > 0 && counts.resumed > 0;
       if (refuse) throw new Error("permission refused");
@@ -121,4 +122,62 @@ test("Stop before any sound gives nothing to send, and a failed setup closes the
   const refused = scope({ refuse: true });
   await assert.rejects(record({ maxSeconds: 5, scope: refused }), /permission refused/);
   assert.deepEqual([refused.counts.stopped, refused.counts.closed], [0, 1], "a refused prompt closes the audio context");
+});
+
+test("abandoned permission closes the Dictate microphone before creating its processor", async () => {
+  const place = scope({ failProcessor: true });
+  const recorder = await record({ maxSeconds: 5, cancelled: () => true, scope: place });
+  assert.equal(await recorder.stop(), null);
+  assert.deepEqual([place.counts.stopped, place.counts.closed], [1, 1]);
+});
+
+test("an opted-in pause closes once after audible input and 1500 ms of uninterrupted quiet", async () => {
+  const place = scope();
+  let quiet = 0;
+  const recorder = await record({ maxSeconds: 12, onquiet: () => { quiet += 1; }, scope: place });
+  try {
+    place.feed(80000, 0);
+    assert.equal(place.counts.stopped, 0, "initial silence is allowed");
+    place.feed(100, 0.019);
+    place.feed(72000, 0);
+    assert.equal(place.counts.stopped, 0, "a signal below the threshold does not start the pause policy");
+    place.feed(12000);
+    place.feed(71999, 0);
+    assert.equal(place.counts.stopped, 0, "one sample before the boundary");
+    const threshold = new Float32Array(625);
+    threshold[0] = 0.5;
+    place.feedSamples(threshold);  // RMS exactly 0.02 counts as audible and resets the quiet run
+    place.feed(71999, 0);
+    assert.equal(place.counts.stopped, 0);
+    place.feed(1, 0);
+    place.feed(48000, 0);
+    assert.deepEqual([quiet, place.counts.stopped, place.counts.closed], [1, 1, 1]);
+    assert.ok((await recorder.stop()).length > 44, "closing on quiet still yields an editable recording");
+  } finally {
+    await recorder.cancel();
+  }
+});
+
+test("manual capture ignores a quiet gap and the maximum duration wins a tied deadline", async () => {
+  const manual = scope();
+  const recording = await record({ maxSeconds: 5, scope: manual });
+  try {
+    manual.feed(24000);
+    manual.feed(96000, 0);
+    assert.equal(manual.counts.stopped, 0);
+  } finally {
+    await recording.cancel();
+  }
+  const bounded = scope();
+  const ended = [];
+  const capped = await record({ maxSeconds: 2, scope: bounded,
+    onlimit: () => ended.push("limit"), onquiet: () => ended.push("quiet") });
+  try {
+    bounded.feed(24000);
+    bounded.feed(72001, 0);
+    assert.deepEqual(ended, ["limit"]);
+    assert.equal((await capped.stop()).length, 44 + RATE * 2 * 2);
+  } finally {
+    await capped.cancel();
+  }
 });

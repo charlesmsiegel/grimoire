@@ -352,13 +352,11 @@ Voice page turns speech input on (this device only) with the microphone on, and
 there is nothing new to consent to. The strip says why it cannot record (voice
 off, microphone off, recognizer missing, a browser that cannot record) and shows
 **Dictate** only when it can. Dictate opens the microphone; **Stop dictating**
-sends the recording; **Cancel** or Esc closes it unsent; leaving the page or the
-recording limit (Settings, 1 to 60 s) closes it too. Starting another action on
-the page (Post, Ask for a reply...) closes it unsent first, since the page's
-buttons, Stop dictating included, are off while that action runs. Pauses do not end a
-recording, so a long post is one recording. The token and sequence are latched at
-Dictate, so a recording made before a change of settings is dropped as
-`stale_capture`, and one recording is heard at a time.
+sends the recording, and the recording limit (Settings, 1 to 60 s) closes it for
+draft review. **Cancel**, Escape, leaving the page and starting another chat action
+discard unfinished input and suppress any late draft update. Manual recording stays
+open through pauses. The token and sequence are latched at Dictate, so a recording
+made before a change of settings is dropped as `stale_capture`.
 
 `grimoire.speech.dictation.revise` decides what one utterance does to the draft.
 It is pure (no recognizer, file or library) and keeps fidelity first: the verbatim
@@ -404,4 +402,29 @@ typing while recording (the sprint's later milestones). The proof is a stand-in
 recognizer on the real page (`test_app_dictation.py`, `js/dictate.e2e.mjs`) and
 the installed engine on synthetic speech (CI's `local voice` job): **no real
 microphone, room or voice has been tried**.
+
+## Spoken turn taking (091)
+
+Pressing **Dictate** interrupts **Listen to the scene** and **Read aloud** before
+asking for the microphone. The chat reserves capture through permission, recording
+and recognition or cancellation cleanup. **Listen once** and **Dictate** use that
+reservation in turn. Escape reaches the active capture. An existing Voice
+confirmation remains available after dictation. Play can resume an interrupted
+kept cue from its beginning after the player presses it again. Output that finishes
+rendering after interruption is discarded.
+
+The chat reads **End recording after a pause** at each Dictate press and resets
+the choice when the view reopens. After one audible block, a continuous
+1.5 seconds of captured quiet ends the recording for draft review. The browser
+counts mono samples using a fixed 0.02 RMS threshold. Initial quiet and manual
+pauses keep capture open within the same maximum recording duration. **Post**
+remains the step that submits the edited draft to the chat.
+
+The [mounted-chat proof](../backend/tests/js/spoken-turn.e2e.mjs) uses synthetic
+audio and a local app server. It checks interrupted and delayed sound, a thinking
+pause, Escape while a Voice question waits, separate microphone permission,
+editable drafts and the single native Post. [The native wrapper](../backend/tests/test_app_dictation.py)
+compares library bytes and the pending effect. Real microphone calibration,
+streaming recognition, overlapping speakers and live narration interruption
+remain later work.
 

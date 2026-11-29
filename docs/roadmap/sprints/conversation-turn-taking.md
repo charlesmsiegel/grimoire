@@ -2,6 +2,13 @@
 
 **Outcome:** Make voice turns feel natural without submitting unintended pauses, cutting off player speech or duplicating model actions.
 
+**First useful slice implemented.** Dictate interrupts kept-scene playback and
+Read aloud. Manual recording stays open through thinking pauses. The player can
+opt into ending a recording after quiet, review the result and use Post to
+advance the chat. The synthetic mounted-chat proof checks audio ownership,
+Escape, delayed playback, and an unchanged pending effect.
+[Speech contract and evidence](../../SPEECH.md#spoken-turn-taking-091).
+
 ## Scope
 - Define end-of-utterance/turn, silence thresholds, interruption, barge-in, cancel and resume policies.
 - Keep audio streaming, staged transcript, pending action and committed result as distinct lifecycle states.
