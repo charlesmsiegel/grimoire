@@ -22,6 +22,7 @@ EXPECTED_RUNTIME = {
     "grimoire", "grimoire.core", "grimoire.core.identity", "grimoire.core.index", "grimoire.library",
     "grimoire.library.paths", "grimoire.security", "grimoire.security.authorizer", "grimoire.security.policy",
     "grimoire.security.resource",
+    "grimoire.principals",  # security policy's shared principal grammar, with no authority or I/O of its own
 }
 _STUB_CORE = ("import sys, types; core = types.ModuleType('grimoire.core'); "
               f"core.__path__ = [{str(SRC / 'grimoire' / 'core')!r}]; sys.modules['grimoire.core'] = core; ")

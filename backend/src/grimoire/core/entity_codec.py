@@ -22,20 +22,23 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import MISSING, fields
+from typing import TypeVar
 
-from .abilities import Abilities, Ability, Cost, Effect, Limit, Prerequisite
+from .abilities import MAX_ABILITIES, Abilities, Ability, Cost, Effect, Limit, Prerequisite
 from .entity import (
-    ADDRESS_KEYS, STATE_TYPES, EntityDefinition, EntityInstance, Individuality, StateValue,
+    ADDRESS_KEYS, GROWTH_KEY, STATE_TYPES, EntityDefinition, EntityInstance, Individuality, LearnedAbility, StateValue,
 )
 from .facets import KNOWN_FACETS, Communicative, Facet, FacetBundle, FacetSet, UnknownFacet
-from .identity import InstanceRef, SourceRef
+from .identity import ChatRef, InstanceRef, SourceRef
 from .json_value import JsonValueError, freeze_object, thaw
 
 ENTITY_SCHEMA = "grimoire.entity/0"
+GROWTH_SCHEMA = "grimoire.growth/0"
 _CHANNEL_FIELDS = frozenset({"speaks", "understands"})
 #: Nested lists of ability values, by field name.
 _ABILITY_PARTS: dict[str, type] = {"abilities": Ability, "effects": Effect, "limits": Limit,
                                    "costs": Cost, "prerequisites": Prerequisite}
+_AbilityValue = TypeVar("_AbilityValue", Abilities, Ability, Effect, Limit, Cost, Prerequisite)
 #: Fields holding sets of id segments.
 _ABILITY_NAMES = frozenset({"tags", "excludes", "applies_to"})
 #: Optional prose whose explicit null decodes as absent. A null list or ``certainty`` is refused:
@@ -82,6 +85,22 @@ def _ability_payload(value: object) -> dict:
     return {**payload, **thaw(value.extras)}
 
 
+def ability_to_payload(ability: Ability) -> dict:
+    """Encode one ability in the format used by an authored abilities facet."""
+    return _ability_payload(ability)
+
+
+def learned_to_payload(entry: LearnedAbility) -> dict:
+    """Encode the skill and the role and chat that recorded its learning."""
+    return {"ability": ability_to_payload(entry.ability), "history": entry.history,
+            "chat": str(entry.chat), "by": entry.by, "audience": entry.audience}
+
+
+def growth_to_payload(entries: tuple[LearnedAbility, ...]) -> dict:
+    """Encode the optional instance member that owns the training history."""
+    return {"schema": GROWTH_SCHEMA, "learned": [learned_to_payload(entry) for entry in entries]}
+
+
 def _facet_payload(facet: Facet) -> dict:
     if isinstance(facet, UnknownFacet):
         return {"facet": facet.name, **thaw(facet.data)}
@@ -110,6 +129,7 @@ def definition_to_payload(definition: EntityDefinition) -> dict:
 
 
 def instance_to_payload(instance: EntityInstance) -> dict:
+    """Encode the native instance payload while preserving its opaque extras."""
     payload: dict = {}
     if instance.source is not None:
         payload["source"] = str(instance.source)
@@ -123,6 +143,8 @@ def instance_to_payload(instance: EntityInstance) -> dict:
         payload["state"] = [_state_payload(value) for value in instance.state]
     if instance.individuality is not None:
         payload["individuality"] = _individuality_payload(instance.individuality)
+    if instance.learned:
+        payload[GROWTH_KEY] = growth_to_payload(instance.learned)
     return {**payload, **thaw(instance.extras)}
 
 
@@ -197,7 +219,7 @@ def _names(value: object, label: str) -> frozenset:
     return frozenset(entries)
 
 
-def _ability_value(cls: type, entry: object, label: str) -> object:
+def _ability_value(cls: type[_AbilityValue], entry: object, label: str) -> _AbilityValue:
     """An ability value (or the facet): known fields decoded, unknown keys kept as extras."""
     if not isinstance(entry, Mapping) or any(not isinstance(key, str) for key in entry):
         raise _invalid(f"{label} must be an object with text keys: {entry!r}")
@@ -218,6 +240,36 @@ def _ability_value(cls: type, entry: object, label: str) -> object:
         known[item.name] = value
     _require_fields(cls, known, label)
     return cls(**known, extras=_extras(rest))
+
+
+def ability_from_payload(entry: object) -> Ability:
+    """Decode one ability with the same validation as an authored abilities facet."""
+    return _ability_value(Ability, entry, "ability")
+
+
+def _growth(rest: dict) -> tuple[LearnedAbility, ...]:
+    payload = rest.get(GROWTH_KEY)
+    if not isinstance(payload, Mapping) or payload.get("schema") != GROWTH_SCHEMA:
+        return ()
+    if set(payload) != {"schema", "learned"}:
+        raise _invalid("personal_growth needs schema and learned fields")
+    entries = _entries(payload["learned"], "learned")
+    if not 1 <= len(entries) <= MAX_ABILITIES:
+        raise _invalid(f"personal_growth must contain 1 to {MAX_ABILITIES} learning entries")
+    learned = []
+    for entry in entries:
+        if not isinstance(entry, Mapping) or set(entry) != {"ability", "history", "chat", "by", "audience"}:
+            raise _invalid("a learning entry needs ability, history, chat, by and audience")
+        if type(entry["chat"]) is not str:
+            raise _invalid("learning needs an exact chat reference")
+        try:
+            chat = ChatRef.parse(entry["chat"])
+        except (TypeError, ValueError):
+            raise _invalid("learning needs an exact chat reference") from None
+        learned.append(LearnedAbility(ability_from_payload(entry["ability"]), entry["history"],
+                                      chat, entry["by"], entry["audience"]))
+    rest.pop(GROWTH_KEY)
+    return tuple(learned)
 
 
 def _facets(value: object, label: str) -> tuple[Facet, ...]:
@@ -293,6 +345,7 @@ def definition_from_payload(address: SourceRef, schema: str, payload: object) ->
 
 
 def instance_from_payload(address: InstanceRef, schema: str, payload: object) -> EntityInstance:
+    """Decode a native instance while leaving unrecognized payload members opaque."""
     rest = _open(payload, schema, address, InstanceRef)
     source = rest.pop("source", None)
     if source is not None:
@@ -305,11 +358,13 @@ def instance_from_payload(address: InstanceRef, schema: str, payload: object) ->
     replaced = FacetBundle(_facets(rest.pop("replaced", []), "replaced"))
     state = tuple(_state(entry) for entry in _entries(rest.pop("state", []), "state"))
     individuality = _individuality(rest.pop("individuality", None))
+    learned = _growth(rest)
     return EntityInstance(address, source, local_name, added, replaced, state, _extras(rest),
-                          individuality)
+                          individuality, learned)
 
 
 __all__ = [
-    "ENTITY_SCHEMA", "CodecError", "definition_from_payload", "definition_to_payload",
-    "instance_from_payload", "instance_to_payload",
+    "ENTITY_SCHEMA", "GROWTH_SCHEMA", "CodecError", "ability_from_payload", "ability_to_payload",
+    "definition_from_payload", "definition_to_payload", "growth_to_payload", "instance_from_payload", "instance_to_payload",
+    "learned_to_payload",
 ]
