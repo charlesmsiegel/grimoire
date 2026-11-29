@@ -5,7 +5,7 @@
 // It records through 061's private route (the dictation.* ops over the voice.* session): on this device only,
 // chosen in Settings (Voice), with the microphone open only between Dictate and Stop (or Esc, or the recording
 // limit, or leaving the page). The capture token and sequence are latched when recording starts, so a recording
-// made before a change of settings is dropped. A long post is fine: pauses do not end the recording.
+// made before a change of settings is dropped. Pauses leave a manual recording open.
 //
 // Every result says what was heard, verbatim, and what it did to the draft: added it, made a spoken correction
 // ("no, I meant the west gate" changes "the east gate"), or scratched the last passage. Undo puts the draft back;
@@ -14,6 +14,7 @@
 // that would act on text the player has since changed says so and does nothing.
 
 import { base64, canRecord, record as browserRecord } from "../voice/audio.js";
+import { spokenTurn } from "./spoken-turn.js";
 
 const STATUS_TEXT = {
   off: "Dictation is off: voice input is off.",
@@ -58,36 +59,49 @@ export function describe(revision) {
 
 // `composer` is the page's ui.field; `names()` answers the scene's names (for suggestions only). `record` and
 // `recordable` are the browser's unless a test supplies its own.
-export function makeDictation(ctx, { composer, names = () => [], record = browserRecord, recordable = canRecord() } = {}) {
+export function makeDictation(ctx, {
+  composer, names = () => [], record = browserRecord, recordable = canRecord(), turn = spokenTurn(),
+} = {}) {
   const { ui } = ctx;
   const { el } = ui;
   if (!ctx.has("dictation.status")) return { node: null };
   ctx.styles("dictate.css");
-  const state = { status: null, recorder: null, starting: false, attempt: 0, hearing: false, latched: null,
-    passage: null, applied: null, putting: false, disposed: false };
+  const state = { status: null, capture: null, passage: null, applied: null, putting: false, disposed: false };
   const statusLine = el("p", { class: "chat-dictate-status", role: "status" }, "Checking dictation…");
   const note = el("div", { class: "chat-dictate-note", role: "log", "aria-live": "polite", "aria-label": "Dictation" });
-  const dictate = ui.button("Dictate", () => (state.recorder ? stop() : start()), { title: "Speak a draft; Esc cancels" });
+  const dictate = ui.button("Dictate", () => (state.capture?.phase === "recording" ? stop(state.capture) : start()),
+    { title: "Speak a draft; Esc cancels" });
   const cancel = ui.button("Cancel", () => drop(true), { size: "small", title: "Esc" });
+  const quiet = el("input", { type: "checkbox" });
+  const pauseChoice = el("label", {}, quiet, " End recording after a pause");
   const bar = el("div", { class: "chat-dictate-bar" });
   const settings = el("span", { class: "chat-dictate-settings" });
   const node = el("section", { class: "chat-dictate", "aria-label": "Dictation" }, bar, statusLine, settings, note);
 
   const ready = () => Boolean(state.status && state.status.status === "ready");
+  const currentCapture = (capture) => !state.disposed && state.capture === capture && !capture.cancelled;
+  const cancellable = (capture) => capture && !capture.cancelled && capture.phase !== "refreshing";
   function draw() {
     if (state.disposed) return;
-    const recording = Boolean(state.recorder);
+    const capture = state.capture;
+    const recording = capture?.phase === "recording";
+    const busy = turn.owner === "voice";
     dictate.textContent = recording ? "Stop dictating" : "Dictate";
     dictate.setAttribute("aria-pressed", String(recording));
-    dictate.disabled = state.hearing || state.starting;
-    const shown = recording ? [dictate, cancel] : ready() && recordable ? [dictate] : [];
+    dictate.disabled = busy || Boolean(capture && !recording);
+    pauseChoice.hidden = Boolean(capture);
+    quiet.disabled = busy || Boolean(capture);
+    const shown = ready() && recordable ? [dictate, ...(cancellable(capture) ? [cancel] : []), pauseChoice] : [];
     if (shown.length !== bar.children.length || shown.some((control, at) => bar.children[at] !== control)) bar.replaceChildren(...shown);
     const status = state.status ? state.status.status : null;
     const language = state.status ? " Listens for " + state.status.language.name + "." : "";
-    statusLine.textContent = recording ? "Recording: speak, then press Stop dictating. Esc cancels. Up to "
-        + state.status.max_seconds + " seconds."
-      : state.starting ? "Opening the microphone…"
-      : state.hearing ? "Working out what you said…"
+    statusLine.textContent = recording ? (capture.withPause
+      ? "Recording. A pause or Stop dictating ends the recording. Esc cancels."
+      : "Recording: speak, then press Stop dictating. Esc cancels. Up to " + state.status.max_seconds + " seconds.")
+      : capture?.cancelled ? "Closing the recording…"
+      : capture?.phase === "opening" ? "Opening the microphone…"
+      : capture ? (capture.ended === "pause" ? "A pause ended recording. Working out what you said…" : "Working out what you said…")
+      : busy && ready() && recordable ? "Finish using Voice before dictating."
       : !state.status ? "Dictation isn't available just now. Typing works as always."
       : status === "ready" && !recordable ? "This browser can't record, so dictation isn't available here."
       : status === "ready" ? "Dictate puts what you say in your reply to check and edit. Nothing is posted until you press Post." + language
@@ -108,50 +122,72 @@ export function makeDictation(ctx, { composer, names = () => [], record = browse
   }
 
   async function start() {
-    if (state.starting || state.recorder || state.hearing || !ready() || !recordable) return;
-    state.starting = true;
-    const mine = ++state.attempt;
+    if (state.disposed || state.capture || !ready() || !recordable) return;
+    const withPause = quiet.checked;
+    const release = turn.claim("dictation");
+    if (!release) return;
+    const capture = { phase: "opening", release, withPause, cancelled: false, microphone: null, ended: null };
+    state.capture = capture;
     draw();
     try {
       // the sequence and token as they are now (another tab, or the Voice page, may have used the last ones),
       // latched now, never after: a change of settings while recording makes this recording stale
       await refresh({ draw: false });
-      if (mine !== state.attempt || state.disposed || !ready()) return;
-      state.latched = { token: state.status.capture_token, sequence: state.status.next_sequence };
-      const opened = await record({ maxSeconds: state.status.max_seconds, onlimit: () => stop() });
-      // cancelled, or the page left, while the browser was asking for the microphone: never record
-      if (mine !== state.attempt || state.disposed) { await opened.cancel(); return; }
-      state.recorder = opened;
+      if (!currentCapture(capture) || !ready()) return;
+      capture.token = state.status.capture_token;
+      capture.sequence = state.status.next_sequence;
+      const boundary = (reason) => {
+        if (!currentCapture(capture) || capture.ended !== null) return;
+        capture.ended = reason;
+        if (capture.phase === "recording") stop(capture);
+      };
+      const opened = await record({ maxSeconds: state.status.max_seconds, onlimit: () => boundary("limit"),
+        onquiet: withPause ? () => boundary("pause") : undefined, cancelled: () => !currentCapture(capture) });
+      if (!currentCapture(capture)) { await opened.cancel(); return; }
+      capture.microphone = opened;
+      capture.phase = "recording";
+      if (capture.ended !== null) stop(capture);
+      else draw();
     } catch (error) {
-      if (mine === state.attempt && !state.disposed) tell("The microphone couldn't be used. Typing works as always.");
-    } finally { state.starting = false; draw(); }
+      if (currentCapture(capture)) tell("The microphone couldn't be used. Typing works as always.");
+    } finally {
+      if (capture.phase === "opening") releaseCapture(capture);
+    }
   }
 
-  // Esc or Cancel while recording: the microphone closes and nothing is sent.
+  function releaseCapture(capture) {
+    if (state.capture !== capture) return;
+    state.capture = null;
+    capture.release();
+  }
+
   async function drop(said) {
-    state.attempt += 1;
-    const active = state.recorder;
-    state.recorder = null;
+    const capture = state.capture;
+    if (!cancellable(capture)) return;
+    capture.cancelled = true;
+    const recording = capture.phase === "recording";
+    if (recording) capture.phase = "closing";
+    if (said) tell(capture.sent ? "Cancelled. Your reply is unchanged." : "Cancelled: nothing was sent.");
     draw();
-    if (active) await active.cancel();
-    if (said) tell("Cancelled: nothing was sent.");
+    if (!recording) return;
+    try { await capture.microphone.cancel(); }
+    finally { releaseCapture(capture); }
   }
 
-  async function stop() {
-    const active = state.recorder;
-    if (!active) return;
-    state.recorder = null;
-    state.hearing = true;
+  async function stop(capture) {
+    if (!currentCapture(capture) || capture.phase !== "recording") return;
+    capture.phase = "processing";
     draw();
-    const mine = state.attempt;
     try {
-      const audio = await active.stop();
+      const audio = await capture.microphone.stop();
+      if (!currentCapture(capture)) return;
       if (audio === null) { tell("Nothing was recorded. Press Dictate, speak, then Stop dictating."); return; }
       const sent = composer.value;
       const asked = { draft: sent, last: lastPassage(), names: sceneNames() };
+      capture.sent = true;
       const heard = await ctx.api("dictation.hear", { ...asked, audio: base64(audio),
-        sequence: state.latched.sequence, capture_token: state.latched.token });
-      if (state.disposed || mine !== state.attempt) return;
+        sequence: capture.sequence, capture_token: capture.token });
+      if (!currentCapture(capture)) return;
       if (heard.status !== "ok") { tell(RESULT_TEXT[heard.status] || STATUS_TEXT[heard.status] || "Not used."); return; }
       let revision = heard.revision;
       // typed in while it was being heard: the same words, against the reply as it is now, and again if typing
@@ -161,7 +197,7 @@ export function makeDictation(ctx, { composer, names = () => [], record = browse
         base = composer.value;
         revision = (await ctx.api("dictation.revise", { draft: base, last: lastPassage(), names: sceneNames(),
           heard: heard.heard, confidence: heard.confidence })).revision;
-        if (state.disposed || mine !== state.attempt) return;
+        if (!currentCapture(capture)) return;
       }
       if (composer.value !== base) {
         tell("Heard " + quoted(heard.heard) + ". Not added: you were still typing. Dictate again when you're ready.");
@@ -169,12 +205,13 @@ export function makeDictation(ctx, { composer, names = () => [], record = browse
       }
       show(revision);
     } catch (error) {
-      if (!state.disposed) tell("Dictation didn't answer. Your reply is unchanged.");
+      if (currentCapture(capture)) tell("Dictation didn't answer. Your reply is unchanged.");
     } finally {
       // the next sequence and token come with the status: Dictate stays disabled until they are here
-      if (!state.disposed) await refresh({ draw: false });
-      state.hearing = false;
+      capture.phase = "refreshing";
       draw();
+      if (!state.disposed) await refresh({ draw: false });
+      releaseCapture(capture);
     }
   }
 
@@ -251,25 +288,24 @@ export function makeDictation(ctx, { composer, names = () => [], record = browse
 
   document.addEventListener("keydown", (event) => {
     if (ctx.signal.aborted || event.defaultPrevented) return;
-    if (event.key === "Escape" && (state.recorder || state.starting)) { event.preventDefault(); drop(true); }
+    if (event.key === "Escape" && cancellable(state.capture)) { event.preventDefault(); drop(true); }
   }, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", () => {
     state.disposed = true;
-    state.attempt += 1;
-    if (state.recorder) state.recorder.cancel();  // leaving the page closes the microphone, unsent
-    state.recorder = null;
+    drop(false);
   }, { once: true });
 
   // Another action on the page (Post, Ask for a reply...) is starting, and it turns the page's buttons off while
   // it runs, Stop dictating and Cancel included: so a recording ends first, unsent, rather than leave the
   // microphone open with no way to close it.
   async function end() {
-    if (!state.recorder && !state.starting) return;
-    await drop(false);
+    if (!cancellable(state.capture)) return;
     tell("Stopped dictating: nothing recorded was used.");
+    await drop(false);
   }
 
+  turn.subscribe(draw);
   draw();
   refresh();
-  return { node, end };
+  return { node, end, update: draw };
 }

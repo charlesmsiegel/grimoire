@@ -18,7 +18,8 @@ function revision(fields) {
     suggestions: [], alternative: null, ...fields };
 }
 
-function strip({ served = true, status = READY, answers = {}, recordable = true, recordFails = false, nothing = false } = {}) {
+function strip({ served = true, status = READY, answers = {}, recordable = true, recordFails = false, nothing = false,
+  open = null } = {}) {
   install("http://localhost");
   const controller = new AbortController();
   const calls = [];
@@ -47,7 +48,7 @@ function strip({ served = true, status = READY, answers = {}, recordable = true,
     recordings.push(opened);
     return opened;
   };
-  const made = makeDictation(ctx, { composer, names: () => ["Mara Vell", null, "Anya Rook"], record, recordable });
+  const made = makeDictation(ctx, { composer, names: () => ["Mara Vell", null, "Anya Rook"], record: open || record, recordable });
   if (made.node) document.body.append(made.node, composer.node);
   const press = (label) => { const found = byText(made.node, "button", label); assert.ok(found.length, "no button " + label); found[0].click(); };
   const key = (fields) => {
@@ -165,6 +166,48 @@ test("a microphone that cannot open, an empty recording and a failing answer lea
   assert.match(broken.note(), /Dictation didn't answer\. Your reply is unchanged\./);
   assert.equal(broken.composer.value, "Typed");
   assert.ok(byText(broken.made.node, "button", "Dictate").length && !byText(broken.made.node, "button", "Dictate")[0].disabled);
+});
+
+test("another chat action while the microphone closes prevents the pending voice request", async () => {
+  let close;
+  const stopped = new Promise((resolve) => { close = resolve; });
+  const s = strip({ open: async () => ({ stop: () => stopped, async cancel() {} }) });
+  await settle();
+  s.composer.value = "Keep typing";
+  s.press("Dictate");
+  await settle();
+  s.press("Stop dictating");
+  await s.made.end();
+  close(new Uint8Array([82, 73, 70, 70]));
+  await settle();
+  assert.equal(s.ops("dictation.hear").length, 0);
+  assert.equal(s.composer.value, "Keep typing");
+});
+
+test("a recorder boundary can finish only its own recording and only once", async () => {
+  const callbacks = [];
+  const s = strip({
+    open: async ({ onlimit }) => {
+      callbacks.push(onlimit);
+      return { async stop() { return new Uint8Array([82, 73, 70, 70]); }, async cancel() {} };
+    },
+    answers: { "dictation.hear": () => ({ status: "ok", revision: revision({ text: "A draft", passage: "A draft" }) }) },
+  });
+  await settle();
+  s.press("Dictate");
+  await settle();
+  callbacks[0]();
+  callbacks[0]();
+  await settle();
+  assert.equal(s.ops("dictation.hear").length, 1);
+  s.press("Dictate");
+  await settle();
+  callbacks[0]();
+  await settle();
+  assert.equal(s.ops("dictation.hear").length, 1, "the old callback cannot stop a newer capture");
+  assert.ok(byText(s.made.node, "button", "Stop dictating").length);
+  s.press("Cancel");
+  await settle();
 });
 
 test("typing while a recording is heard: the same words are revised against the reply as it is now", async () => {

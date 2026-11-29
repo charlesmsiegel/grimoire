@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { install, byText } from "./fakedom.mjs";
 import * as ui from "../../src/grimoire/app/static/shell/ui.js";
 import { browserRecorder, encodeWav, makeVoice } from "../../src/grimoire/app/static/pages/chat/voice.js";
+import { spokenTurn } from "../../src/grimoire/app/static/pages/chat/spoken-turn.js";
 
 const READY = { status: "ready", backend: "fake", input: "audio", locality: "local", network: false,
   retains_inputs: false, billing: "free", fallback: "text" };
@@ -18,7 +19,7 @@ function status({ stt = READY, tts = READY, pending = null, token = "cap-1" } = 
   return { stt, tts, capture_token: token, pending, triggers: ["keyboard", "pointer", "switch"], max_window: 15 };
 }
 
-function strip({ served = true, answers = {}, initial = status(), recordFails = false, hold = false } = {}) {
+function strip({ served = true, answers = {}, initial = status(), recordFails = false, hold = false, open = null, turn } = {}) {
   install("http://localhost");
   const controller = new AbortController();
   const calls = [];
@@ -52,7 +53,7 @@ function strip({ served = true, answers = {}, initial = status(), recordFails = 
     plays.push(player);
     return player;
   };
-  const voice = makeVoice(ctx, { composer, record, play });
+  const voice = makeVoice(ctx, { composer, record: open || record, play, turn });
   if (voice.node) document.body.append(voice.node, composer.node);
   const press = (label) => { const found = byText(voice.node, "button", label); assert.ok(found.length, "no button " + label); found[0].click(); };
   const key = (fields) => {
@@ -70,6 +71,68 @@ function heard(fields) {
   return { status: "routed", reason: null, caption: null, action: "none", command: null, draft: null, feedback: null,
     pending: null, capture_token: "cap-1", ...fields };
 }
+
+test("cancelling pending permission holds Voice until the rotated token has arrived", async () => {
+  let grant;
+  let finishRecovery;
+  let opened = 0;
+  const permission = new Promise((resolve) => { grant = resolve; });
+  const s = strip({
+    answers: {
+      "speech.recover": () => new Promise((resolve) => { finishRecovery = resolve; }),
+      "speech.listen": () => heard({ capture_token: "cap-2" }),
+    },
+    open: async ({ onOpen }) => {
+      opened += 1;
+      if (opened === 1) await permission;
+      onOpen();
+      return { samples: new Float32Array(4800).fill(0.1), rate: 48000 };
+    },
+  });
+  await settle();
+  s.press("Listen once");
+  assert.equal(opened, 1);
+  s.key({ key: "Escape" });
+  assert.equal(s.ops("speech.recover").length, 1);
+  grant();
+  await settle();
+  s.key({ key: "v", altKey: true });
+  await settle();
+  assert.equal(opened, 1, "a new voice window waits for the recovery token");
+  assert.equal(s.ops("speech.listen").length, 0);
+  finishRecovery(status({ token: "cap-2" }));
+  await settle();
+  s.key({ key: "v", altKey: true });
+  await settle();
+  assert.equal(opened, 2);
+  assert.equal(s.ops("speech.listen")[0].args.capture_token, "cap-2");
+});
+
+test("an earlier confirmation cannot resume sound after a dictation and a newer playback choice", async () => {
+  const turn = spokenTurn();
+  const resume = { name: "resume", argument: null, gate: "instant" };
+  let answer;
+  const s = strip({ turn, initial: status({ pending: { token: "prop-1", command: resume, text: "Resume reading" } }),
+    answers: {
+      "speech.confirm": () => new Promise((resolve) => { answer = resolve; }),
+      "speech.speak": ({ text }) => ({ status: "ok", caption: text, audio: "UklGRg==" }),
+    },
+  });
+  await settle();
+  s.voice.setLatest("A kept line.");
+  s.press("Read aloud");
+  await settle();
+  s.press("Pause reading");
+  s.press("Yes");
+  turn.claim("dictation")();
+  s.press("Read aloud");
+  await settle();
+  s.press("Pause reading");
+  answer({ action: "act", command: resume, capture_token: "cap-1" });
+  await settle();
+  assert.equal(s.plays.length, 2);
+  assert.equal(s.plays[1].paused, true, "the newer playback stays paused");
+});
 
 test("no voice where the app does not serve it, and nothing listens until a gesture", async () => {
   const hidden = strip({ served: false });
@@ -408,6 +471,31 @@ test("the browser recorder takes quiet speech for speech, not silence, and relea
     assert.equal(taken.rate, 48000);
     assert.equal(taken.samples.length, 88 * 4800);
     assert.deepEqual(stopped, [true], "the microphone goes off with the window");
+  } finally {
+    delete globalThis.AudioContext;
+  }
+});
+
+test("permission granted after cancellation releases tracks without connecting an input", async () => {
+  install("http://localhost");
+  let grant;
+  let closed = 0;
+  let stopped = 0;
+  let connected = 0;
+  let cancelled = false;
+  globalThis.navigator.mediaDevices = { getUserMedia: () => new Promise((resolve) => { grant = resolve; }) };
+  globalThis.AudioContext = class {
+    resume() {}
+    async close() { closed += 1; }
+    createMediaStreamSource() { connected += 1; }
+  };
+  try {
+    const recording = browserRecorder()({ maxSeconds: 15, until: Promise.resolve(),
+      cancelled: () => cancelled, onOpen: () => assert.fail("a cancelled input did not open") });
+    cancelled = true;
+    grant({ getTracks: () => [{ stop() { stopped += 1; } }] });
+    assert.equal(await recording, null);
+    assert.deepEqual([connected, stopped, closed], [0, 1, 1]);
   } finally {
     delete globalThis.AudioContext;
   }

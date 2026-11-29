@@ -17,6 +17,7 @@ import { makeTray } from "./tray.js";
 import { makeBackdrop } from "./backdrop.js";
 import { makeAttach } from "./attach.js";
 import { makeTable } from "./table.js";
+import { spokenTurn } from "./spoken-turn.js";
 import { trackTurn, wantedTurn } from "./find.js";
 import { composerState, isCorrectable, isStopped, replyState, shownTake, stepTake, takeKey, takeLabel } from "./turn.js";
 
@@ -95,15 +96,16 @@ export async function mount(root, ctx) {
     { composer, generates, mode: () => (posting === "play.post" ? page.mode : "auto") });  // read as Post reads it
   if (imagine.node) foot.prepend(imagine.node);
   // 116: the scene in its cast voices (./listen.js, 083) and an NPC's likely context with the draft (./preview.js, 085)
-  const listen = makeListen(ctx, chat);
+  const voiceTurn = spokenTurn();
+  const listen = makeListen(ctx, chat, { turn: voiceTurn });
   if (listen.node) foot.prepend(listen.node);
   const preview = makePreview(ctx, chat, { composer, mode: () => (posting === "play.post" ? page.mode : "auto") });
   if (preview.node) foot.prepend(preview.node);
   // voice as an optional assist beside the composer (./voice.js, 067): shown only where the app serves it
-  const voice = makeVoice(ctx, { composer });
+  const voice = makeVoice(ctx, { composer, turn: voiceTurn });
   if (voice.node) foot.prepend(voice.node);
   // speech to draft (./dictate.js, 080): dictated words land in the composer as unsent text; only Post posts
-  const dictation = makeDictation(ctx, { composer, names: () => (page.scene
+  const dictation = makeDictation(ctx, { composer, turn: voiceTurn, names: () => (page.scene
     ? [...page.scene.cast.map((member) => member.name), page.scene.persona && page.scene.persona.name] : []) });
   if (dictation.node) foot.prepend(dictation.node);
   if (dictation.end) endDictation = dictation.end;
@@ -229,6 +231,7 @@ export async function mount(root, ctx) {
     staging.update(scene);
     imagine.update(scene);
     listen.update(scene);
+    dictation.update?.();
     preview.update(scene);
     table.update(scene);
     drawHeader(scene);

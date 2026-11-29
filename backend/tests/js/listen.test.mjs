@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { byText, install, until } from "./fakedom.mjs";
 import * as ui from "../../src/grimoire/app/static/shell/ui.js";
 import { browserPlayer, makeListen, reasonText, refusalText, resumeAt, sceneKey, sharedText, WINDOW } from "../../src/grimoire/app/static/pages/chat/listen.js";
+import { spokenTurn } from "../../src/grimoire/app/static/pages/chat/spoken-turn.js";
 
 const CHAT = "campaign:c#chat/one";
 const cue = (index, speaker, status = "voiced", reason = null) => ({
@@ -31,7 +32,7 @@ function app({ plans, refuse = () => null, has = true }) {
       if (next instanceof Error) throw next;
       return next;
     }
-    const plan = plans[Math.min(planned, plans.length) - 1];
+    const plan = await plans[Math.min(planned, plans.length) - 1];
     const error = refuse(args);
     if (error) throw error;
     const end = Math.min(args.start + args.count, plan.cues.length);
@@ -57,12 +58,12 @@ function fakePlayer() {
   return { sounds, play };
 }
 
-function panel({ plans, refuse, player = fakePlayer(), has = true, registered = false } = {}) {
+function panel({ plans, refuse, player = fakePlayer(), has = true, registered = false, turn } = {}) {
   install("http://localhost");
   const controller = new AbortController();
   const scripted = app({ plans, refuse, has });
   const ctx = { ui, signal: controller.signal, styles() {}, has: scripted.has, registered: () => registered, api: scripted.api };
-  const made = makeListen(ctx, CHAT, { player: player && player.play, pause: 0 });
+  const made = makeListen(ctx, CHAT, { player: player && player.play, pause: 0, turn });
   if (made.node) { document.body.append(made.node); made.node.open = true; }  // as a person opens it
   const button = (name) => byText(made.node, "button", name).find((node) => node.textContent.startsWith(name));
   const status = () => made.node.querySelector("p.chat-listen-status").textContent;
@@ -178,6 +179,43 @@ test("Stop and leaving the page stop the sound, and nothing goes on after", asyn
   await until(() => p.player.sounds.length === 2, 2000);
   p.controller.abort();
   assert.equal(p.player.sounds[1].stopped, true, "leaving the chat stops the voice");
+});
+
+test("stopping a Play waiting for its first plan prevents stale output", async () => {
+  let planned;
+  const first = new Promise((resolve) => { planned = resolve; });
+  const p = panel({ plans: [first] });
+  p.made.update(scene());
+  p.button("Play").click();
+  assert.ok(p.asked.some(({ op }) => op === "voicecast.plan"));
+  p.made.stop();
+  planned(planOf([cue(0, "Mara")]));
+  await until(() => p.button("Plan again"), 2000, "the plan to settle");
+  assert.equal(p.player.sounds.length, 0);
+  assert.ok(!p.asked.some(({ op }) => op === "voicecast.render"), "the old Play could not start rendering");
+  p.button("Play").click();
+  await until(() => p.player.sounds.length === 1, 2000, "a new explicit Play");
+  p.controller.abort();
+});
+
+test("an interrupted plan cannot block or replace a new Play", async () => {
+  const turn = spokenTurn();
+  let old;
+  const first = new Promise((resolve) => { old = resolve; });
+  const p = panel({ plans: [first, planOf([cue(0, "Tamsin")], "sha256:new")], turn });
+  p.made.update(scene());
+  p.button("Play").click();
+  const release = turn.claim("dictation");
+  p.made.update(scene([{ number: 2, kept: { lines: [2] } }]));
+  release();
+  assert.equal(p.button("Play").disabled, false, "old planning no longer blocks the new gesture");
+  p.button("Play").click();
+  await until(() => p.player.sounds.length === 1, 2000, "the new plan's sound");
+  old(planOf([cue(0, "Mara")], "sha256:old"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.match(p.made.node.querySelector("div.chat-listen-now").textContent, /Tamsin/);
+  assert.deepEqual(p.asked.filter(({ op }) => op === "voicecast.render").map(({ args }) => args.fingerprint), ["sha256:new"]);
+  p.controller.abort();
 });
 
 test("a sound the browser did not play stays text, with that reason", async () => {

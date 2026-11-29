@@ -11,6 +11,9 @@
 // or a second spoken window. Read aloud plays a line through the configured local voice, with Pause and Read again,
 // its text kept on screen as the caption.
 
+import { meanSquare } from "../voice/audio.js";
+import { spokenTurn } from "./spoken-turn.js";
+
 const MAX_CAPTIONS = 20;
 const TARGET_RATE = 16000;
 // While listening, speech is a chunk 9 dB above the quietest chunk so far (never below -60 dBFS), as the server's
@@ -68,9 +71,7 @@ export function encodeWav(samples, rate) {
 }
 
 function level(chunk) {
-  let sum = 0;
-  for (const value of chunk) sum += value * value;
-  return chunk.length && sum ? 10 * Math.log10(sum / chunk.length) : -Infinity;
+  return 10 * Math.log10(meanSquare(chunk));
 }
 
 // The browser's microphone for one window, or null where there is none. `record({ maxSeconds, until, onOpen })`
@@ -80,7 +81,7 @@ export function browserRecorder() {
   const media = globalThis.navigator && globalThis.navigator.mediaDevices;
   const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
   if (!media || typeof media.getUserMedia !== "function" || !Context) return null;
-  return async ({ maxSeconds, until, onOpen = () => {} }) => {
+  return async ({ maxSeconds, until, onOpen = () => {}, cancelled = () => false }) => {
     // Made while the press still counts as a gesture: after a slow permission prompt it would start suspended.
     const context = new Context();
     context.resume();
@@ -92,6 +93,7 @@ export function browserRecorder() {
     let quiet = 0;
     let floor = Infinity;
     try {
+      if (cancelled()) return null;
       const source = context.createMediaStreamSource(stream);
       const node = context.createScriptProcessor(4096, 1, 1);
       await new Promise((resolve) => {
@@ -126,13 +128,15 @@ export function browserRecorder() {
 
 // `composer` is the page's ui.field; `onCommand(command)` lets the page act on an instant command it owns and
 // answers what it did (a sentence) or null. `record` and `play` are the browser's unless a test supplies its own.
-export function makeVoice(ctx, { composer, onCommand = () => null, record = browserRecorder(), play = browserPlayer() } = {}) {
+export function makeVoice(ctx, {
+  composer, onCommand = () => null, record = browserRecorder(), play = browserPlayer(), turn = spokenTurn(),
+} = {}) {
   const { ui } = ctx;
   const { el } = ui;
   if (!ctx.has("speech.status")) return { node: null, readAloud: () => {} };
   ctx.styles("voice.css");
   const state = { status: null, listening: null, pending: null, player: null, lastText: "", disposed: false,
-    generation: 0, resumeReading: false, hearing: false, readSeq: 0 };
+    generation: 0, resumeReading: false, hearing: false, readSeq: 0, recovery: null };
   const statusLine = el("p", { class: "chat-voice-status", role: "status" }, "Checking voice…");
   const captions = el("ol", { class: "chat-voice-captions", role: "log", "aria-live": "polite", "aria-label": "Voice captions" });
   const question = el("div", { class: "chat-voice-question", role: "group", "aria-label": "Confirm what you said" });
@@ -152,14 +156,20 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
     while (captions.children.length > MAX_CAPTIONS) captions.children[0].remove();
   }
   function ready(feature) { return Boolean(state.status && state.status[feature].status === "ready"); }
+  const dictating = () => turn.owner === "dictation";
   function draw() {
     const stt = state.status ? state.status.stt.status : null;
     // "Listening" only once the microphone is taking samples: speech before that would be cut at its start
     statusLine.textContent = state.listening ? (state.listening.live ? "Listening… speak now, or press Alt+V or Esc to stop."
       : "Opening the microphone… wait for \u201cListening\u201d.")
       : state.hearing ? "Working out what was said… Esc goes back to typing."
+      : state.recovery ? "Closing the Voice window…"
+      : dictating() && (ready("stt") || ready("tts")) ? "Finish dictating before using Voice."
       : STATUS_TEXT[stt] || "Voice isn't available here. Typing works as always.";
     listen.textContent = state.listening ? "Stop listening" : (state.pending ? "Answer by voice" : "Listen once");
+    listen.disabled = dictating() || Boolean(state.recovery) || state.hearing;
+    back.disabled = dictating() || Boolean(state.recovery);
+    read.disabled = pause.disabled = replay.disabled = dictating();
     // Only what can be used is shown, never a control that cannot work; playback only once something was read.
     const listens = Boolean(state.listening) || (ready("stt") && Boolean(record));
     const shown = [...(listens ? [listen, back] : []), ...(ready("tts") && play ? [read] : []),
@@ -177,6 +187,7 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
         ui.button("Yes", () => answer("yes"), { kind: "primary", size: "small" }),
         ui.button("No", () => answer("no"), { size: "small" })] : []));
     }
+    for (const choice of question.querySelectorAll("button")) choice.disabled = dictating();
   }
 
   async function refresh() {
@@ -188,7 +199,9 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
   // One window: the token is latched when it opens, never after; a pending question's token goes with it.
   async function open(trigger) {
     // one window at a time, through recognition: a second press waits until the first is answered
-    if (state.listening || state.hearing || !ready("stt") || !record) return;
+    if (state.disposed || state.listening || state.hearing || state.recovery || !ready("stt") || !record) return;
+    const release = turn.claim("voice");
+    if (!release) return;
     const capture = state.status.capture_token;
     const proposal = state.pending ? state.pending.token : null;
     let finish;
@@ -203,16 +216,19 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
     draw();
     try { await listenOnce(opened, generation, trigger, capture, proposal, until); }
     finally {
-      if (state.resumeReading && state.player && !state.disposed) state.player.resume();
+      if (state.recovery) await state.recovery;
+      if (state.resumeReading && state.player && !state.disposed && !dictating()) state.player.resume();
       state.resumeReading = false;
+      release();
       if (!state.disposed) draw();
     }
   }
   async function listenOnce(opened, generation, trigger, capture, proposal, until) {
     let audio = null;
     try {
-      const taken = await record({ maxSeconds: state.status.max_window, until,
-        onOpen: () => { opened.live = true; if (!state.disposed) draw(); } });
+      const cancelled = () => opened.cancelled || state.disposed;
+      const taken = await record({ maxSeconds: state.status.max_window, until, cancelled,
+        onOpen: () => { if (!cancelled()) { opened.live = true; draw(); } } });
       if (!opened.cancelled) audio = encodeWav(taken.samples, taken.rate);
     } catch (error) {
       say("The microphone couldn't be used. Typing works as always.");
@@ -257,7 +273,13 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
       draw();
       return SPOKEN[command.name];
     }
-    if (command.name === "resume") { state.resumeReading = false; if (state.player) state.player.resume(); draw(); return SPOKEN.resume; }
+    if (command.name === "resume") {
+      if (dictating()) return "Reading stays stopped while you dictate.";
+      state.resumeReading = false;
+      if (state.player) state.player.resume();
+      draw();
+      return SPOKEN.resume;
+    }
     if (command.name === "cancel") { backToTyping(); return SPOKEN.cancel; }
     return onCommand(command) || "This page has nothing to do for that, so nothing was done.";
   }
@@ -274,8 +296,9 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
 
   async function answer(word) {
     const pending = state.pending;
-    if (!pending) return;
+    if (!pending || dictating() || state.recovery) return;
     const generation = state.generation;
+    const asked = state.readSeq;
     state.pending = null;
     draw();
     let result;
@@ -283,31 +306,40 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
     catch (error) { say("Voice didn't answer. Typing works as always."); return; }
     if (generation !== state.generation || state.disposed) return;
     state.status.capture_token = result.capture_token;
+    if (asked !== state.readSeq || dictating()) return;
     say(result.action === "act" ? "Confirmed. " + perform(result.command) : word === "no" ? "Okay, nothing was done." : "That question had closed; nothing was done.");
     draw();
   }
 
   // Back to typing is instant: the open window is dropped unsent, the question closed, the composer focused.
   async function backToTyping() {
-    state.generation += 1;
+    if (dictating() || state.recovery || state.disposed) return;
+    const generation = ++state.generation;
     state.resumeReading = false;
     state.readSeq += 1;
     if (state.listening) { state.listening.cancelled = true; state.listening.finish(); }
     state.pending = null;
     composer.input.focus();
+    const recovering = ctx.api("speech.recover", {}).catch(() => null);
+    state.recovery = recovering;
     draw();
-    try { state.status = await ctx.api("speech.recover", {}); state.pending = null; } catch (error) { /* typing needs nothing */ }
+    const recovered = await recovering;
+    if (generation === state.generation && !state.disposed) state.status = recovered;
+    state.recovery = null;
     if (!state.disposed) draw();
   }
 
   async function readAloud(text) {
-    if (!ready("tts") || !play) return;
+    if (state.disposed || dictating() || !ready("tts") || !play) return;
     if (!text) { say("Nothing to read yet."); return; }
     const asked = ++state.readSeq;
     let spoken;
-    try { spoken = await ctx.api("speech.speak", { text }); } catch (error) { say("Read-aloud didn't answer."); return; }
+    try { spoken = await ctx.api("speech.speak", { text }); } catch (error) {
+      if (asked === state.readSeq && !state.disposed) say("Read-aloud didn't answer.");
+      return;
+    }
     // a newer press (another Read aloud, a pause, a stop, Back to typing) wins over this late answer
-    if (asked !== state.readSeq || state.disposed) return;
+    if (asked !== state.readSeq || state.disposed || dictating()) return;
     if (spoken.status !== "ok" || !spoken.audio) { say("Read-aloud isn't available just now; the text stays on screen."); return; }
     if (state.player) state.player.dispose();
     // never into an open window: synthesis that finishes while listening starts when the window closes
@@ -318,7 +350,7 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
     draw();
   }
   function togglePause() {
-    if (!state.player) return;
+    if (!state.player || dictating()) return;
     if (state.listening) {  // reading waits for the window; this press says whether it goes on afterwards
       state.resumeReading = !state.resumeReading;
       if (!state.resumeReading) state.readSeq += 1;
@@ -331,14 +363,14 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
     draw();
   }
   function readAgain() {
-    if (!state.player) return;
+    if (!state.player || dictating()) return;
     if (state.listening) { state.player.pause(true); state.resumeReading = true; say("Reading again after listening."); }
     else { state.player.restart(); say("Reading again."); }
     draw();
   }
 
   document.addEventListener("keydown", (event) => {
-    if (ctx.signal.aborted || event.defaultPrevented) return;
+    if (ctx.signal.aborted || event.defaultPrevented || dictating()) return;
     // KeyV as well as the key's character: on a Mac, Option+V types a character instead of "v"
     if (event.altKey && !event.ctrlKey && !event.metaKey && (event.code === "KeyV" || event.key === "v" || event.key === "V")) {
       event.preventDefault();
@@ -354,6 +386,16 @@ export function makeVoice(ctx, { composer, onCommand = () => null, record = brow
     if (state.player) state.player.dispose();
   }, { once: true });
 
+  turn.subscribe((owner) => {
+    if (state.disposed) return;
+    if (owner === "dictation") {
+      state.resumeReading = false;
+      state.readSeq += 1;
+      if (state.player) state.player.dispose();
+      state.player = null;
+    }
+    draw();
+  });
   draw();
   refresh();
   return {

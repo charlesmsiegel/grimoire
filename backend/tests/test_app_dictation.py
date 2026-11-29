@@ -18,15 +18,17 @@ import threading
 from pathlib import Path
 
 import pytest
+import speech_audio_corpus as corpus
 from grimoire.app import AppServer
-from grimoire.app.adapters import dictation, voice
+from grimoire.app.adapters import dictation, speech, voice, voicecast
 from grimoire.app.appapi import AppApi
 from grimoire.intent import Utterance
-from grimoire.speech import BackendInfo
+from grimoire.speech import BackendInfo, Policy, Selection, acoustic
 from grimoire.speech.measure import flite_available, synthesize
 from grimoire.speech.sphinx import RATE, PocketSphinxBackend, installed, to_wav
 from grimoire.textapi import ApiRefused
-from textapi_fixtures import Device, desktop_library
+from test_voice_performance import Tones
+from textapi_fixtures import Device, desktop_library, keep, say
 
 TESTS = Path(__file__).with_name("js")
 NODE = shutil.which("node")
@@ -198,6 +200,75 @@ def test_the_proving_scenario_on_the_chat_page(tmp_path):
     assert all(before[name] == after.get(name) for name in before), "nothing already there was rewritten"
     added = [name for name in sorted(set(after) - set(before)) if not name.startswith("authority/security/")]
     assert [name.split("/")[2] for name in added] == ["turns"], added  # the one post, made by Post
+
+
+@pytest.mark.skipif(NODE is None, reason="Node is not installed")
+def test_spoken_turns_on_the_chat_page(tmp_path):
+    """Local dictation interrupts kept speech while a pending effect and old Voice question stay owned."""
+    desk, chat = desktop_library(tmp_path / "desk")
+    with Device(desk, [say("The ferry comes at dawn.")]) as seed:
+        seed("continue", chat=str(chat))
+        seed("post", chat=str(chat), text="*I hand Mara the ferry timetable.*")
+        seed("generate", chat=str(chat))
+        kept = keep(seed, str(chat))
+        turn = kept["turns"][-1]["turn"]
+        cast = {item["name"]: item["actor"] for item in kept["cast"]}
+
+    class WindowVoice(Hears):
+        def __init__(self):
+            super().__init__("open inventory", confidence=0.01)
+            self.info = BackendInfo("pocketsphinx", frozenset({"stt", "tts"}), "local", False, False, "free", True)
+
+        def synthesize(self, text: str) -> bytes:
+            return base64.b64decode(tone(0.1))
+
+    with Device(desk, runtime=False) as device:
+        api, recognizer = _app(device, "we wait here", "we leave now")
+        _on(api)
+        window = WindowVoice()
+        route = Selection("local_only", "pocketsphinx")
+        speech.configure(device.api, (window,), Policy(stt=route, tts=route, recording=True),
+                         speech.RoutingContext("composer", True, min_confidence=corpus.CONTEXT.min_confidence))
+        status = api.call("speech.status", {})
+        quiet = acoustic.noise(corpus.window(acoustic.gain(corpus.clip("us2-open"), -24)), 8, seed=40)
+        said = base64.b64encode(acoustic.write_wav(quiet)).decode("ascii")
+        pending = api.call("speech.listen", {"audio": said, "trigger": "keyboard", "capture_token": status["capture_token"]})
+        assert pending["action"] == "review" and pending["pending"] is not None
+
+        voicecast.configure(device.api, (Tones(),))
+        api.call("continue", {"chat": str(chat)})
+        mara, anya = cast["Mara Vell"], cast["Anya Rook"]
+        review = {"target": "actor", "ref": mara, "engine": "tone", "voice": "kal"}
+        shown = api.call("voices.review", {"kind": "cast", **review})
+        api.call("voicecast.cast", {**review, "expected": shown["etag"]})
+        api.call("campaign.propose_effect", {"chat": str(chat), "audience": "director", "turn": turn,
+                                            "summary": "Anya tells Mara where the ferry goes.",
+                                            "operations": [{"kind": "begin", "predicate": "knows", "subject": mara,
+                                                            "object": anya, "agent": anya, "backed_by": turn}]})
+
+        before = _files(desk)
+        app = AppServer(device.api)
+        thread = threading.Thread(target=app.serve_forever, daemon=True)
+        thread.start()
+        try:
+            host, port = app.address
+            result = subprocess.run(
+                [NODE, "--test", "--test-reporter=tap", str(TESTS / "spoken-turn.e2e.mjs")], capture_output=True,
+                text=True, timeout=240, check=False,
+                env={**os.environ, "GRIMOIRE_APP": f"http://{host}:{port}", "GRIMOIRE_TOKEN": app.token,
+                     "GRIMOIRE_CHAT": str(chat)},
+            )
+        finally:
+            app.close()
+            thread.join(10)
+        assert result.returncode == 0, result.stdout[-8000:] + result.stderr[-3000:]
+        assert "# pass 1" in result.stdout
+        assert len(window.calls) == 1 and len(recognizer.calls) == 2
+        assert not device.prompts()
+        after = _files(desk)
+    assert all(after.get(name) == blob for name, blob in before.items() if not name.startswith("authority/"))
+    assert [name.split("/")[2] for name in sorted(set(after) - set(before))
+            if not name.startswith("authority/")] == ["turns"]
 
 
 @pytest.mark.skipif(not (installed() and flite_available()), reason="pocketsphinx and ffmpeg with Flite are not both installed")
