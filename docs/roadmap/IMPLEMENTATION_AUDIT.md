@@ -4,7 +4,7 @@
 
 **Current reconciliation:** landed base [`0f7adcfb6d3e04401284f682773f07a6f5467bc5`](https://github.com/charlesmsiegel/grimoire/commit/0f7adcfb6d3e04401284f682773f07a6f5467bc5) supports **65/119 scheduled slices** after recognizing 047, 050 and 112. The additional 049/054 proofs in [PR #696](https://github.com/charlesmsiegel/grimoire/pull/696) bring this candidate’s rows to **67/119**; 056's shared-bestiary proof and 064's scenario preparation bring them to **69/119**; 053's consolidation and 063's delayed-rumor proofs bring them to **71/119**, and the 070, 067, 072, 061 and 058 proofs to **76/119**. Later proofs and 015's measured V0.2.1 baseline (2026-11-20) bring the rows to **80/119**, and the 073, 074, 077, 078, 079, 080, 081, 082, 083, 084, 085, 086 and 087 proofs to **93/119**, and 115's Wave 8 UI exit to **94/119**, and 069's live judge-panel proof to **95/119**, and 068's labelled sampled comparison to **96/119**; with Wave 2 **5/12 scoped waves** (1, 2, 3, 4, 5) are complete. This is a bounded follow-up audit of the entries below, not a new exhaustive audit or a claim that #696 was already merged.
 
-Wave 9's UI exit brought the count to **97/119**. Campaign pacing in [PR #761](https://github.com/charlesmsiegel/grimoire/pull/761) brings it to **98/119** at the landed `v2` base [1b81999a](https://github.com/charlesmsiegel/grimoire/commit/1b81999a0180147729c8605fde7b5cf1ead21d31). The 089 proof below brings this candidate to **99/119**. The scoped wave count is still **5/12**.
+Wave 9's UI exit brought the count to **97/119**. Campaign pacing in [PR #761](https://github.com/charlesmsiegel/grimoire/pull/761) brought it to **98/119**. Character growth in [PR #764](https://github.com/charlesmsiegel/grimoire/pull/764) brings it to **99/119** at landed `v2` [e5a07ef8](https://github.com/charlesmsiegel/grimoire/commit/e5a07ef8382043c48bcbfe91bd1e1b63da0d0371). The 090 proof below brings this candidate to **100/119**. The scoped wave count is still **5/12**.
 
 The 2026-11-20 refresh inspected every merged change since the original [92144e17 audit](https://github.com/charlesmsiegel/grimoire/pull/678). It rechecked affected slice criteria and wave gates. Unchanged entries retain that original source/test audit. The follow-up refresh includes #691, #681 and #693 through the pinned snapshot.
 
@@ -45,7 +45,7 @@ The current reconciliation preserves the original proving obligations. Browser e
 | [7](#wave-7) | 7/7 | ☐ | 112 and 113 have real CLI/Chromium follow-up proofs. The full keyboard/screen-reader/touch acceptance gate remains unverified; scoped proofs do not close the global exit gate. |
 | [8](#wave-8) | 22/24 | ☐ | 049, 050, 051, 053, 054, 055, 056, 057, 058, 059, 060, 061, 062, 063, 064, 066, 067, 068, 069, 070, 072 and UI exit 115 are complete at their bounded first-proof boundaries; 115's real-browser, screen-reader and phone pass is unverified. 071 remains incomplete. |
 | [9](#wave-9) | 16/16 | ☐ | 073, 074, 075, 076, 077, 078, 079, 080, 081, 082, 083, 084, 085, 086 and 087 meet their bounded first slices (080 with a stand-in local recognizer), and UI exit 116 is complete at its bounded first-proof boundary; 116's real-browser, screen-reader and phone pass is unverified. |
-| [10](#wave-10) | 3/13 | ☐ | 088 offers campaign-paced obstacles in the hub. 089 records fictional learning on individual actors. 095 meets the headless trade/craft proof. The remaining domain slices and UI exit 117 are open. |
+| [10](#wave-10) | 4/13 | ☐ | 088 offers campaign-paced obstacles in the hub. 089 records fictional learning on individual actors. 090 runs two rounds through the admitted encounter API. 095 meets the headless trade/craft proof. The remaining domain slices and UI exit 117 are open. |
 | [11](#wave-11) | 0/6 | ☐ | Scheduled domain slices and UI exit 118 are not complete. |
 | [12](#wave-12) | 0/3 | ☐ | Voice/immersion implementations and UI exit 119 are absent. |
 
@@ -802,7 +802,7 @@ All seven scheduled first-useful slices are checked, including real CLI/Chromium
 <a id="wave-10"></a>
 ## Wave 10
 
-088 provides a campaign setting for when the hub offers obstacles. 089 lets actors learn fictional abilities independently of their source. 095 meets the bounded headless trade/craft proof through counted holdings. The remaining domain slices and UI exit 117 are open.
+088 provides a campaign setting for when the hub offers obstacles. 089 lets actors learn fictional abilities independently of their source. 090 records recoverable tactical turns under one reference module. 095 meets the bounded headless trade/craft proof through counted holdings. The remaining domain slices and UI exit 117 are open.
 
 <a id="slice-088"></a>
 ### 088 — Campaign Tuning
@@ -821,9 +821,9 @@ All seven scheduled first-useful slices are checked, including real CLI/Chromium
 <a id="slice-090"></a>
 ### 090 — Combat Encounter Orchestration
 
-- [ ] Scheduled first-useful slice ([requirements](sprints/combat-encounter-orchestration.md)).
-- Evidence: [`backend/src/grimoire/play/runner.py`](../../backend/src/grimoire/play/runner.py); [`backend/src/grimoire/adjudication`](../../backend/src/grimoire/adjudication); [`backend/src/grimoire/staging`](../../backend/src/grimoire/staging).
-- Scope / gap: Text turns, freeform adjudication and staging exist; no ruleset combat round/initiative/action-economy orchestrator or two-round three-actor proof.
+- [x] Scheduled first-useful slice ([requirements](sprints/combat-encounter-orchestration.md)).
+- Evidence: [Tactical encounters](../ENCOUNTERS.md) and the [native proof](../../backend/tests/test_encounterstore_scenarios.py) run three participants through two complete rounds, reopen mid-encounter, refuse a prone press, and commit an explicitly accepted surrender. The tests also exercise stale requests, native write refusals, stage loss and a lost response after a durable roll.
+- Scope / gap: One solo reference module and one retained encounter per chat. Advanced movement and cover, interrupts, persistent campaign injuries, alternate modules, narration and browser controls in 117 remain open.
 
 <a id="slice-091"></a>
 ### 091 — Conversation Turn Taking

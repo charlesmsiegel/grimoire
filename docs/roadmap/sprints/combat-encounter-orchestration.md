@@ -1,5 +1,7 @@
 # Complete Combat Encounter and Tactical Turn Orchestration
 
+**Status:** The first slice commits two rounds for three participants under one [reference rules module](../../ENCOUNTERS.md). The native proof covers reopening, prone action refusal, explicitly accepted surrender and retry after a lost response. Movement, more modules, narration and the encounter UI are later milestones.
+
 **Outcome:** Play a coherent multi-round encounter rather than a collection of isolated dice rolls, with mechanics-specific turns, actors and stakes.
 
 ## Scope and ownership
