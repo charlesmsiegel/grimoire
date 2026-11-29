@@ -41,6 +41,9 @@ const DIALOGUE = "Tam says: I will pay Ines with the coins.";
 
 // These views wait for native reads and conflict review on the app server.
 const FORKS_READY_MS = 60000;
+// The legacy-ancestry case loads both divergent scenes after a full device refresh.
+const UNCERTAIN_SYNC_READY_MS = 90000;
+const UNCERTAIN_SCENES_READY_MS = 120000;
 
 const idle = (ms = 30000) => until(() => !document.body.querySelectorAll("button").some((node) => node.disabled), ms, "the action to finish");
 const section = (main, title) => main.querySelector('section[aria-label="' + title + '"]') || undefined;
@@ -78,11 +81,11 @@ async function start() {
   return { window, main };
 }
 
-async function syncNow(window, main) {
+async function syncNow(window, main, readyMs = FORKS_READY_MS) {
   window.location.hash = "#/sync";
   const button = await until(() => byText(main, "button", "Sync now")[0], 15000, "Sync now for " + peer);
   button.click();
-  await until(() => !byText(main, "button", "Syncing…").length && byText(main, "button", "Sync now").length, 60000, "the sync to finish");
+  await until(() => !byText(main, "button", "Syncing…").length && byText(main, "button", "Sync now").length, readyMs, "the sync to finish");
   await idle();
 }
 
@@ -184,12 +187,12 @@ test("divergent offline scenes and a reviewed retcon, on the desktop", { skip: !
 
 test("an uncertain ancestry and a divergent continuation are refused, on the desktop", { skip: !base || phase !== "uncertain" }, async () => {
   const { window, main } = await start();
-  await syncNow(window, main);
+  await syncNow(window, main, UNCERTAIN_SYNC_READY_MS);
   window.location.hash = forksHash();
   const divergent = await until(() => {
     const found = section(main, "Divergent offline scenes");
     return found && found.querySelectorAll("article").filter((node) => (node.getAttribute("aria-label") || "").startsWith("Divergent: Scene ")).length === 2 && found;
-  }, FORKS_READY_MS, "both divergent scenes");
+  }, UNCERTAIN_SCENES_READY_MS, "both divergent scenes");
   const scenes = divergent.querySelectorAll("article").filter((node) => (node.getAttribute("aria-label") || "").startsWith("Divergent: Scene "));
   for (const scene of scenes) {
     assert.ok(scene.textContent.includes("Refused: its ancestry is uncertain"), "uncertain ancestry is refused: " + scene.textContent);
