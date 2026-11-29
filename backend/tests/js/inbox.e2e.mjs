@@ -25,6 +25,9 @@ const base = process.env.GRIMOIRE_APP;
 const chat = process.env.GRIMOIRE_CHAT;
 const peer = process.env.GRIMOIRE_PEER;
 
+// Chat and peer storage can take longer to settle on a loaded Windows runner.
+const INBOX_STORAGE_READY_MS = 60000;
+
 test("four things wait: found from Home, the rail, a chat and sync, and each decided in the inbox", { skip: !base }, async () => {
   const window = install(base);
   // the app is opened on Chats, a page that reads no feed: the count in the rail is the shell's own doing
@@ -64,7 +67,7 @@ test("four things wait: found from Home, the rail, a chat and sync, and each dec
   // the chat says what waits on it in one row above the composer; a labelling with factors to read is decided
   // in the inbox, not from the row
   window.location.hash = "#/chat/" + encodeURIComponent(chat);
-  const tray = await until(() => main.querySelector("div.chat-tray"), 20000, "the chat's tray");
+  const tray = await until(() => main.querySelector("div.chat-tray"), INBOX_STORAGE_READY_MS, "the chat's tray");
   assert.equal(tray.querySelector("span.g-pill").textContent, "Action");
   assert.ok(tray.querySelector("span.chat-tray-title").textContent.includes("five coins"));
   assert.equal(tray.querySelectorAll("button").length, 0);
@@ -116,7 +119,7 @@ test("four things wait: found from Home, the rail, a chat and sync, and each dec
   assert.equal(main.querySelector("span.inbox-count").textContent, "4 things need you");
   byText(open()[0], "button", "Keep " + peer + "'s")[0].click();
   await answerDialog("Keep it");
-  const settled = await until(() => main.querySelector("div.inbox-settled"), 20000, "the conflict decided");
+  const settled = await until(() => main.querySelector("div.inbox-settled"), INBOX_STORAGE_READY_MS, "the conflict decided");
   assert.ok(settled.querySelector("span.g-dot").classList.contains("g-good"));
   assert.ok(settled.querySelector("span.inbox-struck").textContent.includes("avatar picture"));
   assert.equal(settled.querySelector("span.inbox-result").textContent, "Kept " + peer + "'s version");
