@@ -10,6 +10,7 @@ import json
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from grimoire.prompthistory import PromptHistory, history_for, history_session
 from grimoire.textapi import ApiRefused, TextApi, refusal
 
 from .adapter import Adapter, AdapterContext, Handler
@@ -25,6 +26,7 @@ class AppApi:
             adapters = ADAPTERS
         self.api = api
         self.context = AdapterContext(api)
+        self._history = PromptHistory()
         handlers: dict[str, tuple[Adapter, Handler]] = {}
         names: set[str] = set()
         for adapter in adapters:
@@ -44,6 +46,15 @@ class AppApi:
         return tuple(sorted((*self.api.ops, *self._handlers)))
 
     def call(self, op: str, args: Mapping[str, object] | None = None) -> dict:
+        history = history_for(self) or self._history
+        with history_session(history if history.bind(self.api.store) else None):
+            return self._call(op, args)
+
+    def close(self) -> None:
+        """Release this dispatcher's private diagnostics. The caller owns the underlying library."""
+        self._history.close()
+
+    def _call(self, op: str, args: Mapping[str, object] | None) -> dict:
         if not isinstance(op, str) or op in self.api.ops or "." not in op:
             result = self.api.call(op, args)
             if op == "library":  # the client learns adapter ops from the same answer as the core ones

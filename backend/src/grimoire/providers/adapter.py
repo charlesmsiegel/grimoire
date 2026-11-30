@@ -51,6 +51,7 @@ class CallResult:
     error: ProviderError | None = None
     refusal_reason: str | None = None
     attempts: tuple[AttemptReport, ...] = ()
+    accepted_route: RouteChoice | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -256,7 +257,7 @@ class ProviderAdapter:
                               refusal_reason="booking_failed")
             if attempt.outcome == "completed":
                 if self._accept(state):
-                    return result("accepted", reply=state.text, finish_reason=state.finish_reason)
+                    return result("accepted", reply=state.text, finish_reason=state.finish_reason, accepted_route=choice)
                 return result("incomplete", finish_reason=state.finish_reason)
             if attempt.outcome == "cancelled" or cancel.cancelled:
                 return result("cancelled", error=attempt.error)

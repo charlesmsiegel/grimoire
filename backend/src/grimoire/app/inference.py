@@ -119,8 +119,8 @@ UNAVAILABLE = (
     ("fallback_prices", "the prices are the configured model's; an attempt a fallback model answered is left "
                         "out of the cost, which is then a lower bound"),
     ("session_budget", "004 caps calls per turn only; session budgets are a later milestone"),
-    ("prompt_history", "historical prompt snapshots are not retained; current context is rebuilt on request, and a "
-                       "draft preview is an estimate of the next one"),
+    ("prompt_history", "long-term prompt retention and history screens are pending. The prompt_history API can "
+                       "inspect opt-in captures from this running session."),
     ("presets", "no provider presets exist in V2; name the endpoint and model"),
 )
 

@@ -10,7 +10,9 @@ No text reaches a consumer before it is accepted and screened.
 from __future__ import annotations
 
 import weakref
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -47,6 +49,21 @@ DEFAULT_MAX_OUTPUT_TOKENS = 400
 #: A pick is one number: a decision call never needs room to write.
 DECISION_MAX_OUTPUT_TOKENS = 8
 _SUPPORTED = frozenset({InferenceStage.NPC_GENERATION, InferenceStage.DIRECTOR_GENERATION})
+PromptObserver = Callable[[CallId, NpcBrief, ModelRequest, RouteChoice], None]
+_PROMPT_OBSERVER: ContextVar[tuple[TurnMeter, PromptObserver] | None] = ContextVar("npc_prompt_observer", default=None)
+
+
+@contextmanager
+def observe_npc_prompts(meter: TurnMeter, observer: PromptObserver | None) -> Iterator[None]:
+    """Observe accepted NPC requests on this run's meter, without changing the runtime call interface."""
+    if observer is None:
+        yield
+        return
+    token = _PROMPT_OBSERVER.set((meter, observer))
+    try:
+        yield
+    finally:
+        _PROMPT_OBSERVER.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -409,6 +426,8 @@ class GenerationRuntime:
         """
         if not isinstance(meter, TurnMeter):
             raise GenerationError("bad_meter", "run_turn needs the turn's TurnMeter")
+        observer = _PROMPT_OBSERVER.get()
+        observe_prompt = observer[1] if observer is not None and observer[0] is meter else None
         if director is not None and not isinstance(director, DirectorBrief):
             raise GenerationError("bad_brief", "director must be a DirectorBrief")
         if token is not None and not isinstance(token, FenceToken):
@@ -467,7 +486,8 @@ class GenerationRuntime:
                     messages = director_messages(brief, spoken)
                 # No on_delta: nothing is shown before acceptance, and a consumer would block retries.
                 try:
-                    result = self._adapter.execute(meter, call, self._request(messages), self._routes,
+                    request = self._request(messages)
+                    result = self._adapter.execute(meter, call, request, self._routes,
                                                    self._handle, approvals=self._approvals, cancel=cancel)
                 except Exception as error:  # an approvals callback or adapter bug: keep the lines so far
                     outcomes.append(CallOutcome(call.call_id, "failed", type(error).__name__))
@@ -483,6 +503,11 @@ class GenerationRuntime:
                 if isinstance(brief, NpcBrief):
                     lines.append(GeneratedLine(call.call_id, brief.actor, brief.name, brief.voice.actor_revision,
                                                brief.voice.portrayal, result.reply.strip()))  # type: ignore[union-attr]
+                    if observe_prompt is not None and result.accepted_route is not None:
+                        try:
+                            observe_prompt(call.call_id, brief, request, result.accepted_route)
+                        except Exception:
+                            pass  # an optional observer never changes an accepted provider result
                 else:
                     lines.append(GeneratedLine(call.call_id, None, NARRATOR, None, None,
                                                result.reply.strip()))  # type: ignore[union-attr]

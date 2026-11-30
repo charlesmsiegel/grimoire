@@ -69,11 +69,15 @@ from grimoire.play.scene import (
 )
 from grimoire.play.stages import StageSource, stage_key, succession
 from grimoire.play.together import UNREAD_HINTS, Contribution, post_together, read_post, seat_player
+from grimoire.prompthistory import (
+    MAX_SNAPSHOTS, MAX_SNAPSHOT_BYTES, BufferedPrompt, CaptureRef, current_history, native_chat_creation, native_turns,
+)
 from grimoire.providers.meter import TurnMeter
 from grimoire.runtime import GenerationRuntime, LabelRuntime, RunFence
+from grimoire.runtime.runtime import observe_npc_prompts
 from grimoire.narration_review import ExtractionRuntime
 from . import continuity
-from .context_view import context_view
+from .context_view import context_view, pack_view
 from .continuity_facts import snapshot as continuity_snapshot
 from grimoire.scene import (
     MAX_TAKES, NARRATOR, CallRecord, Intention, IntentionOption, Label, SceneLine, SceneRefused, Take, TurnRecord,
@@ -428,9 +432,24 @@ class SceneRunner:
             audience, complete = frozenset({principal}), False
         check_presented(self, chat, audience, lines, complete=complete)
 
-    def _write(self, *args, **kwargs) -> StoredTurn:
+    def _write(self, record: TurnRecord, base: StoredTurn | None, *, publish_history=None, **kwargs) -> StoredTurn:
         with span("write.turn"):
-            return self.scenes.write(*args, **kwargs)
+            history = current_history(self.store)
+            if history is None or (publish_history is None and not history.tracks(record.chat, record.ref)):
+                return self.scenes.write(record, base, **kwargs)
+            with self.store.lock:
+                saved = self.scenes.write(record, base, **kwargs)
+                try:
+                    creation = native_chat_creation(self.store, record.chat)
+                    live = native_turns(self.scenes, record.chat).get(record.ref)
+                    verified = live is not None and live.etag == saved.etag
+                    history.advance(base, saved, verified=verified)
+                    if verified and publish_history is not None:
+                        publish_history(saved, creation)
+                except Exception:
+                    # History is optional and must not turn a committed scene write into a failure.
+                    history.advance(base, saved, verified=False)
+                return saved
 
     def _principal(self, scene: Scene, handle) -> str:
         """The authenticated principal behind ``handle``, if it plays a present character or owns the library."""
@@ -641,6 +660,27 @@ class SceneRunner:
         if director and not any(call.stage is InferenceStage.DIRECTOR_GENERATION for call in plan.calls):
             raise _refuse("director_declined", "the inference policy allows no director reply")
         full_plan = continuity.planned(self, plan)
+        history = current_history(self.store)
+        creation = context.captured.chat.created_at
+        ticket = None if history is None else history.ticket(chat, creation)
+        prompts: list[BufferedPrompt] = []
+
+        def observe_prompt(call, brief, request, chosen_route):
+            if (history is None or history.ticket(chat, creation) is not ticket or len(prompts) >= MAX_SNAPSHOTS
+                    or sum(len(item.content) for item in request.messages) > MAX_SNAPSHOT_BYTES):
+                return
+            view = pack_view(assemblies[brief.actor]["pack"], brief.actor)
+            frame = BufferedPrompt.build(CaptureRef(record.ref, number, brief.actor, str(call)), {
+                "messages": [{"role": item.role, "content": item.content} for item in request.messages],
+                "max_output_tokens": request.max_output_tokens,
+                "route": {"provider_id": chosen_route.provider_id, "model": chosen_route.model},
+                "actor_revision": str(brief.voice.actor_revision) if brief.voice.actor_revision is not None else None,
+                "voice_profile": str(brief.voice.portrayal) if brief.voice.portrayal is not None else None,
+                "pack": {"selected": view["items"], "omitted": view["omitted"], "budget": view["budget"]},
+            })
+            if frame is not None:
+                prompts.append(frame)
+
         captured = None
         try:
             with self.store.lock:
@@ -685,9 +725,10 @@ class SceneRunner:
                         # pre-provider facts and freshness fence: a decision call must not refresh canon.
                         captured = replace(captured, facts=replace(captured.facts, intentions=tuple(
                             brief.intention for brief in briefs if brief.intention is not None)))
-                    outcome = self.runtime.run_turn(meter, briefs, controls=scene.controls,
-                                                    director=director_view[0] if director_view else None,
-                                                    token=token, scene_voices=silent, hears=_hearing(scene, rooms))
+                    with observe_npc_prompts(meter, observe_prompt if ticket is not None else None):
+                        outcome = self.runtime.run_turn(meter, briefs, controls=scene.controls,
+                                                        director=director_view[0] if director_view else None,
+                                                        token=token, scene_voices=silent, hears=_hearing(scene, rooms))
             except Exception as error:
                 # Preserve every attempted decision/narration call after running was published.
                 outcome = None
@@ -701,6 +742,12 @@ class SceneRunner:
                     take = continuity.extract(self, record, take, meter, full_plan, captured, scene, token)
         finally:
             record_calls(meter)
+        if prompts and history is not None and ticket is not None:
+            def publish(saved, current_creation):
+                if current_creation == creation:
+                    history.publish(chat, creation, ticket, saved, prompts)
+
+            return self._land(chat, stored, take, token, intentions, principal, publish_history=publish)
         return self._land(chat, stored, take, token, intentions, principal)
 
     # -- generation helpers -----------------------------------------------------------------------
@@ -982,7 +1029,7 @@ class SceneRunner:
                        outcome=status, unscreened=unscreened)
 
     def _land(self, chat: ChatRef, stored: StoredTurn, take: Take, token,
-              intentions: tuple[Intention, ...] = (), principal: str | None = None) -> Take:
+              intentions: tuple[Intention, ...] = (), principal: str | None = None, *, publish_history=None) -> Take:
         """Write the finished take over its running one; a run gone stale keeps its usage and no lines. The run's
         intentions go with it, onto another version of its turn too (a sync conflict resolved meanwhile).
 
@@ -1023,7 +1070,7 @@ class SceneRunner:
                     elif intentions:
                         landed = landed.with_intentions(take.take, intentions)
                     try:
-                        self._write(landed, stored, landing=True, before_commit=fence)
+                        self._write(landed, stored, landing=True, before_commit=fence, publish_history=publish_history)
                         return take
                     except continuity.ReviewStale:
                         review_stale = True

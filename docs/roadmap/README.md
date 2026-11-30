@@ -48,7 +48,7 @@ Historical audit: [`b54b2bd8`](https://github.com/charlesmsiegel/grimoire/commit
 
 **☑** means the scheduled first-useful implementation and its required first-proof additions were found in code and executable tests. It does **not** mean all subsequent milestones or the moonshot are complete, nor does it certify live providers or physical devices. **☐** means a required implementation or proving scenario is missing or not established; it does not mean no work exists. Existing functionality can satisfy a slice even when delivered by an earlier sprint.
 
-Sprint 092 brings the current count to **102 of 119 scheduled slices**. [Implementation evidence](IMPLEMENTATION_AUDIT.md#slice-092).
+Sprint 093 brings the current count to **103 of 119 scheduled slices**. [Implementation evidence](IMPLEMENTATION_AUDIT.md#slice-093).
 
 A wave is checked only when all its scheduled first slices and explicit exit requirements are satisfied. Waves 7–12 also require their UI convergence/exit, not just domain libraries. Each status links to the [code evidence, remaining gaps and verification limits](IMPLEMENTATION_AUDIT.md). This audit is the current completion summary; older narrative status paragraphs below retain their milestone-specific history and may describe narrower partial slices.
 
@@ -351,7 +351,7 @@ The wave is not **user-visible complete** until its implemented user-facing doma
 
 ### Wave 10 — Richer interaction, simulation and presentation
 
-- [ ] **Wave 10 complete for its scheduled first slices and exit gate** (6/13 slices checked). [Audit](IMPLEMENTATION_AUDIT.md#wave-10)
+- [ ] **Wave 10 complete for its scheduled first slices and exit gate** (7/13 slices checked). [Audit](IMPLEMENTATION_AUDIT.md#wave-10)
 
 | # | Complete | Sprint | Priority | Required earlier sprints | Primary owner | First useful proof |
 |---:|:---:|---|---|---|---|---|
@@ -360,7 +360,7 @@ The wave is not **user-visible complete** until its implemented user-facing doma
 | 090 | [☑](IMPLEMENTATION_AUDIT.md#slice-090) | [Combat Encounter Orchestration](sprints/combat-encounter-orchestration.md) | **P1** | [Mechanical Resolution](sprints/mechanical-resolution.md), [Durable Action Recovery](sprints/durable-action-recovery.md), [Scene Physical Continuity](sprints/scene-physical-continuity.md) | gameplay / combat session | Resolve two multi-actor rounds under one ruleset |
 | 091 | [☑](IMPLEMENTATION_AUDIT.md#slice-091) | [Conversation Turn Taking](sprints/conversation-turn-taking.md) | **P1** | [Speech To Draft](sprints/speech-to-draft.md), [Spoken Command And Intent](sprints/spoken-command-and-intent.md) | voice / interruption | Recognize interruption and draft acceptance safely |
 | 092 | [☑](IMPLEMENTATION_AUDIT.md#slice-092) | [Fair Mysteries And Deduction](sprints/fair-mysteries-and-deduction.md) | **P1** | [Obstacles And Agency](sprints/obstacles-and-agency.md), [Knowledge And Perspective](sprints/knowledge-and-perspective.md), [Narration Continuity Referee](sprints/narration-continuity-referee.md) | stories / mysteries | Prove one fixed-answer mystery supports novel investigation |
-| 093 | [☐](IMPLEMENTATION_AUDIT.md#slice-093) | [Prompt Inspection And Evals](sprints/prompt-inspection-and-evals.md) | **P1** | [Context Retrieval](sprints/context-retrieval.md), [Story Quality Benchmarks](sprints/story-quality-benchmarks.md), [Memory Consolidation](sprints/memory-consolidation.md) | evaluation / prompt provenance | Explain selected and omitted historical evidence |
+| 093 | [☑](IMPLEMENTATION_AUDIT.md#slice-093) | [Prompt Inspection And Evals](sprints/prompt-inspection-and-evals.md) | **P1** | [Context Retrieval](sprints/context-retrieval.md), [Story Quality Benchmarks](sprints/story-quality-benchmarks.md), [Memory Consolidation](sprints/memory-consolidation.md) | evaluation / prompt provenance | Explain selected and omitted historical evidence |
 | 094 | [☐](IMPLEMENTATION_AUDIT.md#slice-094) | [Provenance And Impact](sprints/provenance-and-impact.md) | **P1** | [World Change Sets](sprints/world-change-sets.md), [Source Upgrades And Dependencies](sprints/source-upgrades-and-dependencies.md) | frontend / source impact | Show which campaigns inherit a changed record |
 | 095 | [☑](IMPLEMENTATION_AUDIT.md#slice-095) | [Economy And Crafting](sprints/economy-and-crafting.md) | **P2** | [Unique Equipment](sprints/unique-equipment.md), [Counted Inventory](sprints/counted-inventory.md), [Durable Action Recovery](sprints/durable-action-recovery.md) | gameplay / trade and craft | Trade/craft an item without duplicate effects |
 | 096 | [☐](IMPLEMENTATION_AUDIT.md#slice-096) | [Image Generation](sprints/image-generation.md) | **P2** | [Image Identity And Placements](sprints/image-identity-and-placements.md) | media / image creation | Generate an approved portrait without rewriting authored subject IDs |
