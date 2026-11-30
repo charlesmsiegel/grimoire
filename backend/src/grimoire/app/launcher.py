@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from grimoire.ledgers import DurableAuthority
+from grimoire.prompthistory import history_for, history_session
 from grimoire.store import LibraryStore, StoreError
 from grimoire.sync import NoDeviceIdentity, SyncError, device_of
 from grimoire.textapi import ApiRefused, TextApi, field
@@ -79,7 +80,8 @@ class Launcher:
         app = self._app
         if app is None:
             raise ApiRefused("no_library", "no library is open yet: set one up first")
-        result = app.call(op, args)
+        with history_session(history_for(self), dispatcher=app):
+            result = app.call(op, args)
         if op == "library":  # the client learns the setup ops from the same answer as the rest
             result = {**result, "ops": list(self.ops)}
         return result

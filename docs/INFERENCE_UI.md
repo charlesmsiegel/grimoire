@@ -236,9 +236,34 @@ fills its form from its own):
   the cost, which is then a lower bound.
 - **A kept record of test calls.** A test call is traced in memory like every runner call; no file keeps it.
 - **Session budgets.** 004 caps calls per turn only.
-- **Historical prompt snapshots.** The inspector rebuilds current saved context, and the [draft preview](#draft-preview-085) estimates the next one; neither can reconstruct what an earlier call saw. Each inspected NPC sees its own evidence; withheld evidence and its identifiers/counts are not exposed.
+- **A prompt history screen.** The inspector rebuilds current context and the [draft preview](#draft-preview-085) estimates future context. The running app API can separately [capture the exact messages from an NPC call](#historical-npc-prompts-093).
 - **Provider presets** kept by the app. The page's own presets only fill its form.
 
+
+## Historical NPC prompts (093)
+
+The running app API lets the library owner inspect a completed NPC call's exact logical request messages while
+the app session is open. Capture starts disabled for every chat. All four operations take the qualified chat
+reference as `chat` and the explicit audience `"director"`.
+
+1. `prompt_history.admit` verifies the native chat and reserves a place in this session.
+2. `prompt_history.configure` with `enabled: true` starts capture for future calls in that chat.
+3. `prompt_history.list` returns captured references newest first. Pass an entry's `turn`, `take`, `actor`
+   and `call` back to `prompt_history.read` for its snapshot.
+4. `prompt_history.configure` with `enabled: false` clears that chat's entries and discards any capture in flight.
+
+The snapshot includes the message roles and text supplied to the provider adapter, the accepted provider ID and
+model, portrayal and voice references, and that NPC's packing decisions. Selected rows show the packer's text
+and provenance before rendering. Omitted rows show eligible provenance and the reason for shedding, with the
+text excluded. A detail shed from a memory lane can still appear in the message history when the NPC heard it
+in play. Each capture follows the NPC's own evidence and hearing boundaries.
+
+The app holds up to 12 admitted chats and 24 snapshots of up to 128 KiB each. Admitting another chat can evict
+the oldest disabled admission. New snapshots evict the oldest snapshot when full. Oversized snapshots are
+skipped. Local revisions that preserve a captured take, such as keeping it after a reroll, preserve its
+snapshot. Failed calls, held turns and peer replacements can leave a reference unavailable. The archive
+ends with the session and does not enter native records, diagnostics, transfers or sync. Inspection does not
+call a model or recreate a missing prompt.
 
 ## Draft preview (085)
 
@@ -277,8 +302,8 @@ two or three runs of the deterministic packer generation itself uses ([CONTEXT](
   rest.
 - **An estimate.** The turn's prompt is rebuilt from saved state when it is generated: another post, a kept line,
   new knowledge, edited settings or sources change it, and token counts are the pack's estimate, not provider
-  usage. The page says so above every preview. No snapshot of the prompt a turn was sent is retained (see
-  *Not available yet*).
+  usage. The page says so above every preview. Previewing a draft records no submitted prompt. The director
+  can separately opt in to [capture a completed NPC request](#historical-npc-prompts-093).
 
 Not in this slice: deltas between two phrasings of a draft side by side (milestone 2), cheap incremental previews
 as one types (milestone 3), the director's lore and player-character packs, and a combined turn's several drafts.
@@ -313,7 +338,7 @@ A stale/paused/passed/replaced take cannot record a new decision. The store's ex
 lease and shared authority/store lock protect the current-turn check and append.
 
 A process crash or unusable storage/authority can leave a running take with planned calls and unknown usage; this does not promise exactly-once
-billing. Historical snapshots, general goal editing, probability policies and scene-wide policy comparisons
+billing. Persistent prompt retention, general goal editing, probability policies and scene-wide policy comparisons
 remain later work. These device-local settings are not synchronized campaign canon.
 
 Executable proofs include `test_app_inference_context.py`, `test_app_inference_decisions.py`,

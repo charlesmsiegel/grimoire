@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from grimoire.ledgers import AuthorityUnavailable
 from grimoire.peersync.wire import is_loopback
+from grimoire.prompthistory import PromptHistory, history_session
 from grimoire.textapi import ApiRefused, TextApi
 
 from .adapter import Adapter
@@ -382,6 +383,7 @@ class AppServer:
         self.static = static
         self.pages = load_pages(static)
         self.token = token if token is not None else secrets.token_urlsafe(32)
+        self._prompt_history = PromptHistory()
         self.page = (static / "index.html").read_bytes()
         self.policy = PAGE_POLICY
         server_class = _V6Server if ":" in host else _Server
@@ -414,7 +416,8 @@ class AppServer:
         return f"http://{shown}:{port}/#token={self.token}"
 
     def call(self, op: str, args: dict) -> dict:
-        return self.app_api.call(op, args)
+        with history_session(self._prompt_history, dispatcher=self.app_api):
+            return self.app_api.call(op, args)
 
     def image(self, ref: str) -> tuple[str, bytes]:
         return self.app_api.image(ref)
@@ -432,6 +435,7 @@ class AppServer:
 
     def close(self) -> None:
         """Stop serving (from another thread) and release the port; a server never started just closes."""
+        self._prompt_history.close()
         with self._state:
             self._closed = True
             serving = self._serving

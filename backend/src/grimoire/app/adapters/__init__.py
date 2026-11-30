@@ -71,4 +71,8 @@ from . import encounter, growth, mystery
 
 ADAPTERS = tuple(sorted((*ADAPTERS, encounter.ADAPTER, growth.ADAPTER, mystery.ADAPTER), key=lambda adapter: adapter.name))
 
+from . import prompt_history  # noqa: E402
+
+ADAPTERS = tuple(sorted((*ADAPTERS, prompt_history.ADAPTER), key=lambda adapter: adapter.name))
+
 __all__ = ["ADAPTERS"]

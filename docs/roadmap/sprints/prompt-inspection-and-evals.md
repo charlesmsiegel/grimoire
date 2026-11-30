@@ -2,6 +2,11 @@
 
 **Outcome:** Explain why a model saw a fact, why it missed another and whether retrieval changes actually improve RP.
 
+**First useful slice shipped.** The [running app API](../../INFERENCE_UI.md#historical-npc-prompts-093) records
+the accepted logical messages and actor-local packing decisions for a completed NPC take after the director
+opts in. The proof checks an earlier capture after the world changes and keeps it within the current app
+session. Persistent inspection, replay and comparative evaluations remain later work.
+
 ## Scope
 - Expose historical prompt snapshots, audience, versions, selected/omitted chunks and budget shedding.
 - Run labeled tests for recall, leakage, contradiction, latency and cost with appropriate unknown states.

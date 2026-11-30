@@ -29,11 +29,9 @@ def origin_view(value: Origin, actor: InstanceRef) -> dict:
     return result
 
 
-def context_view(brief, pack: ContextPack, actor: InstanceRef, *, label: str) -> dict:  # type: ignore[no-untyped-def]
-    """The inspector's answer for ``actor``: its 027 ``brief`` and 031 ``pack``, as the safe view above."""
-    return {"label": label, "actor": str(actor),
-            "system": brief.system, "heard": heard_transcript(brief),
-            "items": [{"line": item.line, "tokens": item.tokens, "lane": item.lane,
+def pack_view(pack: ContextPack, actor: InstanceRef) -> dict:
+    """The actor's packing decisions, before the separate rendering of the final prompt."""
+    return {"items": [{"line": item.line, "tokens": item.tokens, "lane": item.lane,
                        "provenance": origin_view(item.origin, actor)} for item in pack.items],
             "omitted": [{"reason": item.reason, "tokens": item.tokens, "lane": item.lane,
                          "provenance": origin_view(item.origin, actor)} for item in pack.omitted],
@@ -42,4 +40,10 @@ def context_view(brief, pack: ContextPack, actor: InstanceRef, *, label: str) ->
                        "item_overhead": pack.budget.item_overhead}}
 
 
-__all__ = ["context_view", "origin_view"]
+def context_view(brief, pack: ContextPack, actor: InstanceRef, *, label: str) -> dict:  # type: ignore[no-untyped-def]
+    """The inspector's answer for ``actor``: its 027 ``brief`` and 031 ``pack``, as the safe view above."""
+    return {"label": label, "actor": str(actor), "system": brief.system, "heard": heard_transcript(brief),
+            **pack_view(pack, actor)}
+
+
+__all__ = ["context_view", "origin_view", "pack_view"]
