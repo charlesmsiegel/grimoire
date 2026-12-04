@@ -21,6 +21,7 @@ import argparse
 import os
 import sys
 import threading
+import webbrowser
 from pathlib import Path
 
 from grimoire.ledgers import DurableAuthority
@@ -220,7 +221,7 @@ def serve(args: argparse.Namespace) -> None:
     try:
         app = _listen(launcher, args)
         print(f"no library at {place.path} yet: open the address to set one up")
-        _run(app, None)
+        _run(app, None, open_browser=args.open_browser)
     finally:
         launcher.close()
 
@@ -248,7 +249,7 @@ def _serve_library(args: argparse.Namespace, path: Path, build) -> None:  # type
                                    f"({error.strerror or error}): pick another --sync-port") from None
                 threading.Thread(target=peer_server.serve_forever, daemon=True).start()
                 print(f"device {device}: paired devices sync on {args.host}:{peer_server.address[1]}")
-            _run(app, peer_server)
+            _run(app, peer_server, open_browser=args.open_browser)
         finally:
             authority.close()
     finally:
@@ -263,9 +264,21 @@ def _listen(launcher: Launcher, args: argparse.Namespace) -> AppServer:
                        "is another serve running? Pick another --port") from None
 
 
-def _run(app: AppServer, peer_server: PeerServer | None) -> None:
+def _open_browser(url: str) -> None:
+    try:
+        if webbrowser.open(url):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    print("Could not open the default browser. Open the address printed above.", file=sys.stderr)
+
+
+def _run(app: AppServer, peer_server: PeerServer | None, *, open_browser: bool) -> None:
     print(f"open {app.url}", flush=True)
     try:
+        if open_browser:
+            # Some browser controllers wait for the page. Start serving while they open it.
+            threading.Thread(target=_open_browser, args=(app.url,), daemon=True).start()
         app.serve_forever()
     except KeyboardInterrupt:
         pass
@@ -298,6 +311,7 @@ def parser() -> argparse.ArgumentParser:
     three.add_argument("--owner", default=DEFAULT_OWNER)
     three.add_argument("--host", default="127.0.0.1")
     three.add_argument("--port", type=_port, default=8080)
+    three.add_argument("--open-browser", action="store_true", help="open the bound session URL in the default browser")
     three.add_argument("--peer", type=_peer, action="append", default=[], help="NAME=HOST:PORT of a paired device")
     three.add_argument("--sync-port", type=_port, help="also serve this library to paired devices on this port")
     three.add_argument("--campaign-config", type=Path,
