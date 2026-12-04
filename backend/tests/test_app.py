@@ -15,13 +15,15 @@ import socket
 import subprocess
 import sys
 import threading
+import webbrowser
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
 from textapi_fixtures import DESKTOP, Device, desktop_library, pair_devices, phone_library, say, serving
 
 from grimoire.app import AppServer, ConfigError, build_runtime, parse_model_config
-from grimoire.app.cli import main
+from grimoire.app.cli import _open_browser, main
 from grimoire.app.server import MAX_BODY, PAGE, PAGE_POLICY, STATIC, TOKEN_HEADER
 from grimoire.peersync import PeerServer
 
@@ -269,6 +271,38 @@ def test_serve_refuses_peers_without_a_device_name_and_a_locked_library(tmp_path
     with Device(bare):
         assert main(["pair", str(bare), "--peer", "desktop"]) == 2
         assert "another process" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("existing_library", [False, True])
+def test_open_browser_receives_the_bound_session_address(tmp_path, monkeypatch, existing_library):
+    folder = tmp_path / "library"
+    if existing_library:
+        assert main(["init", str(folder), "--device", "desktop"]) == 0
+    opened = Future()
+    serving = threading.Event()
+
+    def browser(url):
+        # A browser may wait for a response before its open call returns.
+        if serving.wait(5):
+            opened.set_result(url)
+        return True
+
+    def serve_until_opened(server):
+        serving.set()
+        assert opened.result(timeout=5) == server.url
+
+    monkeypatch.setattr(webbrowser, "open", browser)
+    monkeypatch.setattr(AppServer, "serve_forever", serve_until_opened)
+    assert main(["serve", str(folder), "--setup", "--port", "0", "--open-browser"]) == 0
+
+
+def test_unavailable_browser_points_to_the_printed_address(monkeypatch, capsys):
+    def unavailable(url):
+        raise webbrowser.Error("no browser installed")
+
+    monkeypatch.setattr(webbrowser, "open", unavailable)
+    _open_browser("http://127.0.0.1/")
+    assert "address printed above" in capsys.readouterr().err
 
 
 def test_serve_runs_as_a_process_and_answers_one_round_trip(tmp_path):

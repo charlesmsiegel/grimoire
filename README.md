@@ -20,6 +20,22 @@ V2 is a redesign of the **fictional world and actor model**, not a wholesale rep
 
 **Not yet present on the integration branch at the time of this roadmap update:** a complete persisted story/game runtime, chat storage, a playable scene runner, desktop/web UI, Android, interactive voice, approved content import/apply, or a server/API. The native generic record store is Sprint 010 work; its implementation status must be checked independently of this README. Those are intentionally absent, not silently claimed complete. Current types are first-slice experiments, **not a finalized file schema**.
 
+## Launch V2 on Windows
+
+Install Python 3.11 or newer and run this command from the checkout in PowerShell:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\install.ps1
+```
+
+Open **Grimoire** from the Start menu or desktop. The shortcut starts the local server
+and opens its session in your default browser. Keep the console open while playing.
+Press Ctrl+C or close the console to stop it. If the browser stays closed, open the
+address printed in the console.
+
+Existing shortcuts to this checkout's `scripts\windows\run.ps1` also launch V2.
+Use `-NoShortcuts` with the installer to prepare just the V2 environment in `.venv`.
+
 ## Try the kernel
 
 Python 3.11 or newer:
