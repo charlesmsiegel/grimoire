@@ -7,7 +7,7 @@ store's own ``put`` would re-render it and rewrite ``previous``. Everything here
 from __future__ import annotations
 
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -84,8 +84,10 @@ class CanonicalScan:
         return self.pairs.get(path)
 
 
-def parse_exact(parts: Parts, data: bytes
-                ) -> RecordEnvelope | SourceManifest | ScopeRecord | KnowledgeRecord | AssetRecord:
+CanonicalRecord = RecordEnvelope | SourceManifest | ScopeRecord | KnowledgeRecord | AssetRecord
+
+
+def parse_exact(parts: Parts, data: bytes) -> CanonicalRecord:
     """The envelope ``data`` holds at canonical ``parts``; ``InvalidEnvelope`` (with ``code``) otherwise."""
     found = classify(parts)
     if found is None or found[0] not in EXACT_KINDS:
@@ -320,11 +322,20 @@ def _real_identifier(access: Access, parts: Parts) -> bool:
 _MAX_DEPTH = TEXT_MAX // 2 + 16
 
 
+def any_record(access: Access, kinds: frozenset[str], matches: Callable[[str, CanonicalRecord], bool]) -> bool:
+    """Find positive evidence in readable records, including orphaned images and transcript pages."""
+    blocked: dict[str, str] = {}
+    with access.cached_listings():
+        return any(_walk(access, (name,), {}, blocked, [], kinds, matches)
+                   for name, kind in _children(access, (), blocked) if name in _RECORD_ROOTS and kind == "dir")
+
+
 def _walk(access: Access, parts: Parts, files: dict[str, bytes], blocked: dict[str, str],
-          skipped: list[str]) -> None:
+          skipped: list[str], kinds: frozenset[str] = EXACT_KINDS,
+          matches: Callable[[str, CanonicalRecord], bool] | None = None) -> bool:
     if len(parts) > _MAX_DEPTH:
         skipped.append("/".join(parts))  # never recursed into: a stray tree cannot stop the scan
-        return
+        return False
     for name, kind in _children(access, parts, blocked):
         child = parts + (name,)
         text = "/".join(child)
@@ -333,7 +344,8 @@ def _walk(access: Access, parts: Parts, files: dict[str, bytes], blocked: dict[s
             if found is not None and found[0] in EXACT_KINDS:  # a directory where a record file belongs
                 blocked[text] = "unreadable"
                 continue
-            _walk(access, child, files, blocked, skipped)
+            if _walk(access, child, files, blocked, skipped, kinds, matches):
+                return True
         elif kind == "file":
             if len(child) == 3 and child[0] == CAMPAIGNS and child[2] in {"continuity", "accepted", "turns"}:
                 # Semantic input families cannot be regular files. Preserve that
@@ -341,7 +353,7 @@ def _walk(access: Access, parts: Parts, files: dict[str, bytes], blocked: dict[s
                 blocked[text] = "unreadable"
                 continue
             found = classify(child)
-            if found is None or found[0] not in EXACT_KINDS:  # ledgers, notes, stray files
+            if found is None or found[0] not in kinds:  # ledgers, notes, stray or unrequested files
                 skipped.append(text)
                 continue
             try:
@@ -355,11 +367,15 @@ def _walk(access: Access, parts: Parts, files: dict[str, bytes], blocked: dict[s
             if data is None:
                 continue
             try:
-                parse_exact(child, data)
+                envelope = parse_exact(child, data)
             except InvalidEnvelope as error:
                 blocked[text] = getattr(error, "code", "malformed")
                 continue
-            files[text] = data
+            if matches is None:
+                files[text] = data
+            elif matches(found[0], envelope):
+                return True
+    return False
 
 
 #: ``turns``: a 035 turn's lines pin the revisions they were spoken under.
@@ -505,12 +521,20 @@ def pinned_by(parts: Parts, data: bytes) -> frozenset[SourceRef]:
         found |= _payload_refs(envelope.extra)
     elif isinstance(envelope, (ScopeRecord, KnowledgeRecord)):
         found |= _payload_refs(envelope.payload) | _payload_refs(envelope.extra)
+    elif isinstance(envelope.address, SourceRef):
+        return definition_payload_pins(envelope)
     else:
-        if isinstance(envelope.address, InstanceRef):
-            found |= {ref for ref in (_pinned(envelope.derived_from), _pinned(envelope.base)) if ref is not None}
+        found |= {ref for ref in (_pinned(envelope.derived_from), _pinned(envelope.base)) if ref is not None}
         found |= _payload_refs(envelope.payload) | _payload_refs(envelope.extra)
-        found.discard(envelope.address)  # type: ignore[arg-type]
     return frozenset(ref for ref in found if _storable(definition_parts, ref))
+
+
+def definition_payload_pins(envelope: RecordEnvelope) -> frozenset[SourceRef]:
+    """The native dependencies of one definition before serializing it as one or more records."""
+    refs = _payload_refs(envelope.payload) | _payload_refs(envelope.extra)
+    if isinstance(envelope.address, SourceRef):
+        refs.discard(envelope.address)
+    return frozenset(ref for ref in refs if _storable(definition_parts, ref))
 
 
 def _storable(parts_of, ref) -> bool:  # type: ignore[no-untyped-def]
@@ -589,7 +613,7 @@ def _payload_refs(value: object) -> set[SourceRef]:
 
 
 def _pinned(text: object) -> SourceRef | None:
-    if not isinstance(text, str):
+    if not isinstance(text, str) or len(text) > TEXT_MAX or "@" not in text:
         return None
     try:
         ref = SourceRef.parse(text)

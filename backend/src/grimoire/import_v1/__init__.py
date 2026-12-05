@@ -14,6 +14,7 @@ catalog with the V1 portrayals' voices read from their verbatim cards. See docs/
 
 from ._map import MARKER, Desired, ImportRefused, Selection, chat_id_of, image_id_of, revision_of
 from .voice import imported_voices, v1_voice_texts
+from ._receipts import read_receipt_payload
 from ._plan import (
     RECEIPT_SCHEMA, ImportPlan, ImportResult, Receipts, legacy_map, plan_import, read_receipts, receipt_source,
 )
@@ -21,5 +22,5 @@ from ._plan import (
 __all__ = [
     "MARKER", "RECEIPT_SCHEMA", "Desired", "ImportPlan", "ImportRefused", "ImportResult", "Receipts", "Selection",
     "chat_id_of", "image_id_of", "imported_voices", "legacy_map", "plan_import", "read_receipts", "receipt_source",
-    "revision_of", "v1_voice_texts",
+    "read_receipt_payload", "revision_of", "v1_voice_texts",
 ]

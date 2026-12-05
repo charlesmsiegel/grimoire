@@ -367,12 +367,16 @@ def _unrecognized(access: Access, parts: Parts, problems: list[LoadProblem], sou
     problems.append(LoadProblem(_text(parts), code, "not a file this store reads", source))
 
 
-def scan_source(access: Access, source_id: str, *, assets: bool = False) -> SourceScan:
+def scan_source(access: Access, source_id: str, *, assets: bool = False,
+                read_revisions: set[SourceRef] | None = None) -> SourceScan:
     """Read one source's manifest and every revision file without judging heads.
 
     ``assets=True`` also walks ``images/`` and ``placements/`` for stray names (``load()`` reports
     them). Admission never depends on art, so one-source checks and commits skip that walk: its
     cost would grow with the source's pictures.
+
+    With ``read_revisions``, enumerate every revision name, opening only the supplied addresses.
+    Unopened entries have no payload and establish existence only. Admission always uses a full scan.
     """
     scan = SourceScan(source_id)
     base = manifest_parts(source_id)[:-1]
@@ -425,6 +429,8 @@ def scan_source(access: Access, source_id: str, *, assets: bool = False) -> Sour
                 assert isinstance(ref, SourceRef)
                 revisions = scan.revisions.setdefault((ref.kind, ref.entity_id), {})
                 revisions[ref.revision] = None  # type: ignore[index]
+                if read_revisions is not None and ref not in read_revisions:
+                    continue
                 try:
                     stored = read_record(access, parts)
                 except AddressMismatch as error:

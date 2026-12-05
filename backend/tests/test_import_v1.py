@@ -185,7 +185,9 @@ def test_a_receipt_report_in_another_shape_is_named_unreadable_never_shown_empty
     assert all(report[key] == [] for key in REPORT_KEYS if key not in ("losses", "flags"))
 
 
-def test_an_untrusted_handle_needs_a_grant_and_an_approval_of_every_target(env, capsys):
+def test_an_untrusted_handle_needs_a_grant_and_an_approval_of_every_target(env, capsys, monkeypatch):
+    from grimoire.import_v1 import _receipts
+    monkeypatch.setattr(_receipts, "_RECEIPT_BYTES", 6500)
     authority = Authorizer([OWNER])
     for number, scope in enumerate(("sources", "campaigns", "assets")):
         authority.add_grant(Grant(f"g{number}", "app:import", frozenset({Permission.APPLY}),
@@ -198,12 +200,21 @@ def test_an_untrusted_handle_needs_a_grant_and_an_approval_of_every_target(env, 
     log = capsys.readouterr().err
     assert "Committing V1 transaction" in log and "V1 transaction committed" not in log
     assert env.v2() == before
-    approvals = {}
-    for number, (address, data) in enumerate(sorted(plan.preview().items())):
-        authority.register_approval(Approval(f"a{number}", "app:import", Permission.APPLY,
-                                             ResourcePath.parse(address), payload_digest(data), OWNER))
-        approvals[address] = f"a{number}"
-    assert set(plan.apply(approvals).etags) == set(plan.preview())
+    def approve(prefix):
+        approvals = {}
+        for number, (address, data) in enumerate(sorted(plan.preview().items())):
+            key = f"{prefix}{number}"
+            authority.register_approval(Approval(key, "app:import", Permission.APPLY,
+                                                 ResourcePath.parse(address), payload_digest(data), OWNER))
+            approvals[address] = key
+        return approvals
+
+    approvals = approve("partial")
+    missing = next(path for path in approvals if "/receipt-page/" in path)
+    with pytest.raises(WriteDenied):
+        plan.apply({path: approval for path, approval in approvals.items() if path != missing})
+    assert env.v2() == before
+    assert set(plan.apply(approve("complete")).etags) == set(plan.preview())
 
 
 def test_the_source_must_still_be_the_reviewed_one(env, tmp_path):

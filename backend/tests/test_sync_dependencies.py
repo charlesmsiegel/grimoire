@@ -17,6 +17,38 @@ from store_helpers import OWNER, instance, owner_handle
 from sync_helpers import DESKTOP, PHONE, handle, handles, make_pair, put
 
 
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_import_receipt_delivery_requires_its_pages_and_their_revisions(tmp_path, monkeypatch, conflicting):
+    from grimoire.import_v1 import Selection, _receipts, read_receipt_payload
+    from grimoire.store.layout import address_parts, manifest_parts
+    from import_fixtures import REALM, Env
+
+    env = Env(tmp_path)
+    monkeypatch.setattr(_receipts, "_RECEIPT_BYTES", 3800)
+    with env.store as desktop, LibraryStore.create(tmp_path / "phone") as phone:
+        identify(desktop, DESKTOP)
+        identify(phone, PHONE)
+        result = env.plan(Selection({"realm": REALM})).apply()
+        index = "/".join(address_parts(result.receipt))
+        pins = next(path for path in result.etags if "/receipt-page/" in path
+                    and b'"pins":' in desktop.read_exact(path))
+        if conflicting:
+            row = result.review["mapping"]["definitions"][0]
+            pinned = SourceRef.parse(row["ref"])
+            txn = phone.transaction()
+            txn.put(desktop.read_source(REALM).manifest, None)
+            txn.put(RecordEnvelope(pinned, {"text": "another revision at the same address"}), None)
+            txn.commit(handle())
+        report = sync(desktop, phone, handles())
+        if conflicting:
+            assert report.conflict("/".join(address_parts(pinned)))
+            for path in (pins, index, "/".join(manifest_parts(result.receipt.source))):
+                assert report.conflict(path).code == "head_dependency"
+                assert phone.read_exact(path) is None
+        else:
+            assert read_receipt_payload(phone, result.receipt) == read_receipt_payload(desktop, result.receipt)
+
+
 def _chat_pair(tmp_path):
     from chat_fixtures import MARA, chat_library, seed_sources
     from grimoire.chats.model import Launch

@@ -1008,7 +1008,7 @@ class LibraryStore:
         or not, with its revision names: what a commit's id-reuse and head checks see. Read-only."""
         with self.lock:
             self._require_consistent()
-            scan = loader.scan_source(self._access, source_id)
+            scan = loader.scan_source(self._access, source_id, read_revisions=set())
         return {key: tuple(sorted(revisions)) for key, revisions in scan.revisions.items()}
 
     def read_source(self, source_id: str) -> StoredSource:
@@ -1061,6 +1061,12 @@ class LibraryStore:
         with self.lock:
             self._require_consistent()
             return replica.scan(self._access)
+
+    def any_record(self, kinds: frozenset[str], matches: Callable[[str, replica.CanonicalRecord], bool]) -> bool:
+        """Test readable canonical records of these families without retaining all their bytes."""
+        with self.lock:
+            self._require_consistent()
+            return replica.any_record(self._access, kinds, matches)
 
     def read_sync_state(self, name: str) -> bytes | None:
         """The exact bytes of ``.sync/<name>`` (``device.json``, ``peers/<id>/{archive,pending}.json``).
@@ -2052,7 +2058,12 @@ def _asset_owner(record: AssetRecord) -> tuple[str, str]:
 def _validate_source(access: Access, source_id: str, manifest: SourceManifest | None,
                      new_refs: list[SourceRef], proposed: Mapping[str, SourceManifest]) -> None:
     """Refuse new or worsened head, kind and link problems; leave unrelated old ones alone."""
-    scan = loader.scan_source(access, source_id)
+    # A manifest write needs every occupied name, but only its proposed heads can require
+    # existing revision content. A record-only write also depends on whole-source admission.
+    read_revisions = None if manifest is None else {
+        ref.at(revision) for ref, revision in manifest.head_refs().items()
+    }.difference(new_refs)
+    scan = loader.scan_source(access, source_id, read_revisions=read_revisions)
     disk_manifest = scan.stored.manifest if scan.stored else None
     if scan.excluded_by and manifest is None:
         raise InvalidSourceState(f"{source_id} is unreadable on disk ({scan.excluded_by[0].detail}); "

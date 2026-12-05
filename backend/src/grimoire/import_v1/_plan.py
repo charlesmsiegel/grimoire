@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -33,7 +34,7 @@ from grimoire.core.identity import (
     ChatRef, ImageRef, InstanceRef, LegacyId, PlacementRef, ScopeRef, SourceRef, TranscriptRef, paired_instances,
 )
 from grimoire.core.index import LegacyIdMap
-from grimoire.images import placement_to_payload
+from grimoire.images import IMAGE_SCHEMA, PLACEMENT_SCHEMA, placement_to_payload
 from grimoire.imagestore import ImageBatch, ImageLibrary
 from grimoire.ledgers import security_campaign_ids
 from grimoire.migrate_v1 import open_verified
@@ -48,14 +49,16 @@ from grimoire.transcripts import (
     TRANSCRIPT_SCHEMA, Post, Speaker, TranscriptError, TranscriptPage, Variant, page_to_payload, paginate,
 )
 from grimoire.store.layout import address_parts, manifest_parts
+from grimoire.store.replica import CanonicalRecord
 
 from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Scene, Selection, desired_state
+from ._receipts import (
+    PAGE_KIND, PAGE_NAME, RECEIPT_ENTITY, RECEIPT_KIND, RECEIPT_SCHEMA, logical_payload, receipt_records, unavailable,
+)
 
-RECEIPT_SCHEMA = "grimoire.v1-import-receipt/0"
 #: the ``format`` a V0.2.1 scene's transcript pages name in their origin (036)
 V1_SCENE_FORMAT = "grimoire-v0.2.1-scene"
 _PAGE_BUDGET = MAX_FILE_BYTES // 2
-RECEIPT_KIND, RECEIPT_ENTITY = "receipt", "runs"
 WRITE, PRESENT, KEPT, REMOVED = "write", "present", "kept", "removed"
 _USABLE = frozenset({WRITE, PRESENT, KEPT})
 
@@ -115,31 +118,70 @@ REPORT_KEYS = ("losses", "not_imported", "unresolved", "manifest_unresolved", "f
 def read_receipts(store: LibraryStore, archive_id: str) -> Receipts:
     """The newest receipt of ``archive_id``, or an empty one; ``ImportRefused`` if it cannot be read
     (an import that cannot tell what it wrote before must not guess)."""
+    with store.read_pass():
+        return _current_receipt(store, archive_id)
+
+
+def _has_archive_evidence(store: LibraryStore, archive_id: str) -> bool:
+    """Qualified provenance still identifies a prior import after loss of its receipt source."""
+    slots = {"definition": (ENTITY_SCHEMA, "v1"), "instance": (ENTITY_SCHEMA, "v1"),
+             "scope": (SCOPE_SCHEMA, MARKER), "chat": (CHAT_SCHEMA, MARKER),
+             "transcript": (TRANSCRIPT_SCHEMA, "origin"), "image": (IMAGE_SCHEMA, "provenance"),
+             "placement": (PLACEMENT_SCHEMA, "provenance")}
+
+    def matches(kind: str, envelope: CanonicalRecord) -> bool:
+        if isinstance(envelope, SourceManifest):
+            marker = envelope.extra.get(MARKER)
+            return isinstance(marker, Mapping) and marker.get("archive_id") == archive_id
+        schema, slot = slots[kind]
+        actual = envelope.extra.get("schema") if isinstance(envelope, RecordEnvelope) else envelope.schema
+        if actual != schema or not isinstance(envelope.payload, Mapping):
+            return False
+        marker = envelope.payload.get(slot)
+        if not isinstance(marker, Mapping):
+            return False
+        if kind == "scope":
+            return marker.get("archive_id") == archive_id
+        if kind == "transcript" and marker.get("format") != V1_SCENE_FORMAT:
+            return False
+        try:
+            return LegacyId.parse(marker.get("legacy_id")).archive_id == archive_id
+        except ValueError:
+            return False
+
+    return store.any_record(frozenset({"manifest", *slots}), matches)
+
+
+def _current_receipt(store: LibraryStore, archive_id: str) -> Receipts:
     source = receipt_source(archive_id)
     found = store.check_source(source)
     if found == "missing_source":
+        if store.source_entities(source) or _has_archive_evidence(store, archive_id):
+            raise ImportRefused("the receipts of an earlier import are missing", "receipt_missing")
         return Receipts(0, {}, None, None)
     if isinstance(found, str):
         raise ImportRefused(f"the receipts of {archive_id} cannot be read ({found})", "receipt_unavailable")
     if found.manifest.extra.get(MARKER) != {"archive_id": archive_id, "receipts": True}:
         raise ImportRefused(f"{source} exists but holds no import receipts", "receipt_unavailable")
-    head = store.check_definition(SourceRef(source, RECEIPT_KIND, RECEIPT_ENTITY))
-    if head == "missing_entity":
-        return Receipts(0, {}, found.etag, None)
+    declared = found.manifest.heads.get(f"{RECEIPT_KIND}/{RECEIPT_ENTITY}", "")
+    if not re.fullmatch(r"r[1-9][0-9]*", declared):
+        raise unavailable()
+    run = int(declared[1:])
+    entities = store.source_entities(source)
+    for revision in entities.get((RECEIPT_KIND, RECEIPT_ENTITY), ()):
+        if not re.fullmatch(r"r[1-9][0-9]*", revision) or int(revision[1:]) > run:
+            raise unavailable()
+    for kind, entity in entities:
+        if kind == PAGE_KIND:
+            match = PAGE_NAME.fullmatch(entity)
+            if not match or int(match[1]) > run:
+                raise unavailable()
+    head = store.check_definition(SourceRef(source, RECEIPT_KIND, RECEIPT_ENTITY, declared))
     if not isinstance(head, StoredDefinition):
         raise ImportRefused(f"the receipts of {archive_id} cannot be read ({head})", "receipt_unavailable")
-    payload = head.envelope.payload
-    fields = payload if isinstance(payload, Mapping) else {}
-    written, run, mapping, desired = (fields.get("written"), fields.get("run"), fields.get("mapping"),
-                                      fields.get("desired", {}))
-    if (head.envelope.extra.get("schema") != RECEIPT_SCHEMA or type(run) is not int
-            or not _text_map(written) or not _text_map(desired) or not isinstance(mapping, Mapping)
-            or not all(type(k) is str and isinstance(v, (list, tuple)) and all(isinstance(row, Mapping) for row in v)
-                       for k, v in mapping.items())):
-        raise ImportRefused(f"the newest receipt of {archive_id} is not a {RECEIPT_SCHEMA} receipt",
-                            "receipt_unavailable")
-    return Receipts(run, dict(written), found.etag, head.etag, thaw(mapping), dict(desired),  # type: ignore[arg-type]
-                    _report_of(fields))
+    fields = logical_payload(store, head)
+    return Receipts(run, dict(fields["written"]), found.etag, head.etag, thaw(fields["mapping"]),
+                    dict(fields.get("desired", {})), _report_of(fields))
 
 
 def _report_of(fields: Mapping) -> dict:
@@ -156,10 +198,6 @@ def _report_of(fields: Mapping) -> dict:
             unreadable.append(key)
     report["unreadable"] = unreadable
     return report
-
-
-def _text_map(value: object) -> bool:
-    return isinstance(value, Mapping) and all(type(k) is str and type(v) is str for k, v in value.items())
 
 
 def legacy_map(receipt_payload: Mapping) -> LegacyIdMap:
@@ -866,12 +904,13 @@ class ImportPlan:
         manifest_envelope = SourceManifest(source, self.owner, "V1 import receipts",
                                            {f"{RECEIPT_KIND}/{RECEIPT_ENTITY}": f"r{run}"},
                                            extra={MARKER: {"archive_id": self.archive_id, "receipts": True}})
-        try:
-            self._batch = self._batch_of([(manifest_envelope, self.receipts.manifest_etag), (receipt, None)])
-            self._preview = self._batch.preview()
-        except InvalidEnvelope as error:  # one receipt holds every run: past the store's document limit
-            raise ImportRefused(f"the import receipt would be too large to store: {error}", "receipt_too_large") \
-                from None
+        records = receipt_records(receipt)
+        for record in records:
+            if self.store.read_exact(_path_of(record.address)) is not None:
+                raise unavailable()
+        self._batch = self._batch_of([(manifest_envelope, self.receipts.manifest_etag),
+                                      *((record, None) for record in records)])
+        self._preview = self._batch.preview()
 
     # -- the public face -------------------------------------------------------------------------
     def review(self) -> dict:

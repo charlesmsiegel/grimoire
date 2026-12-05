@@ -69,7 +69,9 @@ def desk(tmp_path):
 
 # -- the proving scenario ---------------------------------------------------------------------------
 
-def test_proving_scenario_a_v1_library_and_a_separate_card_are_previewed_approved_and_never_duplicated(tmp_path):
+def test_proving_scenario_a_v1_library_and_a_separate_card_are_previewed_approved_and_never_duplicated(tmp_path, monkeypatch):
+    from grimoire.import_v1 import _receipts
+    monkeypatch.setattr(_receipts, "_RECEIPT_BYTES", 8000)
     home = tmp_path / "home"
     home.mkdir()
     v1 = build_two_npc_library(tmp_path / "v1")
@@ -88,6 +90,10 @@ def test_proving_scenario_a_v1_library_and_a_separate_card_are_previewed_approve
         before = files_of(desk.folder)
         assert not any(path.startswith("sources/world/") for path in before)  # a preview writes nothing
 
+        assert any("/receipt-page/" in row["path"] for row in proposal["files"])
+        desk("proposal.reject", proposal=proposal["proposal"])
+        assert files_of(desk.folder) == before
+        proposal = desk("v1.preview", scan=scanned["scan"])
         applied = apply_checked(desk, proposal)
         assert applied["state"] == "applied" and applied["result"]["receipt"].startswith("import:")
         after = files_of(desk.folder)

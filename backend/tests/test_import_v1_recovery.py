@@ -96,6 +96,24 @@ MODES = {
 }
 
 
+def test_a_paged_import_recovers_after_journal_and_page_publication(tmp_path, monkeypatch):
+    from grimoire.import_v1 import _receipts
+    monkeypatch.setattr(_receipts, "_RECEIPT_BYTES", 8000)
+    home = tmp_path / "home"
+    home.mkdir()
+    first_page = Target("replace", target="*/receipt-page/run-1-page-1/r1.json")
+
+    def select(op):
+        if JOURNAL.matches(op):
+            return {"before", "after"}
+        return {"after"} if first_page.matches(op) else set()
+
+    report = explore_crashes(scenario(home), tmp_path / "work", select=select)
+    report.assert_ok()
+    assert any(first_page.matches(op) for op in report.runs[0].action_trace)
+    assert report.points_explored >= 3
+
+
 @pytest.mark.parametrize("mode", [
     "crashes-before", "crashes-after", "fails", *(pytest.param(mode, marks=EXHAUSTIVE_RECOVERY) for mode in ("recovery-crashes", FAIL_RECOVERY)),
 ])
