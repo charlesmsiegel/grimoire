@@ -35,6 +35,8 @@ if (-not (Test-Path -LiteralPath $venvIgnore)) {
 if ($LASTEXITCODE -ne 0) { throw 'V2 installation failed. Check the pip output above and rerun the installer.' }
 
 if (-not $NoShortcuts) {
+    $icon = Join-Path $root 'backend\src\grimoire\app\static\shell\favicon.ico'
+    if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "Cannot create Grimoire shortcuts: missing $icon." }
     $shell = New-Object -ComObject WScript.Shell
     $run = Join-Path $PSScriptRoot 'run.ps1'
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -46,7 +48,7 @@ if (-not $NoShortcuts) {
         $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $run
         $shortcut.WorkingDirectory = $root
         $shortcut.Description = 'Grimoire V2'
-        $shortcut.IconLocation = "$powershell,0"
+        $shortcut.IconLocation = "$icon,0"
         $shortcut.WindowStyle = 1
         $shortcut.Save()
     }

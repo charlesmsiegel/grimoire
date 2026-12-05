@@ -180,6 +180,19 @@ def test_static_modules_are_served_as_code_without_the_token(served):
     assert response.status == 403
 
 
+def test_shell_serves_the_tab_icon_and_full_size_artwork(served):
+    server, _opened, _chat = served
+    response, page = server.get("/")
+    assert response.status == 200
+    icon = re.search(rb'<link rel="icon" href="([^"]+)"', page)
+    assert icon is not None
+    for path, size in ((icon[1].decode(), 32), ("/static/shell/grimoire-512.png", 512)):
+        response, png = server.get(path)
+        assert response.status == 200 and response.getheader("Content-Type") == "image/png"
+        assert png.startswith(b"\x89PNG\r\n\x1a\n")
+        assert png[16:24] == size.to_bytes(4, "big") * 2  # IHDR width and height
+
+
 def test_the_apps_own_fonts_are_served_from_this_app_and_from_nowhere_else(served):
     """The design's three families ship with the shell (static/shell/fonts/): the host page links their sheet,
     every file the sheet names is there and served as a font, the sheet names no other site, and the licence

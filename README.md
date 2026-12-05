@@ -34,6 +34,7 @@ Press Ctrl+C or close the console to stop it. If the browser stays closed, open 
 address printed in the console.
 
 Existing shortcuts to this checkout's `scripts\windows\run.ps1` also launch V2.
+Rerun the installer to refresh the Grimoire icon on your desktop and Start menu shortcuts.
 Use `-NoShortcuts` with the installer to prepare just the V2 environment in `.venv`.
 
 ## Try the kernel
