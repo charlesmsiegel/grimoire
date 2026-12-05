@@ -102,7 +102,10 @@ def test_the_page_is_served_with_a_policy_that_allows_only_itself(running):
     for path in sorted(linked | modules):
         response, data = server.request("GET", path, token=None)
         assert response.status == 200
-        served.append(data.decode("utf-8"))
+        if path.endswith(".png"):
+            assert response.getheader("Content-Type") == "image/png"
+        else:
+            served.append(data.decode("utf-8"))
     for text in served:
         assert not re.search(r"(src|href)\s*=\s*\"(https?:)?//", text)
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
