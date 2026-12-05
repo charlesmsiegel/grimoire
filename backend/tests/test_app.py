@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import http.client
+import io
 import json
 import os
 import re
@@ -15,16 +16,19 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from textapi_fixtures import DESKTOP, Device, desktop_library, pair_devices, phone_library, say, serving
 
+from grimoire import progress
 from grimoire.app import AppServer, ConfigError, build_runtime, parse_model_config
 from grimoire.app.cli import _open_browser, main
 from grimoire.app.server import MAX_BODY, PAGE, PAGE_POLICY, STATIC, TOKEN_HEADER
+from grimoire.ledgers import AuthorityUnavailable
 from grimoire.peersync import PeerServer
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR synthetic"
@@ -158,6 +162,118 @@ def test_ops_answer_json_with_their_refusal_status(running):
     assert "Traceback" not in json.dumps(body)
 
 
+def test_progress_precedes_the_dispatch_lock_and_tracks_each_waiting_command(running, monkeypatch):
+    server, device, chat = running
+    monkeypatch.setattr(progress, "HEARTBEAT_SECONDS", 0.02)
+    terminal = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", terminal)
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        with device.api._lock:
+            opened = clients.submit(server.call, "open", chat=chat)
+            library = clients.submit(server.call, "library")
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                events = terminal.getvalue()
+                if all(re.search(rf" {op} [^\n]+\] still running", events) for op in ("open", "library")):
+                    break
+                time.sleep(0.01)
+            else:
+                pytest.fail(f"both waiting requests should report before dispatch: {events}")
+            assert "completed" not in events
+        assert opened.result()[0] == library.result()[0] == 200
+    events = terminal.getvalue()
+    ids = set()
+    for op in ("open", "library"):
+        lines = re.findall(rf"^\[#(\d+) {op} \+\d+\.\d+s\] (.+)$", events, re.MULTILINE)
+        ids.add(lines[0][0])
+        assert {number for number, _message in lines} == {lines[0][0]}
+        assert lines[0][1] == "received" and lines[-1][1] == "completed"
+        assert all(message.startswith("still running") for _number, message in lines[1:-1])
+    assert len(ids) == 2
+    assert chat not in events and server.app.token not in events
+
+
+def test_progress_for_an_unknown_or_refused_command_contains_only_safe_labels(running, capsys):
+    server, _device, _chat = running
+    status, answer = server.call("secret-route-id", text="secret-request-text")
+    assert (status, answer["error"]) == (404, "unknown_op")
+    unknown = capsys.readouterr().err
+    assert "] received" in unknown and unknown.rstrip().endswith("] refused")
+    assert "unknown" in unknown and "secret-" not in unknown
+    assert server.call("open", chat="secret-record-id")[0] >= 400
+    refused = capsys.readouterr().err
+    assert " open " in refused and refused.rstrip().endswith("] refused") and "secret-" not in refused
+    assert server.request("GET", "/shell/pages")[0].status == 200
+    assert server.request("GET", "/api/image?ref=secret-image-id")[0].status == 400
+    assert server.request("POST", "/api/library", b"{invalid")[0].status == 400
+    assert server.request("POST", "/api/library", token="secret-token")[0].status == 401
+    assert capsys.readouterr().err == ""
+
+
+def test_disconnect_after_dispatch_preserves_the_command_outcome(running, monkeypatch, capsys):
+    from grimoire.app.server import _Handler
+
+    def disconnected(*args):
+        raise ConnectionResetError
+
+    server, _device, _chat = running
+    monkeypatch.setattr(_Handler, "_send", disconnected)
+    for op, outcome in (("library", "completed"), ("open", "refused")):
+        with pytest.raises(ConnectionError):
+            server.call(op)
+        assert capsys.readouterr().err.rstrip().endswith(f"] {outcome}")
+
+
+@pytest.mark.parametrize("failure", ["internal", "encoding", "nesting", "authority", "image"])
+def test_progress_preserves_failure_responses_and_reports_content_free_diagnostics(running, monkeypatch, capsys, failure):
+    server, _device, _chat = running
+
+    class TooDeep(dict):
+        def items(self):
+            raise RecursionError("secret-detail")
+
+    def broken(*args):
+        if failure == "authority":
+            raise AuthorityUnavailable("secret-detail")
+        if failure == "encoding":
+            return {"secret-detail": "\udfff"}
+        if failure == "nesting":
+            return TooDeep(example=True)
+        raise RuntimeError("secret-detail")
+
+    if failure == "image":
+        monkeypatch.setattr(server.app, "image", broken)
+        response, raw = server.request("GET", "/api/image?ref=secret-path")
+        status, answer = response.status, json.loads(raw)
+    else:
+        monkeypatch.setattr(server.app, "call", broken)
+        status, answer = server.call("library")
+    if failure == "authority":
+        assert (status, answer["error"]) == (503, "authority_unavailable")
+    else:
+        assert (status, answer) == (500, {"error": "internal", "message": "the app failed; see its console"})
+    events = capsys.readouterr().err
+    assert all(value not in events for value in ("Traceback", "secret-", str(SRC), server.app.token))
+    if failure != "authority":
+        assert re.search(r"server\.py.*\d+", events)
+    if failure == "image":
+        assert "received" not in events
+    else:
+        assert events.rstrip().endswith("] failed")
+
+
+def test_progress_reports_a_blocked_v1_inventory_even_when_http_succeeds(running, tmp_path, capsys):
+    server, _device, _chat = running
+    source = tmp_path / "private-source"
+    (source / "worlds").mkdir(parents=True)
+    (source / "config.md").write_text("---\ninference_format: 9\n---\n", encoding="utf-8")
+    status, answer = server.call("imports.v1_scan", source=str(source), archive_id="private-archive")
+    assert status == 200 and answer["status"] == "blocked"
+    events = capsys.readouterr().err
+    assert " imports.v1_scan " in events and events.rstrip().endswith("] blocked")
+    assert "private-" not in events
+
+
 @pytest.mark.parametrize(("headers", "body", "status", "reason"), [
     ({"Content-Type": "text/plain"}, b"{}", 415, "unsupported_media"),
     ({"Content-Type": "application/json"}, b"[1]", 400, "invalid_field"),
@@ -251,6 +367,36 @@ def test_a_key_variable_that_is_not_set_is_refused_at_start():
 
 
 # -- the CLI ---------------------------------------------------------------------------------------------
+
+def test_cli_progress_preserves_stdout_and_exit_codes(tmp_path, capsys):
+    folder = tmp_path / "private-library"
+    assert main(["init", str(folder), "--device", "private-device"]) == 0
+    success = capsys.readouterr()
+    assert str(folder) in success.out and "private-device" in success.out
+    assert " init " in success.err and success.err.rstrip().endswith("] completed")
+    assert "private-" not in success.err
+    assert main(["pair", str(folder), "--peer", "private-peer", "--key", "private-key"]) == 2
+    refusal = capsys.readouterr()
+    assert refusal.out == "" and "--key must be" in refusal.err
+    assert " pair " in refusal.err and refusal.err.rstrip().endswith("] refused")
+    assert "private-" not in refusal.err
+
+
+def test_cli_progress_reports_interruption_and_stays_quiet_while_serve_is_idle(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(progress, "HEARTBEAT_SECONDS", 0.01)
+
+    def interrupt_when_idle(server):
+        startup = capsys.readouterr()
+        assert "open " + server.url in startup.out and " serve " in startup.err
+        assert server.token not in startup.err
+        time.sleep(0.06)
+        assert capsys.readouterr().err == ""
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(AppServer, "serve_forever", interrupt_when_idle)
+    assert main(["serve", str(tmp_path / "private-library"), "--setup", "--port", "0"]) == 0
+    assert capsys.readouterr().err.rstrip().endswith("] interrupted")
+
 
 def test_init_and_pair_make_two_libraries_that_sync(tmp_path, capsys):
     desk, phone = tmp_path / "desk", tmp_path / "phone"
@@ -408,8 +554,6 @@ def _hold_every_slot_until_the_deadline(server, server_module, opening: bytes) -
     """Fill every slot with a connection that sends ``opening`` and then stalls; each must be dropped at its
     deadline, and its slot freed well before the socket's own timeout (on Windows a read blocked in another
     thread outlives a shutdown, so the deadline must be kept by the reading thread)."""
-    import time
-
     slow = [socket.create_connection((server.host, server.port), timeout=10)
             for _ in range(server_module.MAX_CONNECTIONS)]
     try:

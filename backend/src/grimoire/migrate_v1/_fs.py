@@ -24,6 +24,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from .. import progress
 from . import _layout
 from ._layout import Layout
 
@@ -127,11 +128,14 @@ class Snapshot:
     # ---- lifecycle ----------------------------------------------------------------
 
     @classmethod
-    def take(cls, root: str, options: Options | None = None) -> Snapshot:
+    def take(cls, root: str, options: Options | None = None, *,
+             phase_label: str = "reading and hashing V1 snapshot") -> Snapshot:
         snapshot = cls(root, options or Options())
+        progress.phase(phase_label, 0, "entries")
         snapshot._open_root()
         try:
             snapshot._walk()
+            progress.phase(phase_label, len(snapshot.entries), "entries")
         except BaseException:
             snapshot.close()
             raise
@@ -167,7 +171,8 @@ class Snapshot:
         again = Snapshot.take(self.root, Options(device_of=self.options.device_of,
                                                  read_cap=self.options.read_cap,
                                                  fail=self.options.fail,
-                                                 path_walk=self.options.path_walk))
+                                                 path_walk=self.options.path_walk),
+                              phase_label="verifying V1 snapshot")
         try:
             if again._root_identity != self._root_identity or again.signature() != self.signature():
                 raise SourceChanged("the source changed during the scan")
@@ -220,8 +225,13 @@ class Snapshot:
             self._unreadable(self.entries[rel], error)
             return []
         try:
-            return [child for name in names
-                    if (child := self._visit(parts + (name,), dfd)) is not None]
+            children = []
+            for name in names:
+                child = self._visit(parts + (name,), dfd)
+                if child is not None:
+                    children.append(child)
+                progress.count(len(self.entries), "entries")
+            return children
         finally:
             if dfd is not None and dfd != self._root_fd:
                 os.close(dfd)

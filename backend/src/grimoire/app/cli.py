@@ -28,6 +28,7 @@ from grimoire.ledgers import DurableAuthority
 from grimoire.library import resolve_library
 from grimoire.peersync import PairingError, PeerServer, new_pairing_key, pair
 from grimoire.peersync.wire import is_loopback
+from grimoire.progress import command, current
 from grimoire.security import is_human
 from grimoire.store import LibraryStore
 from grimoire.sync import NoDeviceIdentity, SyncError, device_of
@@ -274,14 +275,18 @@ def _open_browser(url: str) -> None:
 
 
 def _run(app: AppServer, peer_server: PeerServer | None, *, open_browser: bool) -> None:
+    activity = current()
     print(f"open {app.url}", flush=True)
     try:
         if open_browser:
             # Some browser controllers wait for the page. Start serving while they open it.
             threading.Thread(target=_open_browser, args=(app.url,), daemon=True).start()
+        if activity is not None:
+            activity.stop_heartbeat()
         app.serve_forever()
     except KeyboardInterrupt:
-        pass
+        if activity is not None:
+            activity.outcome = "interrupted"
     finally:
         app.close()
         if peer_server is not None:
@@ -327,14 +332,16 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    try:
-        if getattr(args, "host", "127.0.0.1") and not is_loopback(getattr(args, "host", "127.0.0.1")):
-            raise CliError("--host must be a loopback address")
-        args.run(args)
-    except CliError as error:
-        print(f"grimoire app: {error}", file=sys.stderr)
-        return 2
-    return 0
+    with command(args.command) as activity:
+        try:
+            if getattr(args, "host", "127.0.0.1") and not is_loopback(getattr(args, "host", "127.0.0.1")):
+                raise CliError("--host must be a loopback address")
+            args.run(args)
+        except CliError as error:
+            activity.outcome = "refused"
+            print(f"grimoire app: {error}", file=sys.stderr)
+            return 2
+        return 0
 
 
 __all__ = ["DEFAULT_OWNER", "main", "parser"]

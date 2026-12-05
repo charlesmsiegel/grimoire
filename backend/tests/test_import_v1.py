@@ -22,6 +22,7 @@ from grimoire.import_v1 import (
     ImportRefused, Selection, chat_id_of, image_id_of, legacy_map, plan_import, read_receipts, receipt_source,
 )
 from grimoire.migrate_v1 import ManifestMismatch, Options, SourceChanged, open_verified
+from grimoire.progress import command
 from grimoire.security import Approval, Authorizer, Grant, Permission, ResourcePath, payload_digest
 from grimoire.store import RecordEnvelope, SourceManifest, StaleWrite, WriteDenied
 
@@ -48,7 +49,7 @@ def env(tmp_path):
     assert tree_digest(environment.v1) == environment.v1_before  # the V1 source is never modified
 
 
-def test_first_apply_imports_world_cast_scene_and_shared_art(env):
+def test_first_apply_imports_world_cast_scene_and_shared_art(env, capsys):
     plan = env.plan()
     review = plan.review()
     assert review["provider_calls"] == 0
@@ -58,6 +59,7 @@ def test_first_apply_imports_world_cast_scene_and_shared_art(env):
     assert env.v2() == before  # previewing writes nothing
     result = plan.apply()
     assert set(result.etags) == set(preview)
+    assert capsys.readouterr() == ("", "")  # direct library calls have no terminal activity
     view = env.store.load()
 
     # one definition per V1 portrayal, PC and NPC alike: an individual agent, the V1 text verbatim
@@ -183,7 +185,7 @@ def test_a_receipt_report_in_another_shape_is_named_unreadable_never_shown_empty
     assert all(report[key] == [] for key in REPORT_KEYS if key not in ("losses", "flags"))
 
 
-def test_an_untrusted_handle_needs_a_grant_and_an_approval_of_every_target(env):
+def test_an_untrusted_handle_needs_a_grant_and_an_approval_of_every_target(env, capsys):
     authority = Authorizer([OWNER])
     for number, scope in enumerate(("sources", "campaigns", "assets")):
         authority.add_grant(Grant(f"g{number}", "app:import", frozenset({Permission.APPLY}),
@@ -191,8 +193,10 @@ def test_an_untrusted_handle_needs_a_grant_and_an_approval_of_every_target(env):
     worker = authority.handle_for("app:import", trusted=False)
     plan = env.plan(grant=worker)
     before = env.v2()
-    with pytest.raises(WriteDenied):
+    with pytest.raises(WriteDenied), command("import"):
         plan.apply()
+    log = capsys.readouterr().err
+    assert "Committing V1 transaction" in log and "V1 transaction committed" not in log
     assert env.v2() == before
     approvals = {}
     for number, (address, data) in enumerate(sorted(plan.preview().items())):

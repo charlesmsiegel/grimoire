@@ -45,6 +45,7 @@ from grimoire.import_v1 import Selection, plan_import, read_receipts
 from grimoire.library import LibraryPathError
 from grimoire.migrate_v1 import ManifestMismatch, NotAV1Library, render_json, scan
 from grimoire.migrate_v1._fs import SourceChanged, TooLarge
+from grimoire.progress import phase
 from grimoire.rebase import RebaseError
 from grimoire.rebasestore import SourceRebase
 from grimoire.security import Permission
@@ -308,6 +309,8 @@ class ReviewApi:
         exactly those bytes. The domain service re-checks the library under its lock."""
         proposal = self._proposal(args)
         digest = _text(args, "digest", limit=128)
+        if proposal.kind == "v1":
+            phase("Checking approved V1 bytes")
         if digest != proposal.digest:
             raise ReviewRefused("stale_approval", "the approval names other bytes than this proposal stages; "
                                 "review it again", details={"proposal": proposal.digest})
@@ -557,6 +560,7 @@ class ReviewApi:
             raise ReviewRefused("invalid_field", str(error)) from None
         except OSError as error:
             raise _unreadable(error, "the V1 library folder") from None
+        phase("Preparing V1 inventory for review")
         manifest = json.loads(render_json(result.manifest))  # exactly what a reviewer saves and reloads
         scan_id = self._new_id("scan")
         self.scans.hold(scan_id, (source, manifest))
@@ -594,6 +598,7 @@ class ReviewApi:
             raise _refused(error) from None
         except OSError as error:
             raise _unreadable(error, "the scanned V1 library folder") from None
+        phase("Preparing V1 proposal for review")
         review = plan.review()
 
         def commit() -> dict:

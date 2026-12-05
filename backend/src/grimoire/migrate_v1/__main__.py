@@ -14,9 +14,10 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from .. import progress
 from ..library import LibraryPathError, V1IsolationError, check_report_destination
-from . import (EXIT_CHANGED, EXIT_ISOLATION, EXIT_USAGE, NotAV1Library, SourceChanged, migration_roots,
-               render_json, render_summary, scan)
+from . import (EXIT_BLOCKED, EXIT_CHANGED, EXIT_ISOLATION, EXIT_READY, EXIT_USAGE, NotAV1Library,
+               SourceChanged, migration_roots, render_json, render_summary, scan)
 from ._report import ReportWriteError, parent_identity, write_report
 
 
@@ -44,6 +45,14 @@ def _say(text: str, stream) -> None:
 def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None = None,
          home: Path | None = None) -> int:
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
+    with progress.command("scan") as activity:
+        code = _run(args, environ=environ, home=home)
+        activity.outcome = {EXIT_READY: "completed", EXIT_BLOCKED: "blocked", EXIT_ISOLATION: "refused",
+                            EXIT_CHANGED: "refused", EXIT_USAGE: "refused"}[code]
+        return code
+
+
+def _run(args: argparse.Namespace, *, environ: Mapping[str, str] | None, home: Path | None) -> int:
     try:
         source, destination = migration_roots(args.source, args.destination, environ=environ, home=home)
     except V1IsolationError as error:
@@ -84,10 +93,12 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
             check_report_destination(
                 target, protected=[("the migration source", source), ("the V2 destination", destination)],
                 overwrite=args.overwrite, environ=environ, home=home)
+            progress.phase("writing V1 inventory report")
             write_report(target, render_json(result.manifest), expected_parent, overwrite=args.overwrite)
         except (LibraryPathError, ReportWriteError) as error:
             _say(f"refused report path: {error}\n", sys.stderr)
             return EXIT_USAGE
+    progress.phase("preparing V1 inventory summary")
     _say(render_summary(result.manifest, mode=args.summary), sys.stdout)
     return result.exit_code
 
