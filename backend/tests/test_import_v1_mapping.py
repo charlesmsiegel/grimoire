@@ -244,12 +244,14 @@ def test_a_card_too_large_to_store_is_reported_and_the_rest_imports(env, monkeyp
     assert any("mara.default" in path for path in review["writes"])
 
 
-def test_a_receipt_too_large_to_store_refuses_the_run_cleanly(env, monkeypatch):
-    monkeypatch.setattr(jsonfmt, "MAX_FILE_BYTES", 10_000)  # every record fits, the receipt does not
+def test_a_large_receipt_stages_bounded_pages_without_writing(env, monkeypatch):
+    from grimoire.import_v1 import _receipts
+    monkeypatch.setattr(_receipts, "_RECEIPT_BYTES", 10_000)
     before = env.v2()
-    with pytest.raises(ImportRefused) as caught:
-        env.plan(WITH_CAMPAIGN)
-    assert caught.value.reason == "receipt_too_large" and env.v2() == before
+    staged = env.plan(WITH_CAMPAIGN).preview()
+    assert any("/receipt-page/" in path for path in staged)
+    assert all(len(data) <= 10_000 for path, data in staged.items() if path.startswith("sources/import/"))
+    assert env.v2() == before
 
 
 def test_a_control_character_in_a_campaign_name_is_shown_as_a_space(env):

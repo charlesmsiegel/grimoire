@@ -1,0 +1,190 @@
+"""Lossless, pinned storage for a reviewed import whose cumulative receipt cannot fit one record."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import replace
+
+from grimoire.core.identity import SourceRef
+from grimoire.store import InvalidEnvelope, LibraryStore, RecordEnvelope, StoredDefinition
+from grimoire.store.envelope import record_document
+from grimoire.store.jsonfmt import DocumentTooLarge, MAX_FILE_BYTES, etag, is_etag, parse_segments, render, thaw
+from grimoire.store.replica import definition_payload_pins
+
+from ._map import MARKER, ImportRefused
+
+RECEIPT_SCHEMA = "grimoire.v1-import-receipt/0"
+INDEX_SCHEMA = "grimoire.v1-import-receipt-index/1"
+PAGE_SCHEMA = "grimoire.v1-import-receipt-page/1"
+RECEIPT_KIND, RECEIPT_ENTITY = "receipt", "runs"
+PAGE_KIND = "receipt-page"
+PAGE_NAME = re.compile(r"run-([1-9][0-9]*)-page-([1-9][0-9]*)")
+_RECEIPT_BYTES = MAX_FILE_BYTES
+
+
+def unavailable() -> ImportRefused:
+    return ImportRefused("the import receipt is missing or inconsistent", "receipt_unavailable")
+
+
+def _identity(ref: SourceRef) -> tuple[str, int]:
+    family, _, archive = ref.source.partition(":")
+    if (family != "import" or not archive or ":" in archive or ref.kind != RECEIPT_KIND
+            or ref.entity_id != RECEIPT_ENTITY or not re.fullmatch(r"r[1-9][0-9]*", ref.revision or "")):
+        raise unavailable()
+    return archive, int(ref.revision[1:])
+
+
+def _page_ref(ref: SourceRef, run: int, ordinal: int) -> SourceRef:
+    return SourceRef(ref.source, PAGE_KIND, f"run-{run}-page-{ordinal}", "r1")
+
+
+def _bytes(record: RecordEnvelope) -> bytes:
+    data = render(record_document(record, None))
+    if len(data) > _RECEIPT_BYTES:
+        raise DocumentTooLarge("the receipt exceeds its document budget")
+    return data
+
+
+def receipt_records(receipt: RecordEnvelope) -> tuple[RecordEnvelope, ...]:
+    """One unchanged legacy receipt, or bounded pages followed by their index."""
+    try:
+        _bytes(receipt)
+        return (receipt,)
+    except DocumentTooLarge:
+        pass
+    ref = receipt.address
+    assert isinstance(ref, SourceRef)
+    archive, run = _identity(ref)
+    raw = json.dumps(thaw(receipt.payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    pages: list[RecordEnvelope] = []
+    descriptors: list[dict[str, str]] = []
+
+    def page(**fields: object) -> RecordEnvelope:
+        ordinal = len(pages) + 1
+        return RecordEnvelope(_page_ref(ref, run, ordinal), {"archive_id": archive, "run": run, "ordinal": ordinal,
+                                                            **fields}, owner=receipt.owner, extra={"schema": PAGE_SCHEMA})
+
+    def add(record: RecordEnvelope) -> None:
+        descriptors.append({"ref": str(record.address), "etag": etag(_bytes(record))})
+        pages.append(record)
+
+    try:
+        offset = 0
+        while offset < len(raw):
+            capacity = 3 * ((_RECEIPT_BYTES - len(_bytes(page(data="")))) // 4)
+            if capacity <= 0:
+                raise DocumentTooLarge("a receipt page has no room for data")
+            chunk = raw[offset:offset + capacity]
+            add(page(data=base64.b64encode(chunk).decode("ascii")))
+            offset += len(chunk)
+        pins = sorted(map(str, definition_payload_pins(receipt)))
+        start = 0
+        while start < len(pins):
+            # In the native two-space JSON layout a nonempty list adds a newline and
+            # indentation around its rows. Reference texts are portable ASCII.
+            remaining = _RECEIPT_BYTES - len(_bytes(page(pins=[]))) - 6
+            stop = start
+            while stop < len(pins) and (cost := len(pins[stop]) + 10) <= remaining:
+                remaining -= cost
+                stop += 1
+            if stop == start:
+                raise DocumentTooLarge("a receipt page has no room for a pin")
+            add(page(pins=pins[start:stop]))
+            start = stop
+        index = replace(receipt, payload={"archive_id": archive, "run": run, "page_count": len(pages),
+                                         "byte_length": len(raw), "pages": descriptors},
+                        extra={"schema": INDEX_SCHEMA})
+        _bytes(index)
+    except DocumentTooLarge as error:
+        raise ImportRefused(str(error), "receipt_too_large") from None
+    return (*pages, index)
+
+
+def _paged_payload(store: LibraryStore, ref: SourceRef, fields: Mapping, archive: str, run: int) -> Mapping:
+    pages = fields.get("pages")
+    count, length = fields.get("page_count"), fields.get("byte_length")
+    if (not isinstance(pages, (tuple, list)) or type(count) is not int or count != len(pages) or count < 1
+            or type(length) is not int or length < 1 or set(fields) != {"archive_id", "run", "pages",
+                                                                       "page_count", "byte_length"}):
+        raise unavailable()
+    chunks = []
+    pins: list[str] = []
+    for ordinal, descriptor in enumerate(pages, 1):
+        address = _page_ref(ref, run, ordinal)
+        if (not isinstance(descriptor, Mapping) or set(descriptor) != {"ref", "etag"}
+                or descriptor["ref"] != str(address) or not is_etag(descriptor["etag"])):
+            raise unavailable()
+        stored = store.check_definition(address)
+        if (not isinstance(stored, StoredDefinition) or stored.etag != descriptor["etag"]
+                or stored.envelope.extra != {"schema": PAGE_SCHEMA}):
+            raise unavailable()
+        page = stored.envelope.payload
+        if (not isinstance(page, Mapping) or page.get("archive_id") != archive or type(page.get("run")) is not int
+                or page["run"] != run or type(page.get("ordinal")) is not int or page["ordinal"] != ordinal):
+            raise unavailable()
+        keys = set(page) - {"archive_id", "run", "ordinal"}
+        if keys == {"data"} and isinstance(page["data"], str) and page["data"] and not pins:
+            try:
+                chunks.append(base64.b64decode(page["data"], validate=True))
+            except ValueError:
+                raise unavailable() from None
+        elif (keys == {"pins"} and isinstance(page["pins"], (list, tuple)) and page["pins"]
+              and all(isinstance(pin, str) for pin in page["pins"])):
+            pins.extend(page["pins"])
+        else:
+            raise unavailable()
+    if sum(map(len, chunks)) != length:
+        raise unavailable()
+    try:
+        payload = parse_segments(chunks)
+        expected = definition_payload_pins(RecordEnvelope(ref, payload, extra={"schema": RECEIPT_SCHEMA}))
+    except (ValueError, InvalidEnvelope):
+        raise unavailable() from None
+    if pins != sorted(map(str, expected)):
+        raise unavailable()
+    return payload
+
+
+def logical_payload(store: LibraryStore, stored: StoredDefinition) -> Mapping:
+    archive, run = _identity(stored.ref)
+    fields = stored.envelope.payload
+    schema = stored.envelope.extra.get("schema")
+    if not _matches(fields, archive, run):
+        raise unavailable()
+    if schema == INDEX_SCHEMA:
+        fields = _paged_payload(store, stored.ref, fields, archive, run)
+    elif schema != RECEIPT_SCHEMA:
+        raise unavailable()
+    if not _matches(fields, archive, run):
+        raise unavailable()
+    mapping = fields.get("mapping")
+    if (not _text_map(fields.get("written")) or not _text_map(fields.get("desired", {}))
+            or not isinstance(mapping, Mapping) or not all(isinstance(rows, (tuple, list))
+            and all(isinstance(row, Mapping) for row in rows) for rows in mapping.values())):
+        raise unavailable()
+    return fields
+
+
+def _matches(fields: object, archive: str, run: int) -> bool:
+    return (isinstance(fields, Mapping) and fields.get("archive_id") == archive
+            and type(fields.get("run")) is int and fields.get("run") == run)
+
+
+def _text_map(value: object) -> bool:
+    return isinstance(value, Mapping) and all(isinstance(v, str) for v in value.values())
+
+
+def read_receipt_payload(store: LibraryStore, ref: SourceRef) -> dict:
+    """Read the full, reviewed logical payload of a specific current or historical pinned receipt."""
+    archive, _ = _identity(ref)
+    with store.read_pass():
+        source = store.check_source(ref.source)
+        if isinstance(source, str) or source.manifest.extra.get(MARKER) != {"archive_id": archive, "receipts": True}:
+            raise unavailable()
+        stored = store.check_definition(ref)
+        if not isinstance(stored, StoredDefinition):
+            raise unavailable()
+        return thaw(logical_payload(store, stored))

@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
@@ -32,6 +32,10 @@ _INT_LIMIT = 10 ** MAX_INT_DIGITS
 
 class JsonError(ValueError):
     """A file is not strict JSON of the kind the store reads."""
+
+
+class DocumentTooLarge(InvalidEnvelope):
+    """The rendered document exceeds a native reader's file limit."""
 
 
 def etag(data: bytes) -> str:
@@ -195,6 +199,20 @@ def parse_strict(data: bytes) -> dict[str, object]:
     """A top-level JSON object, frozen; raises ``JsonError`` for anything else."""
     if len(data) > MAX_FILE_BYTES:
         raise JsonError(f"file is larger than {MAX_FILE_BYTES} bytes")
+    return _decode_object(data)
+
+
+def parse_segments(chunks: Iterable[bytes]) -> dict[str, object]:
+    """Decode a logical object reconstructed from independently checked, bounded records."""
+    data = bytearray()
+    for chunk in chunks:
+        if len(chunk) > MAX_FILE_BYTES:
+            raise JsonError("segment exceeds the native file limit")
+        data.extend(chunk)
+    return _decode_object(data)
+
+
+def _decode_object(data: bytes | bytearray) -> dict[str, object]:
     try:
         text = bytes(data).decode("utf-8")
     except UnicodeDecodeError as error:
@@ -270,5 +288,5 @@ def render(document: Mapping[str, object]) -> bytes:
         raise InvalidEnvelope(f"cannot be written as JSON: {error}") from None
     data = (text + "\n").encode("utf-8")
     if len(data) > MAX_FILE_BYTES:
-        raise InvalidEnvelope(f"the document is larger than {MAX_FILE_BYTES} bytes, more than a reader accepts")
+        raise DocumentTooLarge(f"the document is larger than {MAX_FILE_BYTES} bytes, more than a reader accepts")
     return data
