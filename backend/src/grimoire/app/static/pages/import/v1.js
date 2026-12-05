@@ -1,0 +1,126 @@
+// Browse the last full scan offline. Each preview and refresh explicitly names its inventory generation.
+export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport }) {
+  const archive = ui.field("Archive name", { placeholder: "my-v1-library" });
+  const source = ui.field("Grimoire 0.2.1 library folder", { placeholder: "/path/to/frozen-v1-copy",
+    hint: "Choose a frozen copy for a new scan or refresh." });
+  let sequence = 0;
+  let current = null;
+  const button = (label, action) => ui.button(label, () => ctx.act(action));
+  const scan = button("Scan library", refresh);
+  const invalidate = () => { sequence++; current = null; scan.textContent = "Scan library"; show(); };
+  archive.input.addEventListener("input", invalidate);
+  source.input.addEventListener("input", invalidate);
+  function archiveName() {
+    const value = archive.value.trim();
+    archive.setError(value ? "" : "Enter the archive name.");
+    if (!value) archive.input.focus();
+    return value;
+  }
+  function inventory(found) {
+    current = found;
+    scan.textContent = "Refresh full inventory";
+    source.input.value = found.source;
+    const choices = { worlds: [], campaigns: [] };
+    const whole = check("Whole library");
+    const parent = check("Include the whole parent world");
+    const full = check("Verify the entire source for this selection");
+    const preview = button("Preview import", previewIt);
+    function syncChoices() {
+      sequence++;
+      const active = choices.campaigns.some(c => c.box.checked);
+      for (const choice of [...choices.worlds, ...choices.campaigns]) choice.box.disabled = whole.input.checked;
+      parent.input.disabled = !active || whole.input.checked;
+      preview.disabled = found.status !== "ready_for_review" || !(whole.input.checked || active || choices.worlds.some(c => c.box.checked));
+    }
+    const picks = family => found[family].map(row => {
+      const parentName = family === "campaigns" ? " · " + (row.world || "Missing parent") + " (" + row.world_status + ")" : "";
+      const label = (row.name || row.id) + " (" + row.id + ")" + parentName;
+      const box = check(label);
+      const override = ui.field("Destination ID for " + row.id, { placeholder: "Use the existing or suggested ID" });
+      choices[family].push({ id: row.id, parent: row.world, box: box.input, override });
+      box.input.addEventListener("change", syncChoices);
+      override.input.addEventListener("input", syncChoices);
+      const status = row.last_import ? row.last_import.status.replaceAll("_", " ") + ", run " + row.last_import.run
+        : row.previous_mapping ? "Previously mapped to " + row.previous_mapping : "No recorded scope review";
+      return el("div", {}, box.node, el("small", {}, row.actors + " actors" + (family === "campaigns" ? ", " + row.scenes + " scenes" : "") + " · " + status),
+        el("details", {}, el("summary", {}, "Destination ID"), override.node));
+    });
+    async function previewIt() {
+      const version = ++sequence;
+      const selection = { whole_library: whole.input.checked, parent_policy: parent.input.checked && !parent.input.disabled ? "whole" : "required",
+        worlds: [], campaigns: [], overrides: { worlds: {}, campaigns: {} } };
+      const parents = new Set(choices.campaigns.filter(c => c.box.checked).map(c => c.parent));
+      for (const family of ["worlds", "campaigns"]) {
+        for (const choice of choices[family]) {
+          if (!selection.whole_library && choice.box.checked) selection[family].push(choice.id);
+          const included = selection.whole_library || choice.box.checked || (family === "worlds" && parents.has(choice.id));
+          const override = choice.override.value.trim();
+          if (included && override) selection.overrides[family][choice.id] = override;
+        }
+      }
+      const proposal = await ctx.api("imports.v1_catalog_preview", { archive_id: found.archive_id, generation: found.generation,
+        selection, verification: full.input.checked ? "full" : "scoped" });
+      if (version !== sequence) return;
+      const r = proposal.report;
+      const dependencies = Object.entries(r.reviewed_scope.dependencies).map(([campaign, paths]) =>
+        el("details", {}, el("summary", {}, "Parent dependencies for " + campaign + " (" + paths.length + ")"),
+          el("ul", {}, paths.map(path => el("li", {}, path)))));
+      show(review(proposal, {
+        title: "V1 library " + found.archive_id,
+        summary: facts([["Archive", found.archive_id], ["Outcomes", r.outcome_counts], ["Model calls", r.provider_calls]]),
+        notes: present(...dependencies, rows("Unresolved", r.unresolved), rows("Not imported", r.not_imported),
+          rows("Flagged", r.flags), rows("Not carried over", r.losses), rows("Findings for this selection", r.findings)),
+      }, async () => {
+        const receipt = await ctx.api("imports.v1_receipts", { archive_id: found.archive_id });
+        if (version === sequence) out.append(...present(receiptReport(receipt)));
+      }));
+    }
+    whole.input.addEventListener("change", syncChoices);
+    parent.input.addEventListener("change", syncChoices);
+    full.input.addEventListener("change", syncChoices);
+    show(step("Saved V1 inventory", facts([["Archive", found.archive_id], ["Scanned", found.scanned_at], ["Status", found.status]]),
+      whole.node, el("h3", {}, "Worlds"), ...picks("worlds"), el("h3", {}, "Campaigns"), ...picks("campaigns"),
+      parent.node, full.node, preview, rows("Full scan findings", found.findings), rows("Full scan unresolved", found.unresolved),
+      rows("Full scan losses", found.losses)));
+    syncChoices();
+  }
+  async function open() {
+    const id = archiveName();
+    if (!id) return;
+    const version = ++sequence;
+    const found = await ctx.api("imports.v1_catalog_open", { archive_id: id });
+    if (version === sequence) inventory(found);
+  }
+  async function refresh() {
+    const id = archiveName();
+    if (!id) return;
+    const folder = source.value.trim();
+    source.setError(folder ? "" : "Choose the frozen V1 folder to scan.");
+    if (!folder) { source.input.focus(); return; }
+    const version = ++sequence;
+    const args = { archive_id: id, source: folder };
+    if (current && current.archive_id === id) args.expected_generation = current.generation;
+    const found = await ctx.api("imports.v1_catalog_refresh", args);
+    if (version !== sequence) return;
+    if (found.status === "reconciliation_required") {
+      const previous = found.reconciliation;
+      show(step("Reconcile existing import history", facts([["Previous run", previous.run], ["Previous fingerprint", previous.previous],
+        ["New fingerprint", previous.scanned]]), el("p", {}, "Confirm only if this source belongs to the same archive. Previous mappings, local edits and deletions will be kept."),
+        button("Confirm archive history", async () => {
+          const accepted = await ctx.api("imports.v1_catalog_reconcile", { ...args, confirmation: previous.confirmation });
+          if (version === sequence) inventory(accepted);
+        })));
+      return;
+    }
+    inventory(found);
+  }
+  async function report() {
+    const id = archiveName();
+    if (!id) return;
+    const version = ++sequence;
+    const receipt = await ctx.api("imports.v1_receipts", { archive_id: id });
+    if (version === sequence) show(receiptReport(receipt) || step("No import yet", el("p", {}, "No completed import for " + id + ".")));
+  }
+  return [ui.card({ tag: "section", label: "V1 library" }, archive.node, button("Open saved inventory", open),
+    source.node, scan, button("Show the last import report", report))];
+}

@@ -25,6 +25,8 @@ OPS = {
     "card_batch_scan": "card.batch_scan", "card_batch_preview": "card.batch_preview",
     "history_scan": "history.scan", "history_preview": "history.preview",
     "v1_scan": "v1.scan", "v1_preview": "v1.preview", "v1_receipts": "v1.receipts",
+    "v1_catalog_open": "v1.catalog_open", "v1_catalog_refresh": "v1.catalog_refresh",
+    "v1_catalog_preview": "v1.catalog_preview", "v1_catalog_reconcile": "v1.catalog_reconcile",
     "changeset_review": "changeset.review",
     "rebase_candidates": "rebase.candidates", "rebase_review": "rebase.review", "rebase_preview": "rebase.preview",
     "proposal_get": "proposal.get", "proposal_apply": "proposal.apply", "proposal_reject": "proposal.reject",

@@ -13,6 +13,7 @@
 // Every value shown comes from a library, card or export and is only ever set as text, never as markup.
 
 import { cardForm } from "./card.js";
+import { catalogForm } from "./v1.js";
 
 const MAX_FILE = 34 * 1024 * 1024;  // the app takes a request of 48 MiB, base64 included
 const HISTORY_ACCEPT = ".jsonl,application/jsonl,text/plain";
@@ -22,7 +23,7 @@ const HISTORY_ACCEPT = ".jsonl,application/jsonl,text/plain";
 const KINDS = [
   ["card", "Character card", "A PNG card, a card JSON, a scenario card or a lorebook", ["imports.card_inspect", "imports.card_preview"]],
   ["history", "Chat history", "A SillyTavern chat export", ["imports.history_scan", "imports.history_preview"]],
-  ["v1", "V1 library", "Migrate a Grimoire 0.2.1 library", ["imports.v1_scan", "imports.v1_preview", "imports.v1_receipts"]],
+  ["v1", "V1 library", "Migrate a Grimoire 0.2.1 library", ["imports.v1_catalog_open", "imports.v1_catalog_refresh", "imports.v1_catalog_preview", "imports.v1_receipts"]],
   ["changeset", "Change set", "Review a proposed set of edits", ["imports.changeset_review"]],
   ["rebase", "Source update", "Move a chat to a newer revision", ["imports.rebase_candidates", "imports.rebase_review", "imports.rebase_preview"]],
 ];
@@ -277,66 +278,7 @@ export async function mount(root, ctx) {
       hint: "A SillyTavern chat export (.jsonl). It is read first, so you can say who each speaker is." })];
   }
 
-  function v1Form() {
-    const source = ui.field("Grimoire 0.2.1 library folder", { placeholder: "/path/to/the/v1/library",
-      hint: "Only read, never changed. Stop V1 first, or scan a copy." });
-    const archive = ui.field("Archive name", { placeholder: "my-v1-library",
-      hint: "A short name for this V1 library; the same name reruns an import and writes only what changed." });
-    async function scanIt() {
-      const found = await ctx.api("imports.v1_scan", { source: source.value.trim(), archive_id: archive.value.trim() });
-      const selection = found.proposed_selection;
-      const picks = [];
-      const pick = (kind, legacy, target) => {
-        const box = check(legacy + " becomes " + target);
-        box.input.checked = true;
-        picks.push([kind, legacy, target, box.input]);
-        return box.node;
-      };
-      async function preview() {
-        const chosen = { worlds: {}, campaigns: {}, skip: selection.skip };
-        for (const [kind, legacy, target, box] of picks) if (box.checked) chosen[kind][legacy] = target;
-        const proposal = await ctx.api("imports.v1_preview", { scan: found.scan, selection: chosen });
-        const r = proposal.report;
-        show(review(proposal, {
-          title: "V1 library " + r.archive_id,
-          summary: facts([["Archive", r.archive_id], ["Outcomes", r.outcome_counts], ["Model calls", r.provider_calls]]),
-          notes: present(rows("Unresolved", r.unresolved), rows("Not imported", r.not_imported),
-            rows("Flagged", r.flags), rows("Not carried over", r.losses)),
-        }, async () => {
-          const receipts = await ctx.api("imports.v1_receipts", { archive_id: found.archive_id });
-          out.append(...present(receiptReport(receipts)));
-          ctx.notify("Import receipt: run " + receipts.runs + ", " + receipts.written + " files written so far.");
-        }));
-      }
-      show(step("What the V1 library holds",
-        facts([["Archive", found.archive_id], ["Status", found.status], ["Counts", found.counts],
-          ["Pictures", found.images], ["Model calls", found.provider_calls]]),
-        el("h3", { class: "import-sub" }, "Import"),
-        Object.entries(selection.worlds).map(([legacy, target]) => pick("worlds", legacy, target)),
-        Object.entries(selection.campaigns).map(([legacy, target]) => pick("campaigns", legacy, target)),
-        rows("Not proposed", selection.unproposed),
-        rows("Identities", found.identities, (row) => [row.legacy_id, row.status, row.candidate].filter(Boolean).join(" · ")),
-        rows("Findings", found.findings), rows("Unresolved", found.unresolved), rows("Not carried over", found.losses),
-        next("Nothing is written until you approve the preview.", "Preview import", preview)));
-    }
-    // the newest applied run of an archive, from its receipt: what it did not carry over stays readable later
-    async function lastReport() {
-      const name = archive.value.trim();
-      if (!name) {
-        archive.setError("Name the archive whose last import you want to see.");
-        archive.input.focus();
-        return;
-      }
-      archive.setError("");
-      const receipts = await ctx.api("imports.v1_receipts", { archive_id: name });
-      show(receiptReport(receipts) || step("No import yet", el("p", { class: "g-muted" },
-        "Nothing has been imported from the archive " + name + " in this library.")));
-    }
-    return [ui.card({ tag: "section", label: "V1 library" }, source.node, archive.node,
-      next("Every write is previewed first, file by file.", "Scan library", scanIt),
-      el("div", { class: "import-next" }, el("span", { class: "g-muted" }, "What an earlier import did not carry over is kept with its receipt."),
-        ui.button("Show the last import report", () => ctx.act(lastReport))))];
-  }
+  const v1Form = () => catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport });
 
   // an applied V1 run's report, as its receipt keeps it: every warning of the preview, after the write
   function receiptReport(receipts) {

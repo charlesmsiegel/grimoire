@@ -58,6 +58,10 @@ test("a V1 import's report of what it left behind is shown after the write and r
   type(labelled(main, "Grimoire 0.2.1 library folder"), process.env.GRIMOIRE_V1);
   byText(main, "button", "Scan library")[0].click();
   await until(() => byText(main, "button", "Preview import").length, 30000, "the scan");
+  assert.equal(byText(main, "button", "Preview import")[0].disabled, true);
+  const whole = byText(main, "label", "Whole library")[0].querySelector("input");
+  whole.checked = true;
+  whole.dispatchEvent({ type: "change" });
   byText(main, "button", "Preview import")[0].click();
   const review = await until(() => main.querySelector("section.import-review"), 30000, "the preview");
   const warned = byText(review, "summary", "Unresolved").map((node) => node.textContent);

@@ -486,6 +486,8 @@ class _Mapper:
 
     def not_imported(self) -> None:
         for row in self.m["identity_candidates"]["definitions"]:
+            if "reviewed_definition_paths" in self.m and row["path"] not in self.m["reviewed_definition_paths"]:
+                continue
             if row["family"] in (*ACTOR_FAMILIES, "world") or row.get("status") == "campaign_copy":
                 continue
             v1 = row.get("v1") or {}

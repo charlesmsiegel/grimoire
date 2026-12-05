@@ -19,15 +19,14 @@ import pytest
 from grimoire.import_v1 import Selection, plan_import
 from grimoire.store import LibraryStore, ProcessLocker
 from grimoire.testing import (
-    CrashScenario, Target, atomic_outcome, completes_after, explore_crashes, idempotent_recovery, no_residue,
-    untouched,
+    CrashScenario, Invariant, Target, atomic_outcome, completes_after, explore_crashes, idempotent_recovery, no_residue,
 )
 from grimoire.testing.fileops import snapshot
 
 from image_fixtures import handle
 from import_fixtures import CAMPAIGN_ID, CLOCK, SALTMARCH, reviewed_manifest
 from store_helpers import EXHAUSTIVE_RECOVERY, FAIL_RECOVERY, OWNER, drop_empty_dirs, explore_mode
-from v1_fixture import build_library
+from v1_fixture import build_library, tree_digest
 
 LIB, V1 = "lib", "v1"
 JOURNAL = Target("replace", target="lib/.txn/journal.json")
@@ -38,24 +37,10 @@ SELECTION = Selection({"saltmarch": SALTMARCH}, {"the-drowned-ledger": CAMPAIGN_
 
 @functools.cache
 def _template() -> tuple[tuple[str, bytes | None], ...]:
-    """The V1 library and an empty V2 library, built once by the real writers."""
+    """The empty destination, restored to identical bytes for each fault."""
     with tempfile.TemporaryDirectory() as folder:
-        build_library(Path(folder) / V1)
         LibraryStore.create(Path(folder) / LIB).close()
         return tuple(snapshot(folder).items())
-
-
-@functools.cache
-def _manifest(root: str, home: str) -> str:
-    """011's reviewed manifest for the template, with the harness root's library as destination."""
-    with tempfile.TemporaryDirectory() as folder:
-        source = Path(folder) / V1
-        for key, data in _template():
-            if key.startswith(V1 + "/") and data is not None:
-                path = Path(folder).joinpath(*key.split("/"))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-        return json.dumps(reviewed_manifest(source, Path(root) / LIB, Path(home)))
 
 
 def _setup(ops, root):
@@ -68,11 +53,22 @@ def _setup(ops, root):
 
 def scenario(home: Path):
     locker = ProcessLocker()
+    # Receipts bind the physical V1 root. Replaying one import requires the same source even
+    # when the fault harness wipes and restores the destination between crash points.
+    source = build_library(home.parent / V1)
+    before = tree_digest(source)
+
+    @functools.cache
+    def reviewed(root):
+        return json.dumps(reviewed_manifest(source, root / LIB, home))
+
+    def source_unchanged(outcome):
+        return None if tree_digest(source) == before else "the frozen V1 tree changed"
 
     def apply(ops, root):
-        manifest = json.loads(_manifest(str(root), str(home)))
+        manifest = json.loads(reviewed(root))
         with LibraryStore.open(root / LIB, ops=ops, locker=locker) as store:
-            plan_import(store, root / V1, manifest, handle=handle(), owner=OWNER, selection=SELECTION,
+            plan_import(store, source, manifest, handle=handle(), owner=OWNER, selection=SELECTION,
                         clock=lambda: CLOCK, home=home, environ={}).apply()
 
     def recover(ops, root):
@@ -80,7 +76,8 @@ def scenario(home: Path):
 
     return CrashScenario(
         name="v1 import apply", setup=_setup, action=apply, recover=recover,
-        invariants=(atomic_outcome(), idempotent_recovery(), RESIDUE, completes_after(JOURNAL), untouched("v1/*")),
+        invariants=(atomic_outcome(), idempotent_recovery(), RESIDUE, completes_after(JOURNAL),
+                    Invariant("unchanged V1 source", source_unchanged)),
         normalize=drop_empty_dirs)
 
 

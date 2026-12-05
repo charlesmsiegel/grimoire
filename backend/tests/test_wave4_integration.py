@@ -147,7 +147,8 @@ def _build(root: Path) -> None:
 
 @functools.cache
 def _template() -> Path:
-    folder = Path(tempfile.mkdtemp(prefix="grimoire-wave4-"))
+    # The catalog requires real directory paths. macOS can expose its temp directory through /var.
+    folder = Path(tempfile.mkdtemp(prefix="grimoire-wave4-")).resolve(strict=True)
     atexit.register(shutil.rmtree, folder, True)
     _build(folder)
     return folder / "v2"

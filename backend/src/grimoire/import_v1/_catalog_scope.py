@@ -1,0 +1,398 @@
+"""Compute the live filesystem lookups that can affect one reviewed import selection."""
+from __future__ import annotations
+
+import unicodedata
+from collections import defaultdict
+from collections.abc import Mapping
+
+from grimoire.core.identity import SourceRef
+from grimoire.migrate_v1 import _layout, _text
+
+from ._catalog_files import digest, encoded
+from ._map import ImportRefused, Selection, revision_of
+
+
+def fold(path: str) -> str:
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+class Witness:
+    """Exact locations (including absent names), complete subtrees, and their ancestors."""
+    def __init__(self):
+        self.exact = set()
+        self.trees = set()
+        self.ancestors = set()
+        self.actor_dirs = set()
+        self.unbounded = False
+
+    def add(self, path: str, *, tree=False):
+        parts = path.split("/")
+        if any(p in ("", ".", "..") or "\\" in p or "\x00" in p for p in parts):
+            self.unbounded = True
+            return
+        key = fold(path)
+        (self.trees if tree else self.exact).add(key)
+        self.ancestors.update(fold("/".join(parts[:i])) for i in range(1, len(parts)))
+
+    def contains(self, path: str) -> bool:
+        key = fold(path)
+        if key in self.exact or key in self.trees:
+            return True
+        parts = key.split("/")
+        if key.rpartition("/")[0] in self.actor_dirs:
+            if _layout.classify(tuple(parts), False).family in {"actor_meta", "actor_sidecar", "card", "persona"}:
+                return True
+        return any("/".join(parts[:i]) in self.trees for i in range(1, len(parts)))
+
+    def visits(self, parts) -> bool:
+        path = "/".join(parts)
+        return fold(path) in self.ancestors or self.contains(path)
+
+
+def _picks(raw, key, inventory):
+    value = raw.get(key, [])
+    if not isinstance(value, list) or any(type(v) is not str for v in value):
+        raise ImportRefused(f"Choose {key} by inventory ID.", "invalid_selection")
+    ids = set(value)
+    if len(ids) != len(value) or ids - inventory.keys():
+        raise ImportRefused(f"Unknown or repeated {key} in this inventory.", "invalid_selection")
+    return ids
+
+
+class Scope:
+    def __init__(self, manifest, raw, receipts):
+        if not isinstance(raw, Mapping) or set(raw) - {"worlds", "campaigns", "whole_library", "parent_policy", "overrides"}:
+            raise ImportRefused("Choose a world, a campaign or the whole library.", "invalid_selection")
+        self.archive = manifest["archive_id"]
+        worlds = {r["id"]: r for r in manifest["worlds"]}
+        campaigns = {r["id"]: r for r in manifest["campaigns"]}
+        self.worlds, self.campaigns = _picks(raw, "worlds", worlds), _picks(raw, "campaigns", campaigns)
+        self.whole = raw.get("whole_library", False)
+        self.policy = raw.get("parent_policy", "required")
+        if (type(self.whole) is not bool or self.policy not in ("required", "whole")
+                or self.whole and (self.worlds or self.campaigns)):
+            raise ImportRefused("Choose individual items or the whole library.", "invalid_selection")
+        if self.whole:
+            self.worlds, self.campaigns = set(worlds), set(campaigns)
+        if not self.whole and not (self.worlds or self.campaigns):
+            raise ImportRefused("Select a world or campaign first.", "empty_selection")
+        self.members, self.evidence = Witness(), Witness()
+        self.evidence.add("config.md")
+        self.full_worlds = set(self.worlds)
+        self.parents = set()
+        self.dependencies = {}
+        self.asset_roots = {}
+        self.related = defaultdict(set)
+        self.related_trees = set()
+        self.parent_of = {}
+        prior_versions = {r["legacy_id"]: r["ref"] for r in receipts.mapping.get("definitions", ())}
+        prior_siblings = {}
+        for actor in manifest["actors"]:
+            if actor["scope"] != "world":
+                continue
+            for v in actor["versions"]:
+                prior = prior_versions.get(f"v1:{self.archive}:{v['path']}")
+                if prior:
+                    prior_siblings.setdefault(actor["path"], []).append((v, SourceRef.parse(prior)))
+        entry_hashes = {r["path"]: r["sha256"] for r in manifest["entries"]}
+        for cid in sorted(self.campaigns):
+            campaign = campaigns[cid]
+            self.members.add(campaign["path"], tree=True)
+            wid = campaign.get("world")
+            if campaign["world_status"] != "resolved" or campaign["semantics"] != "resolved":
+                if not self.whole:
+                    raise ImportRefused("This campaign's parent or overlay is unresolved. Review the inventory.", "unresolved_campaign")
+                continue
+            self.parents.add(wid)
+            self.parent_of[cid] = wid
+            if self.policy == "whole":
+                self.full_worlds.add(wid)
+            header = worlds[wid]["path"]
+            required = {header}
+            asset_roots = []
+            self.members.add(header)
+            campaign_header = campaign["path"] + "/campaign.md"
+            self.related[campaign_header].add(header)
+            for a in campaign["appearances"]:
+                if not a.get("valid"):
+                    continue
+                actor, version = a["ref"].partition("/")[2], a["version"]
+                base = a["base_kind"]
+                if base not in _layout.ACTOR_BASES or not _text.safe_id(actor) or not _text.safe_id(version):
+                    continue
+                root = f"worlds/{wid}/{base}/{actor}"
+                meta, suffix = ("character.md", ".json") if base == "characters" else ("pc.md", ".md")
+                if a.get("provenance") == "emergent":
+                    self.evidence.add(f"{root}/{meta}")
+                    self.evidence.add(f"{root}/{version}{suffix}")
+                    continue
+                self.members.add(f"{root}/{meta}")
+                self.members.add(f"{root}/{version}{suffix}")
+                art = f"{root}/assets/{version}"
+                self.members.add(art, tree=True)
+                asset_roots.append(art)
+                self.related[campaign_header].add(art)
+                self.related_trees.add(art)
+                required.update([f"{root}/{meta}", f"{root}/{version}{suffix}"])
+                self.related[campaign_header].update([f"{root}/{meta}", f"{root}/{version}{suffix}"])
+                self.claim_witnesses(wid, f"{actor}.{version}")
+                for other, prior_ref in prior_siblings.get(root, ()):
+                    previous = other["path"]
+                    if prior_ref.revision == revision_of(entry_hashes[previous]):
+                        self.members.add(previous)
+                        required.add(previous)
+                        self.claim_witnesses(wid, f"{actor}.{other['id']}")
+            self.dependencies[cid] = sorted(required)
+            self.asset_roots[cid] = tuple(asset_roots)
+        for wid in self.full_worlds:
+            self.members.add(f"worlds/{wid}", tree=True)
+        # A resolved parent depends on the spelling of its world's directory and header.
+        for row in campaigns.values():
+            if row["id"] in self.campaigns and row.get("world"):
+                self.evidence.add(f"worlds/{row['world']}/world.md")
+        self._parent_visibility(manifest)
+        self._media(manifest)
+        # A required art tree includes expression settings and unsupported legacy files as
+        # well as placements. Keep their membership visible to the reviewer and the receipt.
+        files = {entry["path"] for entry in manifest["entries"] if entry["kind"] == "file"}
+        if self.related_trees:
+            for path in files:
+                ancestor = path.rpartition("/")[0]
+                while ancestor:
+                    if ancestor in self.related_trees:
+                        self.related[ancestor].add(path)
+                    ancestor = ancestor.rpartition("/")[0]
+        for cid, roots in self.asset_roots.items():
+            media = self.related_paths(roots) & files
+            self.dependencies[cid] = sorted(set(self.dependencies[cid]) | media)
+        proposed = Selection.proposed(manifest)
+        overrides = raw.get("overrides", {})
+        if not isinstance(overrides, dict) or set(overrides) - {"worlds", "campaigns"}:
+            raise ImportRefused("Invalid target ID overrides.", "invalid_selection")
+        selected_maps = []
+        for key, table, ids, defaults, prior_key, field in (
+                ("worlds", worlds, self.full_worlds | self.parents, proposed.worlds, "sources", "source"),
+                ("campaigns", campaigns, self.campaigns, proposed.campaigns, "campaigns", "campaign_id")):
+            prior = {row["legacy_id"]: row[field] for row in receipts.mapping.get(prior_key, ())}
+            values = overrides.get(key, {})
+            if not isinstance(values, dict) or set(values) - ids or not all(type(v) is str for v in values.values()):
+                raise ImportRefused("An override must name a selected ID.", "invalid_selection")
+            result = {}
+            for k in ids:
+                where = table[k]["path"] + ("/campaign.md" if key == "campaigns" else "")
+                target = values.get(k, prior.get(f"v1:{self.archive}:{where}", defaults.get(k)))
+                if target:
+                    result[k] = target
+                elif not self.whole:
+                    raise ImportRefused("Choose a valid destination ID for this item.", "missing_target_id")
+            selected_maps.append(result)
+        self.selection = Selection(*selected_maps, unproposed=tuple(v for v in proposed.unproposed if self.whole))
+
+    def claim_witnesses(self, wid, entity):
+        root = f"worlds/{wid}"
+        for base in _layout.FLAT_KINDS:
+            self.evidence.add(f"{root}/{base}/{entity}.md")
+        for cut, char in enumerate(entity):
+            if char != ".":
+                continue
+            aid, vid = entity[:cut], entity[cut + 1:]
+            for base, meta, ext in (("characters", "character.md", ".json"), ("pcs", "pc.md", ".md")):
+                self.evidence.add(f"{root}/{base}/{aid}/{meta}")
+                self.evidence.add(f"{root}/{base}/{aid}/{vid}{ext}")
+
+    def _lookup(self, source, path, *, tree=False):
+        self.evidence.add(path, tree=tree)
+        self.related[source].add(path)
+        if tree:
+            self.related_trees.add(path)
+
+    def related_paths(self, roots):
+        paths = set(roots)
+        pending = list(paths)
+        while pending:
+            extra = self.related.get(pending.pop(), set()) - paths
+            paths.update(extra)
+            pending.extend(extra)
+        return paths
+
+    def _parent_visibility(self, manifest):
+        """Campaign-local definitions and references resolve against the actual parent, even without an appearance."""
+        parents = self.parent_of
+        for row in manifest["records"]:
+            if row["scope"] != "campaign" or row["scope_id"] not in parents:
+                continue
+            root = f"worlds/{parents[row['scope_id']]}"
+            source = row["path"]
+            self._lookup(source, f"{root}/{row['kind']}/{row['id']}.md")
+            for ref in row["refs"]:
+                kind, _, rid = ref["target"].partition(":")
+                if ref["status"] == "malformed":
+                    continue
+                if ref["field"] == "version":
+                    rid, _, version = rid.partition("/")
+                    if _text.safe_id(rid) and _text.safe_id(version):
+                        self._lookup(source, f"{root}/characters/{rid}/{version}.json")
+                    else:
+                        self.evidence.unbounded = True
+                if not _text.safe_id(rid):
+                    self.evidence.unbounded = True
+                    continue
+                if kind in _layout.ACTOR_BASES:
+                    meta = "character.md" if kind == "characters" else "pc.md"
+                    self._lookup(source, f"{root}/{kind}/{rid}/{meta}")
+                elif kind in _layout.FLAT_KINDS:
+                    self._lookup(source, f"{root}/{kind}/{rid}.md")
+        actors = {r["path"]: r for r in manifest["actors"]}
+        for actor in actors.values():
+            if actor["scope"] != "campaign" or actor["scope_id"] not in parents or not actor["meta_path"]:
+                continue
+            root = f"worlds/{parents[actor['scope_id']]}/{actor['base']}/{actor['id']}"
+            parent = actors.get(root)
+            if parent:
+                # Even a version or sidecar without metadata creates an actor identity for copy classification.
+                proof = parent["meta_path"] or next((v["path"] for v in parent["versions"]), None)
+                self._lookup(actor["meta_path"], proof or f"{root}/{parent['sidecars'][0]}")
+            else:
+                self.evidence.add(root)
+                self.evidence.actor_dirs.add(fold(root))
+
+    def _media(self, manifest):
+        images = manifest["images"]
+        for layer in images["expression_layers"]:
+            o = layer["owner"]
+            if o["scope"] == "campaign" and o["scope_id"] in self.parent_of:
+                parent = self.parent_of[o["scope_id"]]
+                root = f"worlds/{parent}/{o['base']}/{o['record']}/assets/{o['version']}/expressions"
+                self._lookup(layer["path"], root, tree=True)
+        for p in images["placements"]:
+            owner = p["owner"]
+            if (owner["scope"] == "campaign" and owner["scope_id"] in self.parent_of and
+                    p["area"] == "record" and owner["base"] not in ("cover", "library")):
+                rest = p["path"].split("/", 2)[2]
+                self._lookup(p["path"], f"worlds/{self.parent_of[owner['scope_id']]}/{rest}")
+        # A selected Markdown URL can refer to art elsewhere. Include precisely the named owner slots.
+        for row in images["references"]:
+            if self.members.contains(row["source"]) and row["kind"] == "local":
+                slot = row["slot"]
+                if slot["base"] == "collection":
+                    continue
+                if row["resolved_through"] == "campaign_overlay":
+                    cid = row["source"].split("/")[1]
+                    owners = [f"campaigns/{cid}"]
+                    if cid in self.parent_of:
+                        owners.append(f"worlds/{self.parent_of[cid]}")
+                else:
+                    owners = [f"{slot['scope']}s/{slot['scope_id']}"]
+                for owner in owners:
+                    root = (f"{owner}/assets/images" if slot["base"] == "library" else
+                            f"{owner}/{slot['base']}/{slot['record']}/assets/{slot['version']}")
+                    for name in _text.decoded_names(slot["name"]):
+                        self._lookup(row["source"], f"{root}/image-refs/{name}.json")
+                        for ext in _layout.IMAGE_EXTS:
+                            self._lookup(row["source"], f"{root}/{name}.{ext}")
+        uses = defaultdict(set)
+        for p in images["placements"]:
+            if p.get("image") and (self.members.contains(p["path"]) or self.evidence.contains(p["path"])):
+                uses[p["image"]].add(p["path"])
+        for collection in images["collections"]:
+            if self.members.contains(collection["path"]):
+                for member in collection.get("members", ()):
+                    if isinstance(member.get("member"), str):
+                        uses[member["member"]].add(collection["path"])
+        for obj, referring in uses.items():
+            if not _text.IMAGE_ID.fullmatch(obj):
+                continue
+            path = f"assets/image-store/objects/{obj[4:6]}/{obj}.json"
+            self.evidence.add(path)
+            for source in referring:
+                self.related[source].add(path)
+        for row in images["objects"]:
+            if row["id"] in uses and row.get("addressable") and row.get("blob_sha256"):
+                sha = row["blob_sha256"]
+                for ext in _layout.IMAGE_EXTS:
+                    self._lookup(row["path"], f"assets/image-store/blobs/{sha[:2]}/{sha}.{ext}")
+
+    def coverage(self, observed):
+        """Evidence for each named scope, independent of unrelated siblings selected in the same review."""
+        owned = defaultdict(set)
+        for path in observed:
+            parts = path.split("/", 2)
+            if len(parts) == 3:
+                owned[tuple(parts[:2])].add(path)
+        result = {}
+        for family, ids in (("worlds", self.full_worlds | self.parents), ("campaigns", self.campaigns)):
+            for key in ids:
+                if family == "worlds" and key not in self.full_worlds:
+                    roots = {f"worlds/{key}/world.md"}
+                else:
+                    roots = owned[family, key]
+                paths = self.related_paths(roots)
+                result[family, key] = paths, digest(encoded([(p, observed.get(p)) for p in sorted(paths)]))
+        return result
+
+    def visits(self, parts):
+        return self.members.visits(parts) or self.evidence.visits(parts)
+
+    def describe(self):
+        return {"worlds": sorted(self.worlds), "campaigns": sorted(self.campaigns), "whole_library": self.whole,
+                "parent_policy": self.policy, "dependencies": self.dependencies, "full_worlds": sorted(self.full_worlds)}
+
+    def proof(self, projected):
+        """Committed semantic fields for selected rows; unrelated reverse indexes never enter a proposal."""
+        ii, images = projected["identity_candidates"], projected["images"]
+        claimants = ii["definitions"]
+        keys = {r["legacy_id"] for r in claimants}
+        candidates = {r["candidate"]["text"] for r in claimants if r.get("candidate")}
+        result = {k: projected[k] for k in ("worlds", "campaigns", "actors", "scenes", "records",
+                                            "unresolved", "losses")}
+        result["warnings"] = [r for r in projected["findings"] if r["severity"] != "info"]
+        result.update(definitions=claimants, instances=ii["instances"],
+                      links=[r for r in ii["proposed_links"] if {r["subject"], r["object"]} <= candidates],
+                      groups=[[r["path"], sorted(v for v in r["members"] if v in keys)]
+                              for r in ii["portrayal_groups"] if any(v in keys for v in r["members"])])
+        for k in ("placements", "legacy_images", "expression_layers", "collections", "campaign_layering", "references"):
+            result[k] = images[k]
+        result["objects"] = [r for r in images["objects"] if self.evidence.contains(r["path"])]
+        result["blobs"] = [{k: v for k, v in r.items() if k != "objects"} for r in images["blobs"]
+                           if self.evidence.contains(r["path"])]
+        return result
+
+    def projection(self, manifest):
+        """Keep exactly the fields the mapper consumes. Witnesses can withhold a candidate but never become one."""
+        if self.whole:
+            return manifest
+        m = dict(manifest)
+        owned = self.members.contains
+        m["worlds"] = [r for r in m["worlds"] if r["id"] in self.parents | self.full_worlds]
+        m["campaigns"] = [{**r, "inheritance": []} for r in m["campaigns"] if r["id"] in self.campaigns]
+        m["scenes"] = [r for r in m["scenes"] if r["campaign"] in self.campaigns]
+        m["records"] = [r for r in m["records"] if owned(r["path"])]
+        m["actors"] = [{**r, "versions": [v for v in r["versions"] if owned(v["path"])],
+                        "sidecars": [s for s in r["sidecars"] if owned(r["path"] + "/" + s)]}
+                       for r in m["actors"] if r.get("meta_path") and owned(r["meta_path"])]
+        ii = dict(m["identity_candidates"])
+        # Keep all verified definition claimants through derive() for manually renamed worlds.
+        ii["definitions"] = [r for r in ii["definitions"] if owned(r["path"]) or self.evidence.contains(r["path"])]
+        ii["instances"] = [r for r in ii["instances"] if r["campaign"] in self.campaigns]
+        m["identity_candidates"] = ii
+        m["reviewed_definition_paths"] = {r["path"] for r in ii["definitions"] if owned(r["path"])}
+        images = dict(m["images"])
+        for key in ("placements", "expression_layers", "legacy_images", "collections"):
+            images[key] = [r for r in images[key] if owned(r["path"])]
+        images["campaign_layering"] = [r for r in images["campaign_layering"] if r["campaign"] in self.campaigns and
+                                       (owned(r["world_placement"]) or
+                                        r.get("campaign_placement") and owned(r["campaign_placement"]))]
+        images["references"] = [r for r in images["references"] if owned(r["source"])]
+        m["images"] = images
+        def reviewed(path):
+            return owned(path) or path.startswith("assets/image-store/") and self.evidence.contains(path)
+        m["unresolved"] = [r for r in m["unresolved"] if reviewed(r["path"])]
+        m["losses"] = [r for r in m["losses"] if reviewed(r["path"])]
+        m["findings"] = [r for r in m["findings"] if any(reviewed(p) for p in r["paths"])]
+        return m
+
+
+def compact(manifest):
+    """Store a commitment to each scene's metadata instead of the per-post rows; its source is reread at preview."""
+    return {**manifest, "scenes": [{**r, "posts": digest(encoded(r["posts"])), "post_count": len(r["posts"])}
+                                  for r in manifest["scenes"]]}
