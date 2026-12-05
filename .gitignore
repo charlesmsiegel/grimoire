@@ -11,12 +11,30 @@ dist/
 build/
 coverage.xml
 .coverage*
+
+# V1 build outputs can remain in the checkout after switching to V2.
+node_modules/
+/frontend/coverage/
+/frontend/*.tsbuildinfo
+/android/.gradle/
+/android/local.properties
+
 # Local editor and machine state
 .idea/
 .vscode/
 .DS_Store
 .env
 .env.*
+*.code-workspace
+/.claude/settings.local.json
+/.codex/skills/
+
+# Local worktrees, runtime files and scratch data
+/.worktrees/
+/.claude/worktrees/
+/.run/
+/scratchpad/
+
 # User libraries and provider secrets must never be committed
 .grimoire/
 .grimoire-v2/
