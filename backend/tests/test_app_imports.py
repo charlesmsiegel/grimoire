@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import threading
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ from png_fixtures import png, png_card
 from import_fixtures import ARCHIVE, build_two_npc_library
 from review_fixtures import secured
 from store_helpers import owner_handle
+from test_app import Running
 from test_reviewapi import files_of
 from textapi_fixtures import Device
 
@@ -91,6 +93,72 @@ def test_the_import_page_is_registered_on_its_reserved_route_with_every_op_it_ne
     assert page.route == "import" and page.owner == "110"
     shown = page.to_json(api.ops)
     assert not shown.get("missing")
+
+
+@pytest.fixture
+def import_request(tmp_path, capsys):
+    with Device(secured(tmp_path / "lib")) as device, closing(Running(device)) as server:
+        def call(op, *, status=200, **args):
+            actual, body = server.call("imports." + op, **args)
+            assert actual == status, body.get("error")
+            return body, capsys.readouterr().err
+
+        yield call
+
+
+def test_v1_terminal_progress_reports_only_the_paths_actually_committed(import_request, tmp_path):
+    source = build_two_npc_library(tmp_path / "private-source")
+    scan, scan_log = import_request("v1_scan", source=str(source), archive_id=ARCHIVE)
+    assert scan["status"] == "ready_for_review"
+    assert "Preparing V1 inventory for review" in scan_log
+    proposal, preview_log = import_request("v1_preview", scan=scan["scan"])
+    staged = proposal["writes"]
+    assert staged > 0
+    phases = ["verifying reviewed V1 snapshot", "Mapping verified V1 records", "Planning V1 sources",
+              "Planning V1 definitions", "Planning V1 campaigns", "Planning V1 images", "Staging V1 paths for review",
+              f"V1 paths staged for review ({staged} paths)", "Preparing V1 proposal for review"]
+    positions = [preview_log.index(phase) for phase in phases]
+    assert positions == sorted(positions)
+    assert "Committing V1 transaction" not in preview_log
+
+    # A second preview before the first lands becomes stale at the destination check.
+    stale, _ = import_request("v1_preview", scan=scan["scan"])
+    approval = {"proposal": proposal["proposal"], "digest": proposal["digest"]}
+    wrong, wrong_log = import_request("proposal_apply", status=409, proposal=approval["proposal"], digest="wrong")
+    assert wrong["error"] == "stale_approval"
+    assert "Checking approved V1 bytes" in wrong_log and "Rechecking V1 destination" not in wrong_log
+    applied, apply_log = import_request("proposal_apply", **approval)
+    written = len(applied["result"]["written"])
+    assert written == staged
+    committed = f"V1 transaction committed ({written} paths)"
+    assert apply_log.index("Checking approved V1 bytes") < apply_log.index("Rechecking V1 destination")
+    committing = f"Committing V1 transaction ({staged} staged paths)"
+    assert apply_log.index("Rechecking V1 destination") < apply_log.index(committing) < apply_log.index(committed)
+    assert sum(line.endswith("] " + committed) for line in apply_log.splitlines()) == 1
+
+    refused, stale_log = import_request("proposal_apply", status=409, proposal=stale["proposal"], digest=stale["digest"])
+    assert refused["error"] == "stale" and "Rechecking V1 destination" in stale_log
+    assert "Committing V1 transaction" not in stale_log + wrong_log
+    assert "V1 transaction committed" not in stale_log + wrong_log
+
+    repeat, repeat_log = import_request("v1_preview", scan=scan["scan"])
+    assert repeat["writes"] == 0 and "V1 paths staged for review (0 paths)" in repeat_log
+    empty, empty_log = import_request("proposal_apply", proposal=repeat["proposal"], digest=repeat["digest"])
+    assert empty["result"]["written"] == [] and empty["result"]["receipt"] is None
+    assert "No V1 changes to apply (0 paths)" in empty_log
+    assert all(phase not in empty_log for phase in ("Rechecking V1 destination", "Committing V1 transaction",
+                                                   "V1 transaction committed"))
+    log = scan_log + preview_log + wrong_log + apply_log + stale_log + repeat_log + empty_log
+    for private in (str(source), ARCHIVE, "saltmarch", scan["scan"], approval["proposal"], approval["digest"]):
+        assert private not in log
+
+
+def test_card_approval_never_announces_v1_progress(import_request):
+    data = base64.b64encode(json.dumps(V3).encode()).decode()
+    proposal, _ = import_request("card_preview", card=data)
+    applied, log = import_request("proposal_apply", proposal=proposal["proposal"], digest=proposal["digest"], kind="v1")
+    assert applied["kind"] == "card" and applied["state"] == "applied"
+    assert "imports.proposal_apply" in log and "V1" not in log
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")

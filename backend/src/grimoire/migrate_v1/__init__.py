@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import progress
 from ..core.identity import validate_segment
 from ..library import check_migration_paths, resolve_library
 from . import _campaigns, _identity, _images, _records, _report
@@ -177,7 +178,7 @@ def open_verified(source, manifest: Mapping, *, destination, environ=None, home:
         raise ManifestMismatch(f"the manifest was reviewed for another destination, not {dst}",
                                "destination_mismatch")
     try:
-        snap = Snapshot.take(str(src), _options)
+        snap = Snapshot.take(str(src), _options, phase_label="verifying reviewed V1 snapshot")
     except NotADirectory:
         raise NotAV1Library(f"{src} is not a directory") from None
     try:
@@ -207,6 +208,7 @@ def open_verified(source, manifest: Mapping, *, destination, environ=None, home:
 
 
 def _interpret(ctx: Context) -> dict:
+    progress.phase("reading V1 records, campaigns and scenes")
     lib = _records.Library()
     markers = _records.read_config(ctx, lib)
     worlds = _records.read_worlds(ctx, lib)
@@ -220,6 +222,7 @@ def _interpret(ctx: Context) -> dict:
     records = _records.record_rows(ctx, lib, views)
     campaign_rows = _campaigns.campaign_rows(ctx, lib, campaigns)
 
+    progress.phase("reading V1 media")
     pictures = _images.Placements()
     _images.read_store(ctx, pictures)
     _images.read_placements(ctx, pictures)
@@ -235,6 +238,7 @@ def _interpret(ctx: Context) -> dict:
         "references": _images.reference_rows(ctx, lib, pictures, campaigns),
     }
 
+    progress.phase("resolving V1 identities")
     legacy = _identity.LegacyIds(ctx)
     identity = _identity.identity_section(ctx, lib, campaigns, legacy)
     for row in pictures.rows:

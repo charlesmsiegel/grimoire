@@ -37,6 +37,7 @@ from grimoire.images import placement_to_payload
 from grimoire.imagestore import ImageBatch, ImageLibrary
 from grimoire.ledgers import security_campaign_ids
 from grimoire.migrate_v1 import open_verified
+from grimoire.progress import phase
 from grimoire.security import payload_digest
 from grimoire.store import (
     InvalidEnvelope, LibraryStore, LinkSpec, RecordEnvelope, ScopeRecord, SourceManifest, StaleWrite,
@@ -889,8 +890,10 @@ class ImportPlan:
         replan and review again."""
         review = self.review()
         if not self._preview:
+            phase("No V1 changes to apply", 0, "paths")
             return ImportResult({}, None, review)
         store = self.store
+        phase("Rechecking V1 destination")
         with store.lock:
             if self._committed:
                 raise StoreError("this import was already applied")
@@ -942,8 +945,10 @@ class ImportPlan:
                 beyond += [str(ref) for ref in found.records if ref.seq > count]
                 if beyond:
                     raise StaleWrite([(path, "transcript page changed since the plan") for path in sorted(beyond)])
+            phase("Committing V1 transaction", len(self._preview), "staged paths")
             committed = self._batch.commit(approvals)  # type: ignore[union-attr]
             self._committed = True
+        phase("V1 transaction committed", len(committed.etags), "paths")
         return ImportResult(committed.etags, self.receipt, review)
 
 
@@ -967,6 +972,7 @@ def plan_import(store: LibraryStore, source, manifest: Mapping, *, handle: objec
     """
     with open_verified(source, manifest, destination=store.root, environ=environ, home=home,
                        _options=_options) as verified:
+        phase("Mapping verified V1 records")
         chosen = selection if selection is not None else Selection.proposed(manifest)
         desired = desired_state(manifest, chosen, verified.read, owner)
     at = (clock or _now)()
@@ -974,11 +980,17 @@ def plan_import(store: LibraryStore, source, manifest: Mapping, *, handle: objec
     with store.read_pass(), _no_unstorable():
         plan = ImportPlan(store, handle, owner, at, archive, manifest["source_fingerprint"], chosen, desired,
                           read_receipts(store, archive))
+        phase("Planning V1 sources", len(desired.sources), "total sources")
         plan.plan_sources()
+        phase("Planning V1 definitions", len(desired.definitions), "total definitions")
         plan.plan_definitions()
+        phase("Planning V1 campaigns", len(desired.campaigns), "total campaigns")
         plan.plan_campaigns()
+        phase("Planning V1 images", len(desired.pictures), "total images")
         plan.plan_pictures(ImageLibrary(store, handle, owner=owner))
+        phase("Staging V1 paths for review")
         plan.finish(manifest)
+        phase("V1 paths staged for review", len(plan._preview), "paths")
     return plan
 
 

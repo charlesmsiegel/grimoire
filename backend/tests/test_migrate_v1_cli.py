@@ -3,9 +3,13 @@
 import json
 import os
 import stat
+import sys
+from io import StringIO
+from threading import Event
 
 import pytest
 
+from grimoire.migrate_v1 import Options, open_verified, scan
 from grimoire.migrate_v1 import __main__ as cli
 from v1_fixture import build_library, tree_digest
 
@@ -99,14 +103,15 @@ def test_f8_not_a_library(home, tmp_path):
     assert main(home, "--source", str(other), "--archive-id", "x", "--destination", str(tmp_path / "v2")) == 2
 
 
-def test_a_blocked_inventory_exits_4_and_still_writes_its_report(library, home, tmp_path):
+def test_a_blocked_inventory_exits_4_and_still_writes_its_report(library, home, tmp_path, capsys):
     (library / "config.md").write_text("---\ninference_format: 9\n---\n", encoding="utf-8")
     report = tmp_path / "inventory.json"
     assert main(home, *scan_args(library, tmp_path, "--report", str(report))) == 4
     assert json.loads(report.read_text(encoding="ascii"))["status"] == "blocked"
+    assert capsys.readouterr().err.rstrip().endswith("] blocked")
 
 
-def test_f7_a_live_source_exits_5_without_a_report(library, home, tmp_path, monkeypatch):
+def test_f7_a_live_source_exits_5_without_a_report(library, home, tmp_path, monkeypatch, capsys):
     from grimoire.migrate_v1 import _fs
     original = _fs.Snapshot.verify_unchanged
 
@@ -117,6 +122,9 @@ def test_f7_a_live_source_exits_5_without_a_report(library, home, tmp_path, monk
     report = tmp_path / "inventory.json"
     assert main(home, *scan_args(library, tmp_path, "--report", str(report))) == 5
     assert not report.exists()
+    err = capsys.readouterr().err
+    assert "the source changed during the scan" in err
+    assert err.rstrip().endswith("] refused")
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
@@ -136,6 +144,72 @@ def test_counts_summary_names_nothing(library, home, tmp_path, capsys):
     assert main(home, *scan_args(library, tmp_path, "--summary", "counts")) == 0
     out = capsys.readouterr().out
     assert "saltmarch" not in out and str(tmp_path) not in out
+
+
+def test_scan_progress_lists_the_work_once_per_pass_without_exposing_the_library(home, tmp_path, capsys):
+    library = tmp_path / "private-archive"
+    (library / "worlds").mkdir(parents=True)
+    for number in range(64):
+        (library / f"synthetic-secret-{number}.txt").write_bytes(b"synthetic-secret-body")
+    report = tmp_path / "report.json"
+    assert main(home, *scan_args(library, tmp_path, "--summary", "counts", "--report", str(report))) == 0
+    out, err = capsys.readouterr()
+    assert "ready_for_review" in out and "[#" not in out
+    assert len(json.loads(report.read_bytes())["entries"]) == 65
+    events = [line.partition("] ")[2] for line in err.splitlines() if "still running" not in line]
+    assert events == [
+        "received",
+        "reading and hashing V1 snapshot (0 entries)",
+        "reading and hashing V1 snapshot (65 entries)",
+        "reading V1 records, campaigns and scenes",
+        "reading V1 media",
+        "resolving V1 identities",
+        "verifying V1 snapshot (0 entries)",
+        "verifying V1 snapshot (65 entries)",
+        "writing V1 inventory report",
+        "preparing V1 inventory summary",
+        "completed",
+    ]
+    assert all(private not in err for private in ("synthetic-secret", "private-archive", "fixture", str(tmp_path)))
+
+
+def test_slow_walk_heartbeats_show_entries_processed_in_both_passes(home, tmp_path, monkeypatch):
+    from grimoire import progress
+
+    library = tmp_path / "v1"
+    (library / "worlds").mkdir(parents=True)
+    (library / "a.txt").write_bytes(b"a")
+    (library / "b.txt").write_bytes(b"b")
+    samples = {"reading and hashing V1 snapshot": Event(), "verifying V1 snapshot": Event()}
+    passes = iter(samples.values())
+
+    class Terminal(StringIO):
+        def write(self, text):
+            written = super().write(text)
+            if "still running" in text and "(2 entries)" in text:
+                for label, observed in samples.items():
+                    if label in text:
+                        observed.set()
+            return written
+
+    def hold_walk(path, operation):
+        if (path, operation) == ("worlds", "stat"):
+            assert next(passes).wait(timeout=2), "waiting for a heartbeat after the first two entries"
+
+    terminal = Terminal()
+    monkeypatch.setattr(sys, "stderr", terminal)
+    monkeypatch.setattr(progress, "HEARTBEAT_SECONDS", 0.025)
+    with progress.command("scan"):
+        scan(library, archive_id="fixture", destination=tmp_path / "v2", home=home,
+             _options=Options(fail=hold_walk))
+
+
+def test_direct_scan_and_verified_source_are_silent(library, home, tmp_path, capsys):
+    destination = tmp_path / "v2"
+    manifest = scan(library, archive_id="fixture", destination=destination, home=home).manifest
+    with open_verified(library, manifest, destination=destination, home=home):
+        pass
+    assert capsys.readouterr() == ("", "")
 
 
 def test_a_report_created_at_the_last_moment_is_not_replaced(library, home, tmp_path, monkeypatch):

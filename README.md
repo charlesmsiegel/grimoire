@@ -33,6 +33,17 @@ and opens its session in your default browser. Keep the console open while playi
 Press Ctrl+C or close the console to stop it. If the browser stays closed, open the
 address printed in the console.
 
+Watch that console for command progress. When you give the app a command, it prints
+the operation name and a number you can follow through to its outcome. A command
+that is still outstanding prints its elapsed time about every five seconds.
+For example, during a V1 import you can see how many entries the scanner has
+visited, how many paths are staged for review, and how many the approved transaction
+wrote. A repeat import with nothing to write reports zero changes.
+
+Progress goes to standard error, including when you run the standalone
+`python -m grimoire.migrate_v1 scan` command. Redirecting its standard output
+saves the requested summary and leaves the progress visible in the terminal.
+
 Existing shortcuts to this checkout's `scripts\windows\run.ps1` also launch V2.
 Use `-NoShortcuts` with the installer to prepare just the V2 environment in `.venv`.
 

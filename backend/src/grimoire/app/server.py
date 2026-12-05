@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from grimoire.ledgers import AuthorityUnavailable
 from grimoire.peersync.wire import is_loopback
+from grimoire.progress import command, current, phase
 from grimoire.prompthistory import PromptHistory, history_session
 from grimoire.textapi import ApiRefused, TextApi
 
@@ -65,6 +66,8 @@ BODY_RATE = 1024 * 1024
 TOKEN_HEADER = "X-Grimoire-Token"
 STATIC = Path(__file__).with_name("static")
 PAGE = STATIC / "index.html"
+_PACKAGE = Path(__file__).parents[1]
+_INTERNAL = b'{"error": "internal", "message": "the app failed; see its console"}'
 #: What ``/static`` serves, by extension: modules, style sheets and a page's own icons and fonts. Anything else
 #: there (a page's ``page.json``) is not served. A page needing another kind of file adds it here.
 STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -112,6 +115,23 @@ def _servable(segments: list[str]) -> str | None:
     return STATIC_TYPES.get(Path(segments[-1]).suffix)
 
 
+def _report_failure(error: BaseException) -> None:
+    """Only identify the deepest frame belonging to an installed Grimoire module."""
+    message = "an op failed"
+    for frame, line in traceback.walk_tb(error.__traceback__):
+        code = frame.f_code
+        source = Path(code.co_filename)
+        if source.is_relative_to(_PACKAGE) and code.co_filename == frame.f_globals.get("__file__"):
+            message = f"an op failed at {source.name}:{line} in {code.co_name}"
+    if current() is not None:
+        phase(message)
+    elif sys.stderr is not None:
+        try:
+            print(f"grimoire app: {message}", file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
@@ -146,9 +166,9 @@ class _Server(ThreadingHTTPServer):
 
 
     def handle_error(self, request, client_address) -> None:  # type: ignore[no-untyped-def]
-        if isinstance(sys.exc_info()[1], OSError):  # a dropped or expired connection: nothing to report
-            return
-        super().handle_error(request, client_address)
+        error = sys.exception()
+        if error is not None and not isinstance(error, OSError):  # a dropped or expired connection is ordinary
+            _report_failure(error)
 
 
 class _DeadlineReader(io.RawIOBase):
@@ -214,7 +234,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _json(self, status: int, value: object) -> None:
-        self._send(status, json.dumps(value, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8",
+        self._json_bytes(status, json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+    def _json_bytes(self, status: int, encoded: bytes) -> None:
+        self._send(status, encoded, "application/json; charset=utf-8",
                    (("Content-Security-Policy", "default-src 'none'; sandbox"),))
 
     def _error(self, status: int, reason: str, message: str = "") -> None:
@@ -278,8 +301,9 @@ class _Handler(BaseHTTPRequestHandler):
             except ApiRefused as error:
                 self._json(error.status, error.to_json())
                 return
-            except Exception:  # noqa: BLE001 -- a bug: logged here, never shown to the client
-                self._failure()
+            except Exception as error:  # noqa: BLE001 -- a bug: logged here, never shown to the client
+                _report_failure(error)
+                self._json_bytes(500, _INTERNAL)
                 return
             if not media_type.startswith("image/"):
                 media_type = "application/octet-stream"
@@ -330,27 +354,28 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(args, dict):
             self._error(400, "invalid_field", "the body must be a JSON object")
             return
+        with command(op if op in self.server.app.app_api.ops else "unknown") as activity:
+            try:
+                status, result, activity.outcome = self._dispatch(op, args)
+                encoded = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except Exception as error:  # noqa: BLE001 -- dispatch or response encoding failed
+                activity.outcome = "failed"
+                _report_failure(error)
+                status, encoded = 500, _INTERNAL
+        # A client disconnect after dispatch cannot change the command's outcome.
+        self._json_bytes(status, encoded)
+
+    def _dispatch(self, op: str, args: dict) -> tuple[int, dict, str]:
         try:
             result = self.server.app.call(op, args)
         except ApiRefused as error:
-            self._json(error.status, error.to_json())
+            return error.status, error.to_json(), "refused"
         except AuthorityUnavailable as error:
-            self._error(503, "authority_unavailable", f"the library's authority stopped; restart the app ({error})")
-        except Exception:  # noqa: BLE001 -- a bug: logged here, never shown to the client
-            self._failure()
-        else:
-            try:
-                encoded = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
-            except (TypeError, ValueError):  # a bug: an answer that is not JSON is never half sent
-                self._failure()
-                return
-            self._send(200, encoded, "application/json; charset=utf-8",
-                       (("Content-Security-Policy", "default-src 'none'; sandbox"),))
-
-    def _failure(self) -> None:
-        print("grimoire app: an op failed:", file=sys.stderr)
-        traceback.print_exc(file=sys.stderr)
-        self._error(500, "internal", "the app failed; see its console")
+            return 503, {"error": "authority_unavailable",
+                         "message": f"the library's authority stopped; restart the app ({error})"}, "failed"
+        if op == "imports.v1_scan" and result.get("status") == "blocked":
+            return 200, result, "blocked"
+        return 200, result, "completed"
 
 
 def _unused_build(store, authority):  # type: ignore[no-untyped-def]
