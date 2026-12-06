@@ -67,7 +67,7 @@ from grimoire.preparation import (
     Snapshot,
     preparation_messages,
 )
-from grimoire.providers import EnvironmentCredentials, ProviderRegistry, RouteChoice
+from grimoire.providers import ProviderRegistry, RouteChoice
 from grimoire.providers.adapter import ProviderAdapter
 from grimoire.providers.config import route_label
 from grimoire.providers.transport import HttpTransport
@@ -308,9 +308,10 @@ def _model(ctx: AdapterContext) -> tuple[ModelConfig | None, str | None, dict | 
                                        "message": "Scene preparation is off in Models and costs, so nothing can be "
                                                   "sent from here. Switch it on there to allow one billed call for "
                                                   "each scene you approve."}
-    if config.key_env is not None and not inference.environ.get(config.key_env):
-        return config, shown["etag"], {"reason": "key_missing",
-                                       "message": f"The key variable {config.key_env} is not set where the app runs."}
+    try:
+        inference.credentials(config)
+    except (ConfigError, ApiRefused) as error:
+        return config, shown["etag"], {"reason": "key_missing", "message": str(error)}
     return config, shown["etag"], None
 
 
@@ -322,7 +323,7 @@ def _generator(ctx: AdapterContext, config: ModelConfig, prep: _Prep) -> Prepara
     scope = ResourcePath(("providers", config.endpoint.provider_id))
     authorizer.add_grant(Grant("app-scene-preparer", PREP_PRINCIPAL, frozenset({Permission.EXECUTE}), scope, ctx.owner))
     handle = authorizer.handle_for(PREP_PRINCIPAL, trusted=False)
-    credentials = EnvironmentCredentials({config.endpoint.provider_id: config.key_env} if config.key_env else {})
+    credentials = inference.credentials(config)
     transport = inference.transport if inference.transport is not None else HttpTransport()
     adapter = ProviderAdapter(ProviderRegistry([config.endpoint]), credentials, authorizer, transport)
     made: dict[str, PreparationGenerator] = {}

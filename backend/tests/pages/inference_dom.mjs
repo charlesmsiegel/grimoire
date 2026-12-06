@@ -333,4 +333,39 @@ await page.mount(fourth, context((op, args) => { if (op === "providers.models") 
 await tick();
 assert.ok(byText(fourth, "div", "The settings cannot be read: unreadable").length);
 assert.equal(fourth.querySelector("form"), null);
+
+// Choosing an imported connection is an explicit, revision-checked action. A subsequent edit keeps
+// its protocol and device binding only on the same route.
+const device = { id: "v1-amber", name: "Amber", kind: "anthropic", protocol: "anthropic_messages",
+  base_url: "https://amber.invalid/v1", auth: "device", models: ["first", "second"], primary: true };
+const imported = { ...models, profiles: [device], settings: { ...models.settings, profile_id: device.id,
+  provider_id: device.id, protocol: device.protocol, model: "second", base_url: device.base_url } };
+const profiled = document.createElement("main");
+const changes = [];
+await page.mount(profiled, context(async (op, args) => {
+  if (op === "providers.models") return imported;
+  if (op === "providers.activate_profile" || op === "providers.save_models") {
+    changes.push([op, args]); return imported;
+  }
+  return api(op.replace(/^providers\./, ""), args);
+}));
+assert.deepEqual(changes, []);
+const savedConnections = region(profiled, "Saved provider connections");
+assert.ok(savedConnections, "Models and costs lists saved connections");
+assert.ok(savedConnections.textContent.includes("Amber") && savedConnections.textContent.includes(device.base_url));
+assert.ok(savedConnections.textContent.includes("Device credential store"));
+assert.ok(region(profiled, "Model status").textContent.includes("Amber"));
+assert.equal(input(profiled, "profile_model").value, "second", "selected model survives revisiting this page");
+type(input(profiled, "profile_model"), "first");
+button(profiled, "Use this provider and model").click(); await tick();
+assert.deepEqual(changes.shift(), ["providers.activate_profile", { id: device.id, model: "first", expected: imported.etag }]);
+const edit = () => region(profiled, "Model").querySelector("form").dispatchEvent({ type: "submit", preventDefault() {} });
+type(input(profiled, "tokens"), "256"); edit(); await tick();
+const sameRoute = changes.shift()[1].settings;
+assert.equal(sameRoute.profile_id, device.id);
+assert.equal(sameRoute.protocol, device.protocol);
+type(input(profiled, "endpoint"), "https://elsewhere.invalid/v1"); edit(); await tick();
+const newRoute = changes.shift()[1].settings;
+assert.equal(newRoute.profile_id, undefined);
+assert.equal(newRoute.protocol, undefined);
 console.log("ok");

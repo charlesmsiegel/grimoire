@@ -5,8 +5,7 @@ import { contextPanel } from "./context.js";
 // Everything shown comes from the app's own ops; library and provider text is only ever set as text.
 // "Check" is checked by the app without a call, and "Save" only writes the app's settings file at the revision
 // this page read. Exactly one control sends anything to a provider: "Send a test call", which says so, sends one
-// small request to the saved model when pressed, and is never pressed by the page itself. A provider's key is
-// only ever named by its environment variable: the page never asks for the key, shows it or keeps it.
+// small request to the saved model when pressed. Only the credential source is shown here.
 // A cost is an estimate from the prices the person saved with the model, never a bill, and is said to be one.
 
 /** Chats listed at first, and the most the text API lists (044's MAX_LIMIT). */
@@ -40,6 +39,8 @@ const PRESET_LABELS = [{ value: "openrouter", label: "OpenRouter" }, { value: "l
 const OFFERED = new Set(["presets"]);
 
 const plural = (count, one, many) => count + " " + (count === 1 ? one : many || one + "s");
+const AUTH = { device: "Device credential store", environment: "Environment variable",
+  missing: "Required key missing", none: "No key required" };
 
 // A sum is a lower bound while any of its counts went unreported, or a call was issued with no attempt booked:
 // say so, never show a bare number (not even 0).
@@ -118,7 +119,7 @@ function testLine(result) {
 }
 
 /** The ops this page calls: ``chats`` is the text API's, the rest Sprint 112's adapter's (``providers.<op>``). */
-const OWN = new Set(["models", "check_models", "save_models", "usage", "diagnostics", "test_call", "context", "save_agenda",
+const OWN = new Set(["models", "check_models", "save_models", "activate_profile", "usage", "diagnostics", "test_call", "context", "save_agenda",
   "preview_context"]);
 
 /** The shell's page entry (docs/APP_SHELL.md): ``ctx.api(op, args)`` posts one op and rejects with
@@ -147,16 +148,17 @@ export async function mount(root, ctx) {
     live.className = "providers-live" + (text ? " g-notice " + (bad ? "g-bad" : "g-soft") : "");
   };
   const status = el("section", { class: "g-card providers-status", "aria-label": "Model status", hidden: true });
+  const profiles = el("section", { class: "g-card providers-card", "aria-label": "Saved provider connections", hidden: true });
   const model = el("section", { class: "g-card providers-card", "aria-label": "Model", hidden: true });
   const stages = el("section", { class: "g-card providers-card", "aria-label": "Calls a turn may make", hidden: true });
   const usageSection = el("section", { class: "g-stack providers-usage", "aria-label": "Usage by chat" });
   const usageBody = el("div", { class: "g-stack" });
   const diagnostics = el("section", { class: "g-card providers-card", "aria-label": "Recent calls on this device" });
   const context = contextPanel(ctx, (saved) => {
-    state.models = saved; statusCard(); modelCard(); stagesCard();
+    renderModels(saved);
   });
   const missing = el("section", { class: "providers-missing", "aria-label": "Not available yet" });
-  root.replaceChildren(el("div", { class: "g-stack g-loose" }, status, live,
+  root.replaceChildren(el("div", { class: "g-stack g-loose" }, status, live, profiles,
     el("div", { class: "providers-columns" }, model, stages), usageSection, context.node, diagnostics, missing));
 
   // -- the status card ----------------------------------------------------------------------------------------
@@ -179,6 +181,8 @@ export async function mount(root, ctx) {
       lines = [generation.problem ? generation.problem.message : "Generation is off.",
         "Chats work, but nothing answers until a model is saved below."];
     }
+    const active = shown.profiles?.find(p => p.id === settings.profile_id);
+    if (active) lines.push(active.name + " · " + active.base_url + " · " + AUTH[active.auth]);
     const test = shown.test_call;
     const offered = Boolean(test && test.available);
     // why no test can be sent matters only while a model answers: with none, the lines above already say why
@@ -197,6 +201,55 @@ export async function mount(root, ctx) {
         el("div", { id: noteId, class: "g-muted providers-test-note" }, generation.local === true
           ? "Sends one small request to the saved model on this computer."
           : "Sends one small request to the saved model. A hosted model may bill it.")) : null);
+  }
+
+  function profilesCard() {
+    const { profiles: saved, profiles_problem: problem, settings, file } = state.models;
+    profiles.hidden = !saved && !problem;
+    if (profiles.hidden) return;
+    const heading = el("h2", { class: "g-heading" }, "Saved provider connections");
+    const link = ui.link("Import V1 provider connections", "import", [], { tab: "v1" });
+    if (!saved?.length) {
+      fill(profiles, heading, problem ? ui.notice(problem, { kind: "bad" }) : el("p", {}, "No saved connections on this device."), link);
+      return;
+    }
+    const current = saved.find(p => p.id === settings?.profile_id) || saved.find(p => p.primary) || saved[0];
+    const labels = new Set(), repeated = new Set();
+    for (const { name } of saved) { if (labels.has(name)) repeated.add(name); labels.add(name); }
+    const picker = ui.choice("Saved connection", saved.map(p => ({ value: p.id,
+      label: repeated.has(p.name) ? p.name + " (" + p.id + ")" : p.name })), { value: current.id, onchange: choose });
+    const info = el("div", { class: "g-muted" });
+    const name = ui.field("Connection model", { name: "profile_model", required: true });
+    const options = el("datalist", { id: ui.id("profile-models") });
+    name.input.setAttribute("list", options.id);
+    const activate = ui.button("Use this provider and model", async () => {
+      const id = picker.value, model = name.value.trim(), expected = state.models.etag;
+      if (!model || activate.disabled) return;
+      picker.select.disabled = name.input.disabled = activate.disabled = true;
+      try {
+        const updated = await api("activate_profile", { id, model, expected });
+        afterSave(updated);
+        say("The next call will use " + model + ".");
+      } catch (error) {
+        if (error.reason === "left") return;
+        say(error.message, true);
+        if (error.reason === "changed") await load();
+      } finally {
+        picker.select.disabled = name.input.disabled = false;
+        updateButton();
+      }
+    });
+    function updateButton() { activate.disabled = !file.configured || !name.value.trim(); }
+    function choose(id) {
+      const profile = saved.find(p => p.id === id);
+      info.textContent = [profile.base_url, AUTH[profile.auth], profile.primary ? "V1 primary" : null].filter(Boolean).join(" · ");
+      name.value = profile.id === settings?.profile_id ? settings.model : (profile.last_model || profile.models[0] || "");
+      options.replaceChildren(...profile.models.map(value => el("option", { value })));
+      updateButton();
+    }
+    name.input.addEventListener("input", updateButton);
+    choose(current.id);
+    fill(profiles, heading, picker.node, info, name.node, options, ui.actions(activate, link));
   }
 
   // One call, only when the button is pressed. It tests the settings as saved (the revision this page read), so
@@ -240,6 +293,11 @@ export async function mount(root, ctx) {
     // a price goes as the text typed (the app reads it as a decimal, never a float); an empty field is left out
     for (const [field, name] of PRICE_FIELDS) { const price = text(form[field]); if (price) settings[name] = price; }
     const kept = state.models && state.models.settings;
+    if (kept && kept.base_url === settings.base_url && kept.provider_id === settings.provider_id) {
+      for (const field of ["profile_id", "protocol", "profile_requires_key"]) {
+        if (kept[field] !== undefined) settings[field] = kept[field];
+      }
+    }
     if (kept && kept.max_tokens_field) settings.max_tokens_field = kept.max_tokens_field;
     if (kept && kept.critique !== undefined) settings.critique = kept.critique;
     return settings;
@@ -271,10 +329,11 @@ export async function mount(root, ctx) {
       provider: control("Provider name", { value: settings.provider_id || "local", required: true, name: "provider" }),
       name: control("Model", { value: settings.model || "", required: true, name: "model" }),
       url: control("Endpoint address", { value: settings.base_url || "", required: true, name: "endpoint", type: "url",
-        hint: "OpenAI-compatible: https, or http on this computer only." }),
+        hint: "Use HTTPS, or HTTP on this computer only." }),
       key: control("Key variable", { value: settings.key_env || "", name: "key",
         hint: "The name of the environment variable, such as OPENROUTER_API_KEY, never the key itself. "
-          + "Leave empty for a local model with no key." + (keyState ? ` Now: ${keyState}.` : "") }, { spellcheck: "false" }),
+          + (settings.profile_id ? "The saved connection supplies its authentication." : "Leave empty for a local model with no key.")
+          + (keyState ? ` Now: ${keyState}.` : "") }, { spellcheck: "false" }),
       fallbacks: control("Fallback models", { value: (settings.fallbacks || []).join(", "), name: "fallbacks",
         hint: `Up to ${shown.bounds.fallbacks}, on the same endpoint. Each is tried only by a retry, so set more than one attempt.` }),
       tokens: control("Most tokens per reply", { value: String(settings.max_output_tokens || 1024), required: true, name: "tokens", type: "number" },
@@ -504,11 +563,19 @@ export async function mount(root, ctx) {
   }
 
   // -- reading, checking and saving ---------------------------------------------------------------------------
-  async function load() {
-    state.models = await api("models", {});
+  function renderModels(result) {
+    state.models = result;
     state.test = null;  // a test's line is about the settings it tested
-    statusCard(); modelCard(); stagesCard(); missingSection();
+    statusCard(); profilesCard(); modelCard(); stagesCard(); missingSection();
     for (const node of [status, model, stages]) node.hidden = false;
+  }
+  async function load() { renderModels(await api("models", {})); }
+
+  function afterSave(result) {
+    renderModels(result);
+    if (state.chat) usage();
+    context.refresh();
+    if (ctx.refreshLibrary) ctx.refreshLibrary().catch(() => {});
   }
 
   async function check() {
@@ -521,12 +588,7 @@ export async function mount(root, ctx) {
 
   async function save() {
     try {
-      state.models = await api("save_models", { settings: draft(), expected: state.models.etag });
-      state.test = null;
-      statusCard(); modelCard(); stagesCard(); missingSection();
-      if (state.chat) usage();  // the costs follow the prices just saved
-      context.refresh();
-      if (ctx.refreshLibrary) ctx.refreshLibrary().catch(() => {});
+      afterSave(await api("save_models", { settings: draft(), expected: state.models.etag }));
       say(state.models.generation.available ? "Saved. The next turn plays by these settings." : "Saved, but generation is off: " + state.models.generation.problem.message,
         !state.models.generation.available);
     } catch (error) {

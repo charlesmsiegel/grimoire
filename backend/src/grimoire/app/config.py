@@ -23,6 +23,7 @@ from grimoire.goals import Agenda
 from .agendas import agendas_json, parse_agendas
 from grimoire.providers import EnvironmentCredentials, ProviderEndpoint, ProviderRegistry, RouteChoice
 from grimoire.providers.adapter import ProviderAdapter
+from grimoire.providers.config import Credentials
 from grimoire.providers.transport import HttpTransport
 from grimoire.runtime import GenerationRuntime
 from grimoire.narration_review import ExtractionRuntime
@@ -31,8 +32,10 @@ from grimoire.security import Approval, Authorizer, Grant, Permission, ResourceP
 RUNTIME_PRINCIPAL = "app:runtime"
 EXTRACTOR_PRINCIPAL = "app:continuity-extractor"
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
-KEYS = frozenset({"provider_id", "base_url", "model", "key_env", "max_tokens_field", "max_output_tokens",
+KEYS = frozenset({"provider_id", "base_url", "model", "key_env", "max_tokens_field", "max_output_tokens", "protocol",
                   "director", "critique", "decision", "planning", "preparation", "authoring", "agendas", "fallbacks", "attempts", "price_prompt", "price_reply", "price_cached"})
+DEVICE_KEYS = KEYS | {"profile_id", "profile_requires_key", "profile_models"}
+PROFILE_ID = re.compile(r"v1-[0-9a-f]{32}")
 #: The optional prices, per million tokens, of the configured ``model`` (not of its fallbacks): what one prompt
 #: token, one reply token and one cached prompt token cost. Decimal text, never a JSON number, so no price is
 #: ever a float; no currency is recorded (the number is in whatever currency the provider bills).
@@ -86,6 +89,8 @@ class ModelConfig:
     preparation_calls: int = 0
     #: 087 (116): whether Authoring may send its one optional planning call per approved suggestion (0 or 1; off).
     authoring_calls: int = 0
+    profile_id: str | None = None
+    profile_models: tuple[tuple[str, str], ...] = ()
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -128,16 +133,26 @@ def load_model_config(path: Path) -> ModelConfig:
     return parse_model_config(raw)
 
 
-def parse_model_config(raw: object) -> ModelConfig:
+def parse_model_config(raw: object, *, device_settings: bool = False) -> ModelConfig:
     if not isinstance(raw, dict):
         raise ConfigError("the model configuration must be a JSON object")
-    unknown = sorted(set(raw) - KEYS)
+    unknown = sorted(set(raw) - (DEVICE_KEYS if device_settings else KEYS))
     if unknown:
         raise ConfigError(f"unknown keys: {', '.join(unknown)}")
     for key in ("provider_id", "base_url", "model"):
         if not isinstance(raw.get(key), str) or not raw[key]:
             raise ConfigError(f"{key} is required, as a string")
     key_env = raw.get("key_env")
+    profile_id = raw.get("profile_id")
+    if "profile_id" in raw and (not isinstance(profile_id, str) or not PROFILE_ID.fullmatch(profile_id)
+                                or profile_id != raw["provider_id"] or key_env is not None):
+        raise ConfigError("profile_id must identify this saved provider and its own authentication")
+    if "profile_requires_key" in raw and (not profile_id or type(raw["profile_requires_key"]) is not bool):
+        raise ConfigError("profile_requires_key belongs to a saved provider")
+    profile_models = raw.get("profile_models", {})
+    if not isinstance(profile_models, dict) or not all(isinstance(pid, str) and PROFILE_ID.fullmatch(pid)
+                                                       for pid in profile_models):
+        raise ConfigError("profile_models must contain model selections for saved providers")
     if key_env is not None and (not isinstance(key_env, str) or not ENV_NAME.fullmatch(key_env)):
         # never echoed: a key pasted here by mistake must not reach the console
         raise ConfigError("key_env must be the name of an environment variable (letters, digits, _), not a key")
@@ -162,10 +177,14 @@ def parse_model_config(raw: object) -> ModelConfig:
     if not isinstance(fallbacks, list) or len(fallbacks) > MAX_FALLBACKS:
         raise ConfigError(f"fallbacks must be a list of at most {MAX_FALLBACKS} model names")
     try:
-        endpoint = ProviderEndpoint(raw["provider_id"], raw["base_url"], needs_key=key_env is not None,
-                                    max_tokens_field=raw.get("max_tokens_field", "max_tokens"))
+        endpoint = ProviderEndpoint(raw["provider_id"], raw["base_url"],
+                                    needs_key=raw.get("profile_requires_key", True) if profile_id else key_env is not None,
+                                    max_tokens_field=raw.get("max_tokens_field", "max_tokens"),
+                                    protocol=raw.get("protocol", "openai_chat"))
         for model in (raw["model"], *fallbacks):
             RouteChoice(endpoint.provider_id, model)
+        for pid, model in profile_models.items():
+            RouteChoice(pid, model)
     except (ValueError, TypeError) as error:
         raise ConfigError(str(error)) from None
     if len(set(fallbacks)) != len(fallbacks) or raw["model"] in fallbacks:
@@ -180,7 +199,8 @@ def parse_model_config(raw: object) -> ModelConfig:
         raise ConfigError(str(error)) from None
     return ModelConfig(endpoint, raw["model"], key_env, tokens, director, tuple(fallbacks), attempts, *prices,
                        critique_calls=critique, decision_calls=decision, agendas=agendas, planning_calls=planning,
-                       preparation_calls=preparation, authoring_calls=authoring)
+                       preparation_calls=preparation, authoring_calls=authoring, profile_id=profile_id,
+                       profile_models=tuple(sorted(profile_models.items())))
 
 
 def config_json(config: ModelConfig) -> dict:
@@ -189,6 +209,14 @@ def config_json(config: ModelConfig) -> dict:
                  "model": config.model, "max_tokens_field": config.endpoint.max_tokens_field,
                  "max_output_tokens": config.max_output_tokens, "director": config.director_calls,
                  "fallbacks": list(config.fallbacks), "attempts": config.attempts}
+    if config.profile_id:
+        raw["profile_id"] = config.profile_id
+        if not config.endpoint.needs_key:
+            raw["profile_requires_key"] = False
+    if config.endpoint.protocol != "openai_chat":
+        raw["protocol"] = config.endpoint.protocol
+    if config.profile_models:
+        raw["profile_models"] = dict(config.profile_models)
     if config.critique_calls:
         raw["critique"] = config.critique_calls
     if config.decision_calls:
@@ -238,16 +266,25 @@ def authoring_policy(config: ModelConfig) -> InferencePolicy:
     return InferencePolicy(caps, max_attempts_per_call=config.attempts)  # type: ignore[arg-type]
 
 
-def build_access(config: ModelConfig, owner: str, *, environ=os.environ, transport=None) -> ProviderAccess:  # type: ignore[no-untyped-def]
-    """The adapter, routes and handle ``config``'s calls go through. A key variable that is not set is refused
-    now, not at the first call."""
+def environment_credentials(config: ModelConfig, environ) -> Credentials:  # type: ignore[no-untyped-def]
+    if config.profile_id:
+        raise ConfigError("this saved provider needs its device settings")
     if config.key_env is not None and not environ.get(config.key_env):
         raise ConfigError(f"the environment variable {config.key_env} is not set")
+    variables = {config.endpoint.provider_id: config.key_env} if config.key_env else {}
+    return EnvironmentCredentials(variables, environ=environ)
+
+
+def build_access(config: ModelConfig, owner: str, *, environ=os.environ, transport=None,
+                 credentials: Credentials | None = None) -> ProviderAccess:  # type: ignore[no-untyped-def]
+    """The adapter, routes and handle ``config``'s calls go through. A key variable that is not set is refused
+    now, not at the first call."""
+    if credentials is None:
+        credentials = environment_credentials(config, environ)
     authorizer = Authorizer({owner})
     authorizer.add_grant(Grant("app-runtime-providers", RUNTIME_PRINCIPAL, frozenset({Permission.EXECUTE}),
                                ResourcePath(("providers",)), owner))
     handle = authorizer.handle_for(RUNTIME_PRINCIPAL, trusted=True)
-    credentials = EnvironmentCredentials({config.endpoint.provider_id: config.key_env} if config.key_env else {})
     adapter = ProviderAdapter(ProviderRegistry([config.endpoint]), credentials, authorizer,
                               transport if transport is not None else HttpTransport())
     routes = tuple(RouteChoice(config.endpoint.provider_id, model) for model in config.models)

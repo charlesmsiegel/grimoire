@@ -8,10 +8,7 @@ in the settings slot), and its ops are the shell's `providers` adapter (`provide
 `grimoire.app.inference.InferenceApi`'s, one per open library: `serve` gives it the settings file
 (`grimoire.app.adapters.providers.configure`) before it listens, and runs it under the text API's lock.
 
-`InferenceApi` writes one thing: the app's model configuration file. It lives outside the library, because it is
-per device and names where the provider's key is read from, never the key: it does not sync, so each device keeps
-its own model and its own prices. Everything else is read from records other services own. Nothing in the library
-is written, and one op alone sends anything to a provider: `test_call`, when the person asks for it.
+The active model configuration and the saved provider list live on this device, outside the library. You can import several connections from a V1 archive, then select a connection and a model here. Switching takes effect on the next call. It keeps your optional-call budgets and NPC tactics and clears prices and fallback models tied to the previous route. A required credential must be available before the switch takes effect. Only **Send a test call** contacts a provider from this page. [Import saved providers](IMPORT_V1.md#import-saved-providers)
 
 ## Ops
 
@@ -22,6 +19,7 @@ Each is called as `providers.<op>`.
 | `models` | none | `settings` (the configuration, with `key_set`: whether the key variable is set where the app runs, never its value; `null` when none), `etag` (the file's revision, `null`: no file yet), `file` (`configured`: the app was served with a settings file; `exists`), `generation` (`available`, `problem` with `code` and `message`, `routes`: the route labels in the order attempts use them, `local`), `stages`, `limits`, `prices` (`set`: both prices are saved; `route`: the route they price), `test_call` (`available`, `reason` when not, `seconds`: its time limit), `unavailable`, `bounds` |
 | `check_models` | `settings` (a draft) | `ok`, `problems` (each `field`, `message`), `routes`, `local`, `key_set`, `sent: false`. Nothing is saved or sent |
 | `save_models` | `settings`, `expected` (the `etag` `models` gave; `null` when there was no file) | `models`' answer, after the file is written and the runner given what it configures |
+| `activate_profile` | `id`, `model`, `expected` (the active settings revision) | Updated model settings, including the active `profile_id`. The `profiles` list in `models` gives each connection's label, endpoint, available models and authentication mode. |
 | `usage` | `chat`, `limit` (turns listed, 1 to 1000, default 200), `skip` (the newest turns left out, default 0: how earlier turns are listed); the totals always cover every turn | `turns` (each `turn`, `number`, `set_aside`, `calls`), `skip`, `listed`, `of`, `total`, `by_stage`, `complete`, `problems` |
 | `context` | `chat`, optional `actor` (full InstanceRef) | Present director-controlled NPCs; for the selected NPC, current brief, selected items/provenance, budget omissions/estimate, effective routes and editable tactics. No model call or write |
 | `preview_context` | `chat`, `actor`, `draft` (1 to 20,000 characters), optional `mode` (`auto`, `speech` or `action`, as `play.post` takes; default `auto`) | 085: the NPC's likely context if the owner's player character posted `draft` now ([Draft preview](#draft-preview-085)): `draft` (`heard`, `kind`), `context` (the inspector's view), `recalls`, `shed_recalls`, `more_recalls`, `changes` (`added`, `removed`), `tokens` (`now`, `with_draft`), `estimated: true`, `sent: false`, `written: false`. Nothing is posted, kept, written or sent |

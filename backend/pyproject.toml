@@ -3,7 +3,10 @@ name = "grimoire-v2"
 version = "0.0.1"
 description = "Grimoire V2 fiction-first domain core (pre-alpha)"
 requires-python = ">=3.11"
-dependencies = ["pyluach>=2.2,<3"]
+dependencies = [
+    "pyluach>=2.2,<3",
+    "keyring>=25,<26; sys_platform == 'win32' or sys_platform == 'darwin' or sys_platform == 'linux'",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pocketsphinx==5.0.4"]  # 067's offline reference recognizer, tests only; 5.0.4 has wheels for every CI cell

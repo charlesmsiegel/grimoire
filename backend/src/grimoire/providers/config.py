@@ -229,12 +229,13 @@ class EnvironmentCredentials:
     file store (010) exists.
     """
 
-    def __init__(self, variables: Mapping[str, str]) -> None:
+    def __init__(self, variables: Mapping[str, str], *, environ: Mapping[str, str] | None = None) -> None:
         self._variables = dict(variables)
+        self._environ = os.environ if environ is None else environ
 
     def api_key(self, provider_id: str) -> Secret | None:
         variable = self._variables.get(provider_id)
-        value = os.environ.get(variable) if variable else None
+        value = self._environ.get(variable) if variable else None
         return Secret(value) if value else None
 
     def __repr__(self) -> str:

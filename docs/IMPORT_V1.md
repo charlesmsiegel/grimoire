@@ -4,6 +4,16 @@
 
 The desktop Import page and the Python API use the same reviewed apply. Both read V1 locally and report zero provider calls. [Desktop review API](REVIEW_UI.md)
 
+## Import saved providers
+
+On the **Import** page, enter the V1 archive name and choose **Open saved inventory**. Choose **Review provider connections**, check the listed endpoints and models, then select **Import reviewed connections** to keep all compatible entries on this device. The provider review reads only the registered archive's connection files and model selections. An existing inventory works even if you already imported all your stories and pictures.
+
+The review supports OpenRouter, OpenAI-compatible services, and the native Anthropic Messages API. It shows entries V2 cannot run, including Claude subscription connections. Connections with no saved model can be imported and given a model when activated. Provider import and activation make zero model calls.
+
+Including saved API keys places them in the device's Windows Credential Manager, macOS Keychain or Linux Secret Service. Update an existing desktop installation's Python dependencies by rerunning its installer. If the credential store is locked, unlock it and retry. You can also review with keys excluded and import them later. A changed connection or different key in an occupied slot requires resolution before import. Secrets stay outside the library, sync data and review results.
+
+Choose a saved connection in **Models and costs** to use it. Switching also works with the V1 archive offline. [Model settings](INFERENCE_UI.md)
+
 ## Flow
 
 ```python

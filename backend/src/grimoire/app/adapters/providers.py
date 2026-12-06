@@ -21,14 +21,15 @@ _ATTRIBUTE = "_providers_settings"
 
 
 def configure(api: TextApi, path: Path | None, *, environ: Mapping[str, str] | None = None,
-              transport=None) -> InferenceApi:  # type: ignore[no-untyped-def]
+              transport=None, vault=None) -> InferenceApi:  # type: ignore[no-untyped-def]
     """Give ``api``'s library the settings file ``path`` (``None``: read-only, nothing configured). The runner is
     given the runtime and policy the file configures at once; a missing or unusable file leaves it without a
     model, with the reason ``providers.models`` shows. Called once, before the app serves ``api``."""
     with api.lock:
         if getattr(api, _ATTRIBUTE, None) is not None:
             raise ValueError("this library's model settings are already configured")
-        made = InferenceApi(api, SettingsFile(path, protected=api.store.root), owner=api.owner, environ=environ, transport=transport)
+        made = InferenceApi(api, SettingsFile(path, protected=api.store.root), owner=api.owner, environ=environ,
+                            transport=transport, vault=vault)
         setattr(api, _ATTRIBUTE, made)
         return made
 
@@ -55,7 +56,7 @@ def _op(name: str):  # type: ignore[no-untyped-def]
 
 
 #: The ops, called as ``providers.<name>`` (docs/INFERENCE_UI.md).
-OPS = ("models", "check_models", "save_models", "usage", "diagnostics", "test_call", "context", "save_agenda",
+OPS = ("models", "activate_profile", "check_models", "save_models", "usage", "diagnostics", "test_call", "context", "save_agenda",
        "preview_context")
 
 ADAPTER = Adapter("providers", owner="112", ops={name: _op(name) for name in OPS})
