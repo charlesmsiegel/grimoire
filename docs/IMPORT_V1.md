@@ -2,7 +2,7 @@
 
 **Status:** first slice of [V1 To V2 Import Apply](roadmap/sprints/v1-to-v2-import-apply.md) (Sprint 026, Wave 4), implemented as `grimoire.import_v1`, a headless adapter over the native store, the image service and 107's chat records. It is the first writer of V2 state from a V1 library.
 
-There is **no UI and no command yet**. Nothing is fetched and no model is called (`provider_calls` is always 0). The V1 library is only read, and the tests prove it byte-for-byte unchanged after every run. A green test suite proves this contract, not a playable app.
+The desktop Import page and the Python API use the same reviewed apply. Both read V1 locally and report zero provider calls. [Desktop review API](REVIEW_UI.md)
 
 ## Flow
 
@@ -17,6 +17,14 @@ plan.apply(approvals)  # one store transaction, re-checked under the store lock
 2. **Map** (`_map.py`, pure). Builds the desired V2 state from the manifest rows and the verified bytes.
 3. **Plan** (`_plan.py`). Classifies every target against the library and the receipts, allocates nothing that is taken, and stages one `ImageBatch` holding every record, image, placement, blob and the new receipt.
 4. **Apply.** Re-reads the receipts and, under the store lock, re-checks new campaigns, new actor ids and every existing record the plan builds on (each present or kept target must still have the etag it was planned against, and each campaign it extends must still exist): `StaleWrite` if anything moved. Then it commits the batch. An untrusted handle needs a covering grant and one approval per previewed path, exactly as for any 010 write.
+
+## Publication and recovery
+
+Each nonempty V1 apply binds the full set of destination paths and exact bytes to a device-local operation ID and a pinned import receipt. The writer rechecks the reviewed digest after replaying the batch against the current library. If a blob appears, disappears, or becomes corrupt after review, the selection must be reviewed again. A selection with zero writes ends before approval and creates no operation or receipt.
+
+The desktop prepares large selections in private files on the V2 device before displaying the approval. While the review is open, the device retains the validated image identities and reads the prepared payloads from disk as needed for review or authorization. Rejection, a superseding scan, eviction, and restarting before approval release these files. A matching approval becomes durable when the store installs its journal. Reopening the library then finishes publication from staged files, including when the V1 source is offline. Store readers wait or retry until the complete selection is available. The device records the applied operation and pinned receipt after verifying the published files.
+
+The Import page shows the latest completed V1 operation. Clients can look up an operation ID after an interrupted response or find the latest operation for an archive. If recovery encounters damaged staging, an inaccessible device, or a destination edit, startup reports the blocked import and keeps the pending journal. Check device access, restore the required bytes, and reopen to retry. See the storage contract for intentional journal discard and preservation of the remaining evidence. [Native recovery](STORAGE.md)
 
 ## Selection
 
@@ -112,4 +120,4 @@ Reviews, receipts and errors carry ids, paths, hashes and reason codes. The V1 t
 - **Image references in text** keep their V1 URLs (`/api/worlds/…/images/…`): the text is copied verbatim and each portrayal that has any is reported, not rewritten.
 - **A world whose V1 id has no V2 spelling** (`Old_Coast`) is not proposed in the default selection: the reviewer chooses its source. Records whose own ids have no V2 spelling are not renamed.
 - **No remapping:** an imported world or campaign keeps its V2 id. Moving it to another id is a V2 operation, not a re-import.
-- **No command or UI:** the importer is a library call.
+- **Entry points.** The desktop Import page and review API use the same library importer.

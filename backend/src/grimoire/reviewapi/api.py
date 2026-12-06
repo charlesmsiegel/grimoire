@@ -46,18 +46,19 @@ from grimoire.import_v1 import Selection, plan_import, read_receipts
 from grimoire.library import LibraryPathError
 from grimoire.migrate_v1 import ManifestMismatch, NotAV1Library, render_json, scan
 from grimoire.migrate_v1._fs import SourceChanged, TooLarge
-from grimoire.progress import phase
 from grimoire.import_v1.catalog import Catalog
+from grimoire.progress import count, phase
 from grimoire.rebase import RebaseError
 from grimoire.rebasestore import SourceRebase
 from grimoire.security import Permission
 from grimoire.store import LibraryStore, StaleWrite, StoreError, UnstorableIdentifier
 from grimoire.store.errors import WriteDenied
+from grimoire.store.import_publication import ImportOperation, valid_operation_id
 from grimoire.store.layout import classify
 from grimoire.textapi import ApiRefused
 
 from .cardbatch import MAX_BATCH_BYTES, MAX_HELD_BATCHES, BatchFile, BatchRefused, plan_cards, scan_cards
-from .proposals import Proposals, preview_digest
+from .proposals import Proposal, Proposals, preview_digest
 from .views import bounded, file_views, jsonable
 
 #: 038's cap on one picture: a card's portrait may be no larger
@@ -66,6 +67,8 @@ MAX_PORTRAIT_BYTES = 32 * 1024 * 1024
 MAX_HELD = 4
 #: rows of one manifest list shown at once; the rest are counted
 MAX_ROWS = 500
+V1_FILES_PER_PAGE = 32
+V1_SPOOL_BYTES = 8 * 1024 * 1024
 MAX_TEXT = 1000
 
 NOT_FOUND = frozenset({"unknown_op", "no_proposal", "no_scan", "no_review", "no_chat", "missing_actor",
@@ -152,6 +155,12 @@ def _refused(error: Exception, details: object = None) -> ReviewRefused:
     return ReviewRefused("refused", str(error), details={"error": type(error).__name__} if details is None else details)
 
 
+def _import_io(error: OSError) -> ReviewRefused:
+    if error.errno == errno.ENOSPC:
+        return ReviewRefused("disk_full", "Free space on the library device and check the import status.")
+    return ReviewRefused("import_io", "The library device could not finish the import. Check the import status.")
+
+
 def _unreadable(error: OSError, what: str) -> ReviewRefused:
     if isinstance(error, FileNotFoundError):
         return ReviewRefused("no_source", f"{what} is not there")
@@ -233,6 +242,7 @@ class ReviewApi:
             "card.batch_scan": self._card_batch_scan, "card.batch_preview": self._card_batch_preview,
             "history.scan": self._history_scan, "history.preview": self._history_preview,
             "v1.scan": self._v1_scan, "v1.preview": self._v1_preview, "v1.receipts": self._v1_receipts,
+            "v1.status": self._v1_status,
             "rebase.candidates": self._rebase_candidates, "rebase.review": self._rebase_review,
             "rebase.preview": self._rebase_preview,
             "changeset.review": self._changeset_review,
@@ -307,19 +317,34 @@ class ReviewApi:
         return proposal
 
     def _proposal_get(self, args: Mapping[str, object]) -> dict:
-        return self._proposal(args).describe()
+        proposal = self._proposal(args)
+        offset = _field(args, "offset", int, required=False, default=0)
+        if offset < 0 or (offset and (proposal.page is None or offset >= proposal.total)):
+            raise ReviewRefused("invalid_field", "file offset is outside this review")
+        try:
+            return proposal.describe(offset)
+        except StaleWrite as error:
+            self.proposals.drop(proposal.proposal_id)
+            raise _stale(error) from None
 
     def _proposal_apply(self, args: Mapping[str, object]) -> dict:
         """Commit a proposal, only for the digest the reviewer approved, and only while its plan still stages
         exactly those bytes. The domain service re-checks the library under its lock."""
-        proposal = self._proposal(args)
         digest = _text(args, "digest", limit=128)
+        key = _text(args, "proposal", limit=128)
+        if self.proposals.get(key) is None and valid_operation_id(key):
+            done = self.store.import_outcome(key)
+            if done is not None:
+                if done["digest"] != digest:
+                    raise ReviewRefused("stale_approval", "approval digest differs from the completed import")
+                return {"proposal": key, "kind": "v1", "state": "applied", "result": done}
+        proposal = self._proposal(args)
         if proposal.kind == "v1":
             phase("Checking approved V1 bytes")
         if digest != proposal.digest:
             raise ReviewRefused("stale_approval", "the approval names other bytes than this proposal stages; "
                                 "review it again", details={"proposal": proposal.digest})
-        if preview_digest(proposal.kind, proposal.preview()) != proposal.digest:  # never expected: plans are fixed
+        if proposal.kind != "v1" and preview_digest(proposal.kind, proposal.preview()) != proposal.digest:
             proposal.state = "failed"
             self.proposals.drop(proposal.proposal_id)
             raise ReviewRefused("stale_approval", "the staged bytes changed since they were shown; preview again")
@@ -338,9 +363,17 @@ class ReviewApi:
         except WriteDenied as error:
             raise ReviewRefused("denied", "the library's authority refused this write; nothing was written",
                                 details=jsonable(error.decisions)) from None
-        except (CardError, StRefused, V1Refused, RebaseError, ChangeSetError, StoreError) as error:
+        except (OSError, CardError, StRefused, V1Refused, RebaseError, ChangeSetError, StoreError) as error:
             proposal.state = "failed"
             self.proposals.drop(proposal.proposal_id)
+            if proposal.kind == "v1":
+                cause = error
+                while cause is not None:
+                    if isinstance(cause, OSError):
+                        raise _import_io(cause) from None
+                    cause = cause.__cause__
+            if isinstance(error, OSError):
+                raise
             raise _refused(error) from None
         proposal.state = "applied"
         self.proposals.drop(proposal.proposal_id)
@@ -568,6 +601,10 @@ class ReviewApi:
         phase("Preparing V1 inventory for review")
         manifest = json.loads(render_json(result.manifest))  # exactly what a reviewer saves and reloads
         scan_id = self._new_id("scan")
+        self.proposals.supersede_v1(archive_id)
+        for key, (_, prior) in list(self.scans.items()):
+            if prior["archive_id"] == archive_id:
+                self.scans.pop(key)
         self.scans.hold(scan_id, (source, manifest))
         view = _manifest_view(manifest)
         view["scan"] = scan_id
@@ -597,18 +634,22 @@ class ReviewApi:
 
     def _catalog_refresh(self, args):
         try:
-            return self._catalog_call(self.catalog.refresh, _text(args, "source", limit=4096),
-                                      _text(args, "archive_id", limit=128),
-                                      expected_generation=_text(args, "expected_generation", limit=128, required=False))
+            result = self._catalog_call(self.catalog.refresh, _text(args, "source", limit=4096),
+                                        _text(args, "archive_id", limit=128),
+                                        expected_generation=_text(args, "expected_generation", limit=128, required=False))
         except ReviewRefused as error:
             if error.reason != "reconciliation_required":
                 raise
             return {"status": error.reason, "reconciliation": error.details}
+        self.proposals.supersede_v1(result["archive_id"])
+        return result
 
     def _catalog_reconcile(self, args):
-        return self._catalog_call(self.catalog.refresh, _text(args, "source", limit=4096),
-                                  _text(args, "archive_id", limit=128),
-                                  reconciliation=_text(args, "confirmation", limit=128))
+        result = self._catalog_call(self.catalog.refresh, _text(args, "source", limit=4096),
+                                    _text(args, "archive_id", limit=128),
+                                    reconciliation=_text(args, "confirmation", limit=128))
+        self.proposals.supersede_v1(result["archive_id"])
+        return result
 
     def _catalog_preview(self, args):
         plan = self._catalog_call(self.catalog.plan, _text(args, "archive_id", limit=128),
@@ -649,14 +690,71 @@ class ReviewApi:
 
     def _v1_proposal(self, plan):
         phase("Preparing V1 proposal for review")
-        review = plan.review()
+        view = _v1_review_view(plan.review())
+        preview = plan.preview()
+        if not preview:
+            phase("No V1 changes to apply", 0, "paths")
+            return {"kind": "v1", "state": "unchanged", "proposal": None, "writes": 0, "files": [], "report": view}
+
+        key = self.proposals.new_id()
+        while self.store.import_outcome(key) is not None:
+            key = self.proposals.new_id()
+        digest = preview_digest("v1", preview)
+        operation = ImportOperation(key, digest, plan.archive_id, str(plan.receipt))
+        paths = sorted(preview)
+        large = len(paths) > V1_FILES_PER_PAGE or sum(map(len, preview.values())) > V1_SPOOL_BYTES
+        spool = None
 
         def commit() -> dict:
-            result = plan.apply(None)
-            return {"receipt": None if result.receipt is None else str(result.receipt),
-                    "written": sorted(result.etags), "provider_calls": 0}
+            result = plan.apply(None, import_operation=operation)
+            return {"receipt": str(result.receipt), "written": len(result.etags) if large else sorted(result.etags),
+                    "provider_calls": 0}
 
-        return self._propose("v1", plan.preview, commit, _v1_review_view(review))
+        try:
+            if large:
+                phase("Preparing V1 review files", len(paths), "total paths")
+                spool = plan.prepare_review(lambda n: count(n, "prepared paths"))
+                del preview
+                phase("V1 review files prepared", len(spool), "paths")
+
+                def page(offset: int) -> list[dict]:
+                    return [row for path, data in spool.page(paths[offset:offset + V1_FILES_PER_PAGE])
+                            for row in file_views({path: data}, self._current)]
+
+                proposal = Proposal(key, "v1", plan.preview, commit, view, digest, [], page=page,
+                                    total=len(paths), cleanup=spool.close)
+            else:
+                proposal = Proposal(key, "v1", plan.preview, commit, view, digest, file_views(preview, self._current))
+            response = proposal.describe()
+            self.proposals.hold(proposal)
+            return response
+        except Exception as error:
+            if spool is not None:
+                spool.close()
+            if isinstance(error, OSError):
+                raise _import_io(error) from None
+            raise
+
+    def _v1_status(self, args: Mapping[str, object]) -> dict:
+        key = _text(args, "operation_id", required=False, limit=128)
+        if key is not None and not valid_operation_id(key):
+            raise ReviewRefused("invalid_field", "invalid import operation id")
+        archive = _text(args, "archive_id", required=False, limit=128)
+        if key is not None and archive is not None:
+            raise ReviewRefused("invalid_field", "choose either operation_id or archive_id")
+        pending = self.store.pending_import()
+        if (pending is not None and (key is None or pending.get("operation_id") == key)
+                and (archive is None or pending.get("archive_id") == archive)):
+            return {**pending, "state": "recovery_required"}
+        try:
+            done = self.store.latest_import_outcome(archive_id=archive) if key is None else self.store.import_outcome(key)
+        except ValueError as error:
+            raise ReviewRefused("invalid_field", str(error)) from None
+        if done is not None:
+            return done
+        held = self.proposals.get(key) if key is not None else None
+        return {"state": "open" if held is not None and held.kind == "v1" else "unaccepted",
+                "operation_id": key}
 
     def _v1_receipts(self, args: Mapping[str, object]) -> dict:
         archive_id = _text(args, "archive_id", limit=128)

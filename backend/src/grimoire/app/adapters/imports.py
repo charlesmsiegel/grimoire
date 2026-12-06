@@ -15,6 +15,7 @@ import weakref
 from collections.abc import Mapping
 
 from grimoire.app.adapter import Adapter, AdapterContext
+from grimoire.app.libraries import import_progress
 from grimoire.reviewapi import ReviewApi, ReviewRefused
 from grimoire.textapi import ApiRefused
 
@@ -24,7 +25,7 @@ OPS = {
     "card_inspect": "card.inspect", "card_preview": "card.preview",
     "card_batch_scan": "card.batch_scan", "card_batch_preview": "card.batch_preview",
     "history_scan": "history.scan", "history_preview": "history.preview",
-    "v1_scan": "v1.scan", "v1_preview": "v1.preview", "v1_receipts": "v1.receipts",
+    "v1_scan": "v1.scan", "v1_preview": "v1.preview", "v1_receipts": "v1.receipts", "v1_status": "v1.status",
     "v1_catalog_open": "v1.catalog_open", "v1_catalog_refresh": "v1.catalog_refresh",
     "v1_catalog_preview": "v1.catalog_preview", "v1_catalog_reconcile": "v1.catalog_reconcile",
     "changeset_review": "changeset.review",
@@ -41,6 +42,8 @@ def review_api(ctx: AdapterContext) -> ReviewApi:
     """The one review API of this open library (built on first use, over the app's trusted owner handle)."""
     found = _reviews.get(ctx.api)
     if found is None or found.store is not ctx.store:
+        if ctx.store.import_progress is None:
+            ctx.store.import_progress = import_progress
         found = ReviewApi(ctx.store, ctx.authority, owner=ctx.owner, handle=ctx.handle)
         _reviews[ctx.api] = found
     return found

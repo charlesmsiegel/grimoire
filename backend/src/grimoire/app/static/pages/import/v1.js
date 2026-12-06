@@ -1,5 +1,5 @@
 // Browse the last full scan offline. Each preview and refresh explicitly names its inventory generation.
-export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport }) {
+export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport, lastImport }) {
   const archive = ui.field("Archive name", { placeholder: "my-v1-library" });
   const source = ui.field("Grimoire 0.2.1 library folder", { placeholder: "/path/to/frozen-v1-copy",
     hint: "Choose a frozen copy for a new scan or refresh." });
@@ -121,6 +121,6 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     const receipt = await ctx.api("imports.v1_receipts", { archive_id: id });
     if (version === sequence) show(receiptReport(receipt) || step("No import yet", el("p", {}, "No completed import for " + id + ".")));
   }
-  return [ui.card({ tag: "section", label: "V1 library" }, archive.node, button("Open saved inventory", open),
+  return [ui.card({ tag: "section", label: "V1 library" }, lastImport, archive.node, button("Open saved inventory", open),
     source.node, scan, button("Show the last import report", report))];
 }

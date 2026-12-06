@@ -44,6 +44,7 @@ from grimoire.store import (
     InvalidEnvelope, LibraryStore, LinkSpec, RecordEnvelope, ScopeRecord, SourceManifest, StaleWrite,
     StoredDefinition, StoreError, TakenIdsUnlisted, UnstorableIdentifier, etag,
 )
+from grimoire.store.import_publication import ImportOperation, PreparedPreview, review_digest
 from grimoire.store.jsonfmt import MAX_FILE_BYTES, render, thaw
 from grimoire.transcripts import (
     TRANSCRIPT_SCHEMA, Post, Speaker, TranscriptError, TranscriptPage, Variant, page_to_payload, paginate,
@@ -267,7 +268,7 @@ class ImportPlan:
     played_from: dict[str, dict[ChatRef, str]] = field(default_factory=dict)
     _probe: object = None
     _review: dict = field(default_factory=dict)
-    _preview: dict = field(default_factory=dict)
+    _preview: Mapping[str, bytes] = field(default_factory=dict)
     _placed: set = field(default_factory=set)
     _batch: object = None
     _committed: bool = False
@@ -1026,7 +1027,7 @@ class ImportPlan:
                 raise unavailable()
         self._batch = self._batch_of([(manifest_envelope, self.receipts.manifest_etag),
                                       *((record, None) for record in records)])
-        self._preview = self._batch.preview()
+        self._preview = self._batch.preview(keep_transaction=True)
 
     # -- the public face -------------------------------------------------------------------------
     def review(self) -> dict:
@@ -1037,7 +1038,24 @@ class ImportPlan:
         """The exact bytes of every target the apply writes, keyed by path: what a human approves."""
         return dict(self._preview)
 
-    def apply(self, approvals: Mapping[str, str] | None = None) -> ImportResult:
+    def prepare_review(self, progress: Callable[[int], None]) -> PreparedPreview:
+        """Move the rendered preview to private storage while retaining the plan's destination checks."""
+        if isinstance(self._preview, PreparedPreview):
+            return self._preview
+        prepared = PreparedPreview.prepare(self.store, self._preview, progress)
+        try:
+            self._batch.use_prepared_files(prepared)  # type: ignore[union-attr]
+        except Exception:
+            prepared.close()
+            raise
+        self._preview = prepared
+        self._probe = None
+        self.images.clear()
+        self.desired.pictures.clear()
+        return prepared
+
+    def apply(self, approvals: Mapping[str, str] | None = None, *,
+              import_operation: ImportOperation | None = None) -> ImportResult:
         """Commit the plan as one transaction, after re-checking under the store lock what it relied on.
 
         ``StaleWrite`` if the receipts moved, a new campaign's id or a new actor's id was taken, a
@@ -1057,7 +1075,9 @@ class ImportPlan:
             now = read_receipts(store, self.archive_id)
             if (now.manifest_etag, now.head_etag) != (self.receipts.manifest_etag, self.receipts.head_etag):
                 raise StaleWrite([("/".join(manifest_parts(receipt_source(self.archive_id))), "changed")])
-            spent = frozenset((approval, address, payload_digest(self._preview[address]))
+            prepared = self._preview if isinstance(self._preview, PreparedPreview) else None
+            spent = frozenset((approval, address, prepared.etags[address] if prepared is not None
+                               else payload_digest(self._preview[address]))
                               for address, approval in (approvals or {}).items()
                               if type(address) is str and type(approval) is str and address in self._preview)
             for cid in sorted(self.new_campaigns):
@@ -1103,7 +1123,15 @@ class ImportPlan:
                 if beyond:
                     raise StaleWrite([(path, "transcript page changed since the plan") for path in sorted(beyond)])
             phase("Committing V1 transaction", len(self._preview), "staged paths")
-            committed = self._batch.commit(approvals)  # type: ignore[union-attr]
+            etags = prepared.etags if prepared is not None else {p: etag(b) for p, b in self._preview.items()}
+            digest = review_digest(etags)
+            if import_operation is None:
+                import_operation = ImportOperation("h-" + digest[7:], digest, self.archive_id, str(self.receipt))
+            elif (import_operation.digest != digest or import_operation.archive_id != self.archive_id
+                  or import_operation.receipt != str(self.receipt)):
+                raise StaleWrite([("receipt", "approved import differs from this plan")])
+            committed = self._batch.commit(approvals, import_operation=import_operation,  # type: ignore[union-attr]
+                                           prepared=prepared)
             self._committed = True
         phase("V1 transaction committed", len(committed.etags), "paths")
         return ImportResult(committed.etags, self.receipt, review)

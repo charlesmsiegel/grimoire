@@ -67,8 +67,32 @@ test("a V1 import's report of what it left behind is shown after the write and r
   const warned = byText(review, "summary", "Unresolved").map((node) => node.textContent);
   assert.ok(warned.length, "the preview warns of what it cannot resolve");
 
+  const firstPath = review.querySelector(".import-path").textContent;
+  byText(review, "button", "Next files")[0].click();
+  await until(() => review.querySelector(".import-path").textContent !== firstPath, 10000, "the next file page");
+  byText(review, "button", "Previous files")[0].click();
+  await until(() => review.querySelector(".import-path").textContent === firstPath, 10000, "the first file page");
   byText(main, "button", "Approve and write")[0].click();
   const dialog = await until(() => body.querySelector("dialog"), 15000, "the confirmation");
+  const full = process.env.GRIMOIRE_DISK_FULL;
+  if (full) {
+    byText(dialog, "button", "Write ")[0].click();
+    const outcome = full === "before" ? "Not written" : "Reopen the library";
+    await until(() => byText(main, "strong.import-outcome", outcome).length, 30000, "publication outcome");
+    assert.ok(body.textContent.includes("Free space on the library device"), "disk-full reason visible to reviewer");
+    return;
+  }
+  // Let the real server apply the transaction, then drop the approval response in transport.
+  const request = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    const response = await request(url, options);
+    if (url === "/api/imports.proposal_apply") {
+      globalThis.fetch = request;
+      assert.ok(response.ok);
+      throw new Error("synthetic lost response");
+    }
+    return response;
+  };
   byText(dialog, "button", "Write ")[0].click();
   await until(() => byText(main, "strong.import-outcome", "Written to your library").length, 30000, "the write");
 
@@ -83,9 +107,20 @@ test("a V1 import's report of what it left behind is shown after the write and r
   byText(main, "button", "Import another")[0].click();
   await until(() => byText(main, "button", "Scan library").length && !byText(main, "h2", "Import report:").length,
     15000, "a fresh form");
+  await until(() => byText(main, "strong", "Last completed V1 import").length, 15000, "durable import status");
   type(labelled(main, "Archive name"), archiveName);
   byText(main, "button", "Show the last import report")[0].click();
   const again = await until(() => byText(main, "h2", "Import report: " + archiveName + ", run 1")[0], 15000, "the kept report");
   const kept = again.parentNode;
   for (const text of warned) assert.ok(byText(kept, "summary", text).length, "the kept report still says " + text);
+
+  byText(main, "button", "Open saved inventory")[0].click();
+  await until(() => byText(main, "label", "Whole library").length, 15000, "saved inventory");
+  const repeat = byText(main, "label", "Whole library")[0].querySelector("input");
+  repeat.checked = true;
+  repeat.dispatchEvent({ type: "change" });
+  byText(main, "button", "Preview import")[0].click();
+  await until(() => main.textContent.includes("No changes to write"), 30000, "zero-write result");
+  assert.equal(main.querySelector(".import-diff").textContent, "", "no file contents are claimed for omitted records");
+  assert.ok(byText(main, "summary", "Unresolved").length, "the zero-write review still shows omissions");
 });

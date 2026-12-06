@@ -8,6 +8,7 @@ and its device name (019).
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from dataclasses import dataclass
@@ -15,7 +16,9 @@ from pathlib import Path
 
 from grimoire.ledgers import DurableAuthority
 from grimoire.library import LibraryPathError, V1IsolationError, check_write_destination
+from grimoire.progress import count, phase
 from grimoire.security import Grant, Permission, ResourcePath, is_human
+from grimoire.store.errors import RecoveryBlocked, RecoveryFailed
 from grimoire.store import LibraryLocked, LibraryStore, NotALibrary, StoreError
 from grimoire.store.layout import MARKER
 from grimoire.sync import SyncError, identify
@@ -34,9 +37,10 @@ class SetupError(Exception):
     (the library was made but its owner's grants or device name were not, so it must be moved aside before
     trying again) and ``identify_failed`` (the library opened but could not be named)."""
 
-    def __init__(self, reason: str, message: str) -> None:
+    def __init__(self, reason: str, message: str, *, recovery: dict | None = None) -> None:
         super().__init__(message)
         self.reason = reason
+        self.recovery = recovery
 
 
 @dataclass(frozen=True)
@@ -135,13 +139,39 @@ def name_device(store: LibraryStore, device: str) -> None:
         raise SetupError("identify_failed", f"cannot name this device {device!r} ({error})") from None
 
 
+def import_progress(stage: str, completed: int, total: int) -> None:
+    label = {"staging": "Staging approved V1 import", "publishing": "Publishing approved V1 import",
+             "recovering": "Recovering approved V1 import"}[stage]
+    if completed == 0:
+        phase(label, total, "total paths")
+    elif completed == total:
+        phase(label, completed, "processed paths")
+    else:
+        count(completed, f"of {total} paths")
+
+
 def open_store(path: str | os.PathLike[str]) -> LibraryStore:
     try:
-        return LibraryStore.open(path)
+        return LibraryStore.open(path, import_progress=import_progress)
     except LibraryLocked:
         raise SetupError("library_locked", f"{path} is open in another process: stop `serve` first") from None
     except V1IsolationError as error:
         raise SetupError("v1_library", str(error)) from None
+    except (RecoveryFailed, RecoveryBlocked) as error:
+        with LibraryStore.open(path, writable=False) as reader:
+            try:
+                operation = reader.pending_import()
+            except (StoreError, OSError, ValueError):
+                operation = None
+        disk_full = isinstance(error.__cause__, OSError) and error.__cause__.errno == errno.ENOSPC
+        subject = "The approved V1 import" if operation is not None else "Library recovery"
+        message = (subject + " needs more disk space. Free space and restart Grimoire."
+                   if disk_full else subject + " could not finish. Check device access and restore any missing "
+                   "or changed transaction files from backup, then restart Grimoire to retry recovery.")
+        raise SetupError("import_recovery_blocked" if operation is not None else "recovery_blocked", message,
+                         recovery={**(operation or {}), "state": "blocked",
+                                   "reason": "disk_full" if disk_full else "recovery_blocked",
+                                   "message": message}) from None
     except (StoreError, OSError, ValueError) as error:
         raise SetupError("open_failed", f"{path}: cannot open the library ({error})") from None
 

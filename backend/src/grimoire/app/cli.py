@@ -228,7 +228,18 @@ def serve(args: argparse.Namespace) -> None:
 
 
 def _serve_library(args: argparse.Namespace, path: Path, build) -> None:  # type: ignore[no-untyped-def]
-    store = _open(path)
+    try:
+        store = open_store(path)
+    except SetupError as error:
+        if error.recovery is None:
+            raise _console(error) from None
+        print(str(error), file=sys.stderr)
+        launcher = Launcher(owner=args.owner, build=build, suggested=path, recovery=error.recovery)
+        try:
+            _run(_listen(launcher, args), None, open_browser=args.open_browser)
+        finally:
+            launcher.close()
+        return
     try:
         authority = _authority(store, args.owner)
         try:

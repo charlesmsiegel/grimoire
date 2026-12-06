@@ -47,7 +47,8 @@ from grimoire.library import LibraryPathError
 from .diskops import FileOps, is_link, lstat_or_none
 from .errors import LinkRefused, NameCollision, RecoveryFailed, StoreError, UnstorableIdentifier
 from .guard import Guard
-from .journal import REGENERABLE_KINDS, Entry, Journal, is_staging_name, parse
+from . import paged_journal
+from .journal import REGENERABLE_KINDS, Entry, Journal, is_staging_name
 from .jsonfmt import MAX_FILE_BYTES, etag
 from .layout import DISCARD_MARKER, JOURNAL, REPAIR_MARKER, TXN, Parts, classify, conflict_parts, name_key
 
@@ -65,6 +66,7 @@ class Access:
         self.root = root
         self.ops = ops
         self.guard = guard
+        self.import_progress: Callable[[str, int, int], None] | None = None
         self._local = threading.local()  # listing caches belong to the thread that opened them
 
     @property
@@ -574,12 +576,15 @@ def recover(access: Access, needed: Callable[[Access, list[Parts]], str | None] 
         if access.presence((TXN,)) == "present":
             clean_staging(access)
         return Settlement()
-    journal = parse(access.ops.read_bytes(access.journal))
     try:
+        journal = paged_journal.read(access)
         check_entry_paths(access, journal)
     except (StoreError, ValueError) as error:  # LibraryPathError is a ValueError
         raise RecoveryFailed(f"refusing to recover through an unsafe path: {error}") from error
     try:
+        if journal.operation is not None:
+            from . import import_settlement
+            return import_settlement.settle(access, journal, recovering=True)
         return settle(access, journal, needed=needed)
     except (StoreError, ValueError) as error:  # a path became unsafe while recovering
         raise RecoveryFailed(f"refusing to recover through an unsafe path: {error}") from error

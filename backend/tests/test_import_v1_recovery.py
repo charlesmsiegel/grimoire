@@ -13,11 +13,12 @@ import functools
 import json
 import tempfile
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
 from grimoire.import_v1 import Selection, plan_import
-from grimoire.store import LibraryStore, ProcessLocker
+from grimoire.store import LibraryStore, ProcessLocker, paged_journal
 from grimoire.testing import (
     CrashScenario, Invariant, Target, atomic_outcome, completes_after, explore_crashes, idempotent_recovery, no_residue,
 )
@@ -91,6 +92,12 @@ MODES = {
     "recovery-crashes": explore_mode("recovery-crashes"),
     FAIL_RECOVERY: explore_mode(FAIL_RECOVERY),
 }
+
+
+@pytest.fixture(autouse=True)
+def same_publication_on_every_fault_replay(monkeypatch):
+    # Replays compare journal names and bytes up to the selected fault point.
+    monkeypatch.setattr(paged_journal, "uuid4", lambda: UUID(int=1))
 
 
 def test_a_paged_import_recovers_after_journal_and_page_publication(tmp_path, monkeypatch):

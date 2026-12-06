@@ -31,8 +31,9 @@ const KINDS = [
 const ACTIONS = { create: "New file", replace: "Replaces a file", unchanged: "Unchanged", write: "Written" };
 // what a review is called at each state, and what its footer says once it is decided
 const STATES = { open: "Review before anything is written", applied: "Written", rejected: "Rejected", ended: "Not written",
-  unknown: "Check whether this was written" };
+  unchanged: "No changes to write", recovery_required: "Recovery required", unknown: "Check whether this was written" };
 const OUTCOMES = { applied: "Written to your library", rejected: "Rejected: nothing was written",
+  unchanged: "This selection has no new files to write.", recovery_required: "Reopen the library to finish the approved import.",
   ended: "Not written: preview it again", unknown: "This may already have been written: check the library before you preview it again" };
 
 async function bytesOf(file) {
@@ -82,6 +83,7 @@ export async function mount(root, ctx) {
       found.truncated ? el("p", { class: "g-muted" }, "Showing " + items.length + " of " + total + ".") : null);
   };
   const present = (...nodes) => nodes.flat().filter(Boolean);
+  const pendingV1 = ctx.draft("pending-v1-approval");
   const stage = el("div", {});
   const out = el("div", { class: "g-stack", "aria-live": "polite" });
   const show = (...nodes) => out.replaceChildren(...present(nodes));
@@ -116,13 +118,25 @@ export async function mount(root, ctx) {
     const firstPath = groups ? groups.flatMap((group) => group.paths)[0] : undefined;
     let selected = proposal.files.find((file) => file.path === firstPath) || (proposal.files.length ? proposal.files[0] : null);
 
-    const fileButtons = proposal.files.map((file) => {
+    let state = proposal.state;
+    const firstPageSize = proposal.files.length;
+    let page = proposal;
+    let fileButtons = makeButtons(proposal.files);
+    function makeButtons(files) { return files.map((file) => {
       const action = ACTIONS[file.action] || (String(file.action).startsWith("unreadable") ? "Current file unreadable" : file.action);
       return [file, el("button", { type: "button", class: "import-file", "aria-pressed": String(file === selected),
         onclick: () => { selected = file; fill(); } },
       el("span", { class: "import-path" }, file.path),
       el("span", { class: "import-file-meta" }, el("span", {}, action), el("span", {}, file.size + " bytes")))];
-    });
+    }); }
+    async function loadPage(offset) {
+      const answer = await ctx.api("imports.proposal_get", { proposal: proposal.proposal, offset });
+      if (state !== "open") return;
+      page = answer;
+      selected = answer.files[0];
+      fileButtons = makeButtons(answer.files);
+      render(state);
+    }
     // the file list: as it is, or each group's files under the group's heading (what belongs to none comes last)
     function listed() {
       if (!groups) return fileButtons.map(([, node]) => node);
@@ -139,7 +153,7 @@ export async function mount(root, ctx) {
     const pane = el("div", { class: "import-diff" });
     function fill() {
       for (const [file, node] of fileButtons) node.setAttribute("aria-pressed", String(file === selected));
-      if (!selected) { pane.replaceChildren(ui.empty("Nothing to write: the library already holds exactly this.")); return; }
+      if (!selected) { pane.replaceChildren(); return; }
       const body = selected.diff !== null && selected.diff !== undefined ? el("pre", { class: "import-pre" }, selected.diff)
         : selected.text !== null && selected.text !== undefined ? el("pre", { class: "import-pre" }, selected.text)
           : el("p", { class: "g-muted" }, selected.binary ? "Binary file: shown by its size and hash only."
@@ -147,7 +161,8 @@ export async function mount(root, ctx) {
       pane.replaceChildren(el("p", { class: "import-hash" }, selected.path + " · sha256 " + selected.sha256), body);
     }
 
-    function render(state, result) {
+    function render(nextState, result) {
+      state = nextState;
       const open = state === "open";
       panel.replaceChildren(...present(
         el("div", { class: "import-review-head" },
@@ -156,7 +171,11 @@ export async function mount(root, ctx) {
           summary),
         notes && notes.length ? el("div", { class: "import-review-notes" }, notes) : null,
         el("div", { class: "import-review-body" },
-          el("div", { class: "import-files" }, el("div", { class: "g-muted import-count" }, count), listed()),
+          el("div", { class: "import-files" }, el("div", { class: "g-muted import-count" },
+            page.offset !== undefined ? `Files ${page.offset + 1}?${page.offset + page.files.length} of ${proposal.writes}` : count),
+            listed(), open && page.offset > 0 ? ui.button("Previous files", () => ctx.act(() =>
+              loadPage(Math.max(0, page.offset - firstPageSize)))) : null,
+            open && page.next_offset != null ? ui.button("Next files", () => ctx.act(() => loadPage(page.next_offset))) : null),
           pane),
         result ? el("div", { class: "import-result" }, ui.eyebrow("What was written"), written ? written(result) : facts(Object.entries(result))) : null,
         open ? el("div", { class: "import-review-foot" },
@@ -174,14 +193,34 @@ export async function mount(root, ctx) {
       if (proposal.writes && !await ui.confirm((approval && approval.question) || "Write " + count + " into this library, exactly as shown?",
         { confirmLabel: (approval && approval.confirm) || "Write " + count })) return;
       let done;
+      if (proposal.kind === "v1") pendingV1.set(proposal.proposal);
       try {
         done = await ctx.api("imports.proposal_apply", { proposal: proposal.proposal, digest: proposal.digest });
       } catch (error) {
         // a stale or conflicting approval ended this proposal before anything was written: preview again
         if (["stale", "stale_approval", "conflict"].includes(error.reason)) {
+          if (proposal.kind === "v1") pendingV1.clear();
           render("ended");
           ctx.notify(ui.errorText(error) + " Nothing was written; preview it again.", { bad: true });
           return;
+        }
+        if (proposal.kind === "v1" && served(["imports.v1_status"])) {
+          let status;
+          try { status = await ctx.api("imports.v1_status", { operation_id: proposal.proposal }); }
+          catch (lookupError) { throw error.reason === "disk_full" ? error : lookupError; }
+          if (status.state === "applied" && status.digest === proposal.digest) {
+            pendingV1.clear();
+            render("applied", status);
+            if (after) await after({ result: status });
+            return;
+          }
+          if (status.state === "unaccepted" || status.state === "recovery_required") {
+            if (status.state === "unaccepted") pendingV1.clear();
+            render(status.state === "unaccepted" ? "ended" : status.state);
+            if (error.reason === "disk_full") ctx.notify(ui.errorText(error), { bad: true });
+            return;
+          }
+          throw error;
         }
         // the server no longer holds this proposal: an approval whose answer was lost may have written it already
         if (error.reason === "no_proposal") {
@@ -195,6 +234,7 @@ export async function mount(root, ctx) {
         if (error.status && error.reason !== "denied") render("unknown");
         throw error;
       }
+      if (proposal.kind === "v1") pendingV1.clear();
       render("applied", done.result);
       ctx.notify("Written.");
       if (after) await after(done);
@@ -278,7 +318,26 @@ export async function mount(root, ctx) {
       hint: "A SillyTavern chat export (.jsonl). It is read first, so you can say who each speaker is." })];
   }
 
-  const v1Form = () => catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport });
+  function v1Form() {
+    const lastImport = el("div", { "aria-live": "polite" });
+    if (served(["imports.v1_status"])) {
+      const previous = pendingV1.get();
+      ctx.api("imports.v1_status", previous ? { operation_id: previous } : {}).then(status => {
+        if (previous !== pendingV1.get()) return;
+        if (status.state === "applied") {
+          pendingV1.clear();
+          lastImport.replaceChildren(el("strong", {}, previous ? "Your V1 import completed" : "Last completed V1 import"),
+            facts([["Archive", status.archive_id], ["Receipt", status.receipt], ["Files written", status.written]]));
+        } else if (status.state === "recovery_required") {
+          lastImport.replaceChildren(ui.notice("Reopen this library to finish the approved V1 import."));
+        } else if (previous) {
+          pendingV1.clear();
+          lastImport.replaceChildren(ui.notice("This library has no recorded approval for that review. Preview the selection again."));
+        }
+      }).catch(error => { lastImport.replaceChildren(ui.errorBox(error)); });
+    }
+    return catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport, lastImport });
+  }
 
   // an applied V1 run's report, as its receipt keeps it: every warning of the preview, after the write
   function receiptReport(receipts) {
