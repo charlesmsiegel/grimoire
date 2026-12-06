@@ -33,7 +33,7 @@ from grimoire.sync.bookkeeping import pair_files, read_document
 from grimoire.sync import units as ledger_units
 from grimoire.sync.documents import DEVICE_FILE, keeps_name, pair_state, parse_device
 
-from .errors import MirrorMismatch, TransportError
+from .errors import MirrorMismatch, PeerRefused, TransportError
 from .pairing import peer_principal
 from .wire import Channel
 
@@ -285,6 +285,7 @@ def base_files(store: LibraryStore, peer: str, device: str | None) -> tuple[dict
 
 def send_snapshot(channel: Channel, store: LibraryStore, authority, peer: str) -> None:  # type: ignore[no-untyped-def]
     """Stream this library's snapshot for the pair (this device, ``peer``) to the authenticated peer."""
+    generation = store.import_generation()
     principal = peer_principal(peer)
     channel.send({"t": "grants", "grants": [
         {"scope": str(grant.scope), "permissions": sorted(permission.value for permission in grant.permissions)}
@@ -319,8 +320,10 @@ def send_snapshot(channel: Channel, store: LibraryStore, authority, peer: str) -
     # 028: whether this device can store its base cache entries (one name length for all, so one answer):
     # the client's mirror then plans none this device would refuse, which would stop every transfer
     # and which of the entries it looked for it cannot read, so that the mirror plans no write over one
-    channel.send({"t": "end", "entries": count, "bases": store.sync_state_fits(ledger_units.base_name(peer, "")),
-                  "unreadable_bases": unreadable})
+    bases = store.sync_state_fits(ledger_units.base_name(peer, ""))
+    if generation != store.import_generation():
+        raise PeerRefused("snapshot_changed", "a V1 import completed during the snapshot; retry the transfer")
+    channel.send({"t": "end", "entries": count, "bases": bases, "unreadable_bases": unreadable})
 
 
 # -- client side ------------------------------------------------------------------------------

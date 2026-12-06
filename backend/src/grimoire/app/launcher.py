@@ -42,9 +42,11 @@ class Launcher:
     API, which the launcher does not close."""
 
     def __init__(self, *, owner: str, build: BuildApi, suggested: Path | None = None, generation: bool = False,
-                 adapters: tuple[Adapter, ...] | None = None, opened: tuple[Path | None, AppApi] | None = None) -> None:
+                 adapters: tuple[Adapter, ...] | None = None, opened: tuple[Path | None, AppApi] | None = None,
+                 recovery: dict | None = None) -> None:
         self.owner = owner
         self.suggested = suggested
+        self._recovery = recovery
         self.generation = generation
         self._build = build
         self._adapters = adapters
@@ -117,7 +119,8 @@ class Launcher:
                 device = device_of(app.api.store)
             except (SyncError, StoreError, OSError, ValueError):
                 device = None
-        return {"open": app is not None, "library": str(self._path) if self._path is not None else None,
+        return {**({"recovery": self._recovery} if self._recovery is not None else {}),
+                "open": app is not None, "library": str(self._path) if self._path is not None else None,
                 "suggested": str(self.suggested) if self.suggested is not None else None,
                 "owner": self.owner, "device": device,
                 "generation": app.api.runtime is not None if app is not None else self.generation}
@@ -164,6 +167,7 @@ class Launcher:
         try:
             store = open_store(path)
         except SetupError as error:
+            self._recovery = error.recovery
             raise _refusal(error) from None
         try:
             # Every refusal before the first write: opening the authority can publish its first ledger entry.
@@ -187,6 +191,7 @@ class Launcher:
             authority.close()
             store.close()
             raise
+        self._recovery = None
         self._owned = (store, authority)
         self._path, self._app = path, app
         return self._status({})

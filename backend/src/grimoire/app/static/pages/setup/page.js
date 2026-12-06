@@ -57,7 +57,11 @@ export async function mount(root, ctx) {
   const body = el("div", { class: "setup-body" });
   root.append(el("div", { class: "setup-page" }, stepper(ctx, status, step), body));
   const view = { ctx, status, body, go: (name) => ctx.navigate(ctx.href("setup", [], { step: name })) };
-  if (step === "folder") { if (status.open) opened(view); else folder(view); }
+  if (status.recovery) {
+    body.append(intro(ctx, status.recovery.operation_id ? "V1 import recovery needs attention" : "Library recovery needs attention",
+      status.recovery.message),
+      ui.notice("The library will open once recovery finishes.", { kind: "bad" }));
+  } else if (step === "folder") { if (status.open) opened(view); else folder(view); }
   else if (step === "card") await firstCard(view);
   else if (step === "persona") await whoYouPlay(view);
   else await begin(view);

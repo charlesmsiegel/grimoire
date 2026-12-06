@@ -27,10 +27,10 @@ Every write is a **proposal**: a preview op plans the domain service's write and
 
 | field | meaning |
 | --- | --- |
-| `proposal` | its id, held in this process only |
+| `proposal` | the held review ID. A nonempty V1 selection also uses this ID for its durable outcome |
 | `kind` | `card`, `cards` (a batch), `history`, `v1`, `changeset` or `rebase` |
 | `digest` | `sha256:` over `["grimoire.review-preview/1", kind, [[path, sha256(bytes)], …]]` in path order |
-| `files` | one row per written file: `path`, `action` (`create`, `replace`, `unchanged`, `write` when the current file cannot be read here, such as a picture blob, or `unreadable:<kind>` when the store refuses to read it), exact `size` and `sha256`, `text` when it is UTF-8 up to 256 KiB, `binary`, and a readable `diff` of a replaced text file |
+| `files` | the file rows on this page, with `path`, `action` (`create`, `replace`, `unchanged`, `write` when the current file cannot be read here, such as a picture blob, or `unreadable:<kind>` when the store refuses to read it), exact `size` and `sha256`, `text` when it is UTF-8 up to 256 KiB, `binary`, and a readable `diff` of a replaced text file |
 | `report` | the domain service's own report, as JSON, fields named as the service names them |
 
 `proposal.apply {proposal, digest}` commits it. The digest must be the one shown, and it is recomputed from
@@ -38,12 +38,14 @@ the plan's own preview before the domain service commits, so a client cannot app
 write another (`stale_approval`). The domain service's compare-and-swap still refuses a library that moved
 since the preview (`stale`, with each path and why); the proposal then ends and is previewed again. A
 change set over a world edited since review is `conflict`. A write the authority refuses is `denied` and
-stays open. An applied proposal is applied once and then gone. `proposal.reject {proposal}` ends it and
+stays open. An applied review is released. A V1 approval repeated with its original digest returns the durable completion. `proposal.reject {proposal}` ends it and
 writes nothing (a rejected change set is withdrawn through 043). `proposal.get` shows one again.
 
 At most 8 proposals are held; past that the oldest is dropped (a change set's is withdrawn) and must be
 previewed again. A restart drops them all. V1 scans and rebase reviews are held the same way, 4 each, and
 scanned card batches 2.
+
+A large V1 review stages exact bytes privately on the library device. It returns the first page of files, the total `writes`, its `offset`, and a `next_offset` or null. Pass the next offset to `proposal.get` to review more files under the same digest. The client can approve the whole selection from any page. A fresh scan of an archive invalidates its older held scans and proposals. A V1 preview with zero writes returns `state: "unchanged"`, `proposal: null`, and an empty file list. The UI presents this result immediately.
 
 ## Ops
 
@@ -63,6 +65,7 @@ scanned card batches 2.
 | `v1.catalog_reconcile` | `source`, `archive_id`, `confirmation` | After explicit review of an unbound older archive, confirm the receipt head and full-scan fingerprint shown by refresh. A different source cannot take over an established binding. |
 | `v1.preview` | `scan`, `selection?` | 026's plan for that scan and selection (worlds and campaigns by V2 id, `skip`) |
 | `v1.receipts` | `archive_id` | the receipt of earlier imports of that archive: runs and files written, and `report`, the newest applied run's own report as its receipt keeps it (`losses`, `not_imported`, `unresolved`, `manifest_unresolved`, `flags`, `skipped`, each bounded like a preview, plus `run`, `applied_at` and `unreadable`, the parts the receipt holds in a shape this build cannot read); `null` before any run |
+| `v1.status` | `operation_id?` or `archive_id?` | the durable applied result (ID, digest, archive, receipt and file count), the pending approval's recovery state, an open review, or `unaccepted`. Omitting both selects the latest operation on this device |
 | `changeset.review` | `changeset` (the 043 JSON document) | 043's review: diffs, conflicts, permissions. The owner applies it with their own grant, so it needs no per-file approval; rejecting it withdraws it through 043 |
 | `rebase.candidates` | `chat` | the chat's characters whose pinned source has a newer head |
 | `rebase.review` | `actor`, `target?` | 042's field-by-field review |
@@ -155,9 +158,9 @@ own, from the dropped file) or the name's initial, the name, the file, its loreb
 "Cannot be imported" with the reason). A file that cannot be imported, and a card the library already holds
 unchanged, cannot be ticked. "Review N cards" previews the ticked ones into the same review, its files grouped
 under each card with the files left out listed with why, and "Approve all N cards" asks once and sends the one
-digest. A stale or conflicting approval says nothing
-was written and to preview again; a proposal the server no longer holds (an approval whose answer was lost, or an
-app restart) says to check the library first, since it may have been written. The "What this app cannot import
+digest. A stale or conflicting approval requires a fresh preview. After a lost V1 response, the page looks up the
+operation and shows its durable outcome. Reopening the V1 form also shows the latest completed import. A
+blocked recovery appears on the startup page with instructions for reopening the library, even when a damaged journal hides the operation ID. A full device prompts the user to free space and shows whether approval reached the journal. The "What this app cannot import
 yet" list comes from `imports.capabilities`.
 Files are sent as base64 in one request, which the app server caps at 48 MiB, so one history file is limited to
 about 34 MiB; a card file has the limits above. First run's "First card" step takes the same card files through

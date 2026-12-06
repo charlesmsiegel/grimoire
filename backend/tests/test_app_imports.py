@@ -8,6 +8,7 @@ ops the app serves. Every fixture is synthetic; no model is called.
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import os
 import shutil
@@ -135,6 +136,9 @@ def test_v1_terminal_progress_reports_only_the_paths_actually_committed(import_r
     committing = f"Committing V1 transaction ({staged} staged paths)"
     assert apply_log.index("Rechecking V1 destination") < apply_log.index(committing) < apply_log.index(committed)
     assert sum(line.endswith("] " + committed) for line in apply_log.splitlines()) == 1
+    for phase in ("Staging approved V1 import", "Publishing approved V1 import"):
+        assert f"{phase} ({written} total paths)" in apply_log
+        assert f"{phase} ({written} processed paths)" in apply_log
 
     refused, stale_log = import_request("proposal_apply", status=409, proposal=stale["proposal"], digest=stale["digest"])
     assert refused["error"] == "stale" and "Rechecking V1 destination" in stale_log
@@ -143,12 +147,11 @@ def test_v1_terminal_progress_reports_only_the_paths_actually_committed(import_r
 
     repeat, repeat_log = import_request("v1_preview", scan=scan["scan"])
     assert repeat["writes"] == 0 and "V1 paths staged for review (0 paths)" in repeat_log
-    empty, empty_log = import_request("proposal_apply", proposal=repeat["proposal"], digest=repeat["digest"])
-    assert empty["result"]["written"] == [] and empty["result"]["receipt"] is None
-    assert "No V1 changes to apply (0 paths)" in empty_log
-    assert all(phase not in empty_log for phase in ("Rechecking V1 destination", "Committing V1 transaction",
-                                                   "V1 transaction committed"))
-    log = scan_log + preview_log + wrong_log + apply_log + stale_log + repeat_log + empty_log
+    assert repeat["state"] == "unchanged" and repeat["proposal"] is None
+    assert "No V1 changes to apply (0 paths)" in repeat_log
+    assert all(phase not in repeat_log for phase in ("Rechecking V1 destination", "Committing V1 transaction",
+                                                    "V1 transaction committed"))
+    log = scan_log + preview_log + wrong_log + apply_log + stale_log + repeat_log
     for private in (str(source), ARCHIVE, "saltmarch", scan["scan"], approval["proposal"], approval["digest"]):
         assert private not in log
 
@@ -257,14 +260,29 @@ def test_the_import_page_finds_a_card_and_says_every_review_state(app, tmp_path)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
-def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path, monkeypatch):
+@pytest.mark.parametrize("disk_full_at", ["", "before", "after"])
+def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path, monkeypatch, disk_full_at):
     private = tmp_path / "profile"
     private.mkdir()
     monkeypatch.setenv("HOME", str(private))
     monkeypatch.setenv("USERPROFILE", str(private))
+    from grimoire.reviewapi import api as review
+    monkeypatch.setattr(review, "V1_FILES_PER_PAGE", 3)
     v1 = build_two_npc_library(tmp_path / "v1")
     folder = secured(tmp_path / "lib")
     with Device(folder) as device:
+        if disk_full_at:
+            ops = device.table.store._access.ops
+            replace = ops.replace
+
+            def full(src, dst):
+                before = Path(dst).name == "journal.json" and b"grimoire.journal/2" in Path(src).read_bytes()
+                after = Path(src).name.startswith("rec") and Path(dst).is_relative_to(folder / "sources")
+                if (before and disk_full_at == "before") or (after and disk_full_at == "after"):
+                    raise OSError(errno.ENOSPC, "synthetic full device")
+                replace(src, dst)
+
+            monkeypatch.setattr(ops, "replace", full)
         server = AppServer(device.api)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -273,7 +291,8 @@ def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path, monkey
             result = subprocess.run([shutil.which("node"), "--test", "--test-reporter=tap", str(JS / "import_v1.e2e.mjs")],
                                     capture_output=True, text=True, timeout=180, check=False,
                                     env={**os.environ, "GRIMOIRE_APP": f"http://{host}:{port}", "GRIMOIRE_TOKEN": server.token,
-                                         "GRIMOIRE_V1": str(v1), "GRIMOIRE_ARCHIVE": ARCHIVE})
+                                         "GRIMOIRE_V1": str(v1), "GRIMOIRE_ARCHIVE": ARCHIVE,
+                                         "GRIMOIRE_DISK_FULL": disk_full_at})
         finally:
             server.close()
             thread.join(10)

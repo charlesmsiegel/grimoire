@@ -31,7 +31,8 @@ from grimoire.core.index import DefinitionIndex, SourceDescriptor
 from grimoire.library import LibraryPathError, check_write_destination
 from grimoire.security import Permission, ResourcePath
 
-from . import engine, loader, replica
+from . import engine, import_settlement, loader, paged_journal, replica
+from .import_publication import ImportOperation, PreparedPreview, cleanup_abandoned_previews, is_prepared_name, review_digest
 from .diskops import DiskOps, FileOps, is_link, lstat_or_none
 from .engine import Access, Settlement
 from .envelope import (
@@ -48,7 +49,7 @@ from .errors import (
 )
 from .replica import CanonicalScan
 from .guard import Guard, Limits, RootIdentity
-from .journal import DELETABLE_KINDS, Entry, Journal, is_staging_name
+from .journal import DELETABLE_KINDS, Entry, Journal, is_staging_name, journalable_import
 from .jsonfmt import MAX_FILE_BYTES, JsonError, etag, is_etag, parse_strict, reemitted_imprecise, render
 from .layout import (
     ACCEPTED, CAMPAIGN_LEDGERS, CAMPAIGNS, CHATS, CONFLICTS, DISCARD_MARKER, IMAGES, JOURNAL, LIBRARY_FORMAT, LOCK, MARKER,
@@ -133,7 +134,7 @@ class LibraryStore:
         self.last_recovery = RecoveryReport()
         #: One re-entrant lock for every commit and for a bound authority's sink and flushes:
         #: a ledger flush from inside a commit re-enters; another thread waits its turn.
-        self.lock = threading.RLock()
+        self.lock = threading.RLock() if writable else import_settlement.ReaderLock(access)
         self._authority: object | None = None
         #: per-source (fingerprint, slim scan), per-source (fingerprint, view) and the whole-library
         #: exclusions computed from them; see source_facts()
@@ -212,11 +213,13 @@ class LibraryStore:
 
     @classmethod
     def open(cls, path: str | os.PathLike[str], *, ops: FileOps | None = None, locker: Locker | None = None,
-             writable: bool = True, limits: Limits | None = None) -> LibraryStore:
+             writable: bool = True, limits: Limits | None = None,
+             import_progress: Callable[[str, int, int], None] | None = None) -> LibraryStore:
         """Open an existing library; a writable open takes the writer lock and recovers."""
         ops = ops or DiskOps()
         root = check_write_destination(_absolute(path))
         access = Access(root, ops, Guard(root, RootIdentity.capture(root), limits))
+        access.import_progress = import_progress
         cls._require_marker(access)
         if not writable:
             return cls(access, writable=False, locker=None, lock=None)
@@ -225,6 +228,7 @@ class LibraryStore:
         store = cls(access, writable=True, locker=locker, lock=lock)
         try:
             store.recover()
+            cleanup_abandoned_previews(access)
         except BaseException:
             store.close()
             raise
@@ -279,11 +283,12 @@ class LibraryStore:
                 ops.make_dirs(access.path(folder))
             moved = []
             for name in ops.list_dir(root / TXN):
-                if name.startswith(DISCARD_PREFIX) and is_staging_name(name):
-                    ops.remove(root / TXN / name)  # a marker that was never committed
+                if name.startswith((DISCARD_PREFIX, "import-status-")) and is_staging_name(name):
+                    ops.remove(root / TXN / name)  # uncommitted discard or completion metadata
                 elif name == JOURNAL or is_staging_name(name):
                     ops.replace(root / TXN / name, access.path(folder + (name,)))
                     moved.append("/".join(folder + (name,)))
+            import_settlement.discarded(access, folder[-1])
             ops.remove(marker)
             return tuple(moved)
         finally:
@@ -1138,6 +1143,43 @@ class LibraryStore:
             raise StoreError("the library was opened read-only")
         return Transaction(self)
 
+    def import_outcome(self, operation_id: str) -> dict | None:
+        """Look up a completed V1 approval after losing its HTTP response or restarting."""
+        with self.lock:
+            self._require_consistent()
+            return import_settlement.outcome(self._access, operation_id)
+
+    def import_generation(self) -> str | None:
+        """Version a multi-part external capture without holding the writer lock during network I/O."""
+        with self.lock:
+            self._require_consistent()
+            return import_settlement.generation(self._access)
+
+    @property
+    def import_progress(self) -> Callable[[str, int, int], None] | None:
+        return self._access.import_progress
+
+    @import_progress.setter
+    def import_progress(self, callback: Callable[[str, int, int], None] | None) -> None:
+        self._access.import_progress = callback
+
+    def latest_import_outcome(self, *, archive_id: str | None = None) -> dict | None:
+        with self.lock:
+            self._require_consistent()
+            if archive_id is not None:
+                return import_settlement.latest_for_archive(self._access, archive_id)
+            return import_settlement.latest(self._access)
+
+    def pending_import(self) -> dict | None:
+        """Read only the bounded decision header even when recovery requires repair."""
+        self._require_open()
+        access = self._access
+        access.guard.check_root()
+        if not access.journal_exists():
+            return None
+        data = paged_journal.pending_operation(access)
+        return None if data is None else data.document()
+
 
 @dataclass(frozen=True)
 class SourceFacts:
@@ -1171,10 +1213,10 @@ def _scan_verdict(scan: loader.SourceScan) -> str | None:
 class _Put:
     parts: Parts
     address: ResourcePath | None  # what is authorized; None for trusted ledger batches and sync state
-    data: bytes | None  # None only for a lazily loaded blob copy (``reader``)
+    data: bytes | None  # supplied by reader for a lazy blob copy or privately prepared import
     expected: str | None
     #: records only; None for ledger batches, kept versions and sync state
-    envelope: RecordEnvelope | SourceManifest | ScopeRecord | KnowledgeRecord | AssetRecord | ImageBlob | None
+    envelope: RecordEnvelope | SourceManifest | ScopeRecord | KnowledgeRecord | AssetRecord | ImageBlob | BlobCopy | None
     kind: str = "record"  # record | ledger | keep (a kept version) | state (``.sync``) | remove (028)
     key: str = ""  # the preview / approval / result key
     replace_unreferenced: bool = False
@@ -1186,10 +1228,10 @@ class _Put:
     rendered: bool = False
     #: ``put_blob_exact``: loads the bytes on demand (one blob at a time), checked against ``tag``
     reader: Callable[[], bytes] | None = None
-    tag: str = ""  # the etag of a lazy put's bytes (its blob name); otherwise computed from ``data``
+    tag: str = ""  # precomputed etag for a lazy put
 
     def payload(self) -> bytes:
-        """The bytes to authorize and stage: ``data``, or a fresh load of a lazy blob copy."""
+        """Load the exact bytes to authorize or stage for this target."""
         if self.reader is not None:
             return self.reader()
         assert self.data is not None
@@ -1515,6 +1557,49 @@ class Transaction:
         A lazy blob copy (``put_blob_exact``) is loaded here, one at a time."""
         return {put.key: put.payload() for put in self._puts.values()}
 
+    def use_prepared_files(self, prepared: PreparedPreview) -> None:
+        """Release rendered import bytes. Keep the original native puts and their reviewed digests."""
+        if (self._committed or prepared.store is not self._store or
+                {p.key: p.digest for p in self._puts.values()} != prepared.etags):
+            raise StaleWrite([("V1 import", "prepared files differ from the original transaction")])
+        for parts, put in self._puts.items():
+            envelope = put.envelope
+            if put.kind != "record" or put.journal_kind != "publish":
+                raise InvalidEnvelope("only native import records can use prepared files")
+            if isinstance(envelope, ImageBlob):
+                envelope = BlobCopy(envelope.sha256, envelope.ext, envelope.size)
+            tag = prepared.etags[put.key]
+            self._puts[parts] = replace(put, envelope=envelope, data=None, tag=tag,
+                                        reader=prepared.reader(put.key, tag))
+
+    def replay_prepared(self, puts) -> Transaction:  # type: ignore[no-untyped-def]
+        """Reconcile fresh domain checks with the sealed native puts, without rendering static records again."""
+        transaction = self._store.transaction()
+        for envelope, expected in puts:
+            if isinstance(envelope, BlobCopy):
+                parts = blob_parts(envelope.sha256, envelope.ext)
+            elif isinstance(envelope, SourceManifest):
+                parts = manifest_parts(envelope.source)
+            else:
+                parts = address_parts(envelope.address)
+            original = self._puts.get(parts)
+            if original is None or original.expected != expected or original.reader is None:
+                raise StaleWrite([("/".join(parts), "prepared import target changed")])
+            if isinstance(envelope, BlobCopy):
+                if envelope != original.envelope:
+                    raise StaleWrite([(original.key, "prepared blob changed")])
+            elif envelope is not original.envelope:
+                # Images and placements are rebuilt from current disk facts. Render each candidate
+                # alone, preserving exact JSON distinctions such as 1 vs 1.0 and true vs 1.
+                candidate = self._store.transaction()
+                candidate.put(envelope, expected)
+                if candidate._puts[parts].digest != original.digest:
+                    raise StaleWrite([(original.key, "prepared record changed")])
+            transaction._add(original)
+        if transaction._keys != self._keys:
+            raise StaleWrite([("V1 import", "the physical write set changed")])
+        return transaction
+
     def staged(self) -> tuple[str, ...]:
         """The keys ``preview`` would return, without loading any bytes."""
         return tuple(put.key for put in self._puts.values())
@@ -1587,7 +1672,8 @@ class Transaction:
             raise InvalidEnvelope(f"the kept copy of {'/'.join(first.parts)} must be a hold (regenerable=False)")
 
     def commit(self, handle: object, approvals: Mapping[str, str] | None = None, *,
-               on_denied: Callable[[frozenset[str]], Mapping[str, bytes | None]] | None = None) -> CommitResult:
+               on_denied: Callable[[frozenset[str]], Mapping[str, bytes | None]] | None = None,
+               import_operation: ImportOperation | None = None, prepared: Mapping[str, str] | None = None) -> CommitResult:
         """Commit every put, or none.
 
         With ``on_denied`` (partial mode, 019) each put is still authorized exactly once, but a
@@ -1606,13 +1692,28 @@ class Transaction:
                 raise StoreError("a commit cannot run inside a read-only phase (cached_reads): its checks would "
                                  "see stale listings")
             puts = tuple(self._puts.values())
+            if import_operation is not None:
+                if on_denied is not None or any(put.journal_kind != "publish" or not journalable_import(put.parts)
+                                                for put in puts):
+                    raise InvalidEnvelope("an import must approve all its native records")
+                if review_digest({put.key: put.digest for put in puts}) != import_operation.digest:
+                    raise StaleWrite([("V1 import", "staged paths or bytes differ from the review")])
+                receipt_path = "/".join(definition_parts(SourceRef.parse(import_operation.receipt)))
+                if receipt_path not in {put.key for put in puts}:
+                    raise InvalidEnvelope("the reviewed import does not contain its receipt")
+                if import_settlement.outcome(store._access, import_operation.operation_id) is not None:
+                    raise StaleWrite([("V1 import", "this approval already has a durable outcome")])
+            if prepared is not None and (import_operation is None or set(prepared) != {put.key for put in puts}
+                                         or len(set(prepared.values())) != len(puts)
+                                         or not all(is_prepared_name(name) for name in prepared.values())):
+                raise InvalidEnvelope("the staged import files do not match the proposal")
             self._check_replaces(puts)
             self._check_deletes(puts)
             if any(put.kind != "state" or put.address is not None for put in puts):  # bookkeeping is trusted
                 self._require_writable_records(handle)
             self._committed = True
             try:
-                return _Commit(store, puts, handle, dict(approvals or {}), on_denied).run()
+                return _Commit(store, puts, handle, dict(approvals or {}), on_denied, import_operation, prepared).run()
             finally:
                 store.generation += 1  # a commit may change admission: callers' facts expire
                 store._pass_facts = None
@@ -1621,13 +1722,16 @@ class Transaction:
 class _Commit:
     def __init__(self, store: LibraryStore, puts: tuple[_Put, ...], handle: object,
                  approvals: dict[str, str],
-                 on_denied: Callable[[frozenset[str]], Mapping[str, bytes | None]] | None = None) -> None:
+                 on_denied: Callable[[frozenset[str]], Mapping[str, bytes | None]] | None = None,
+                 import_operation: ImportOperation | None = None, prepared: Mapping[str, str] | None = None) -> None:
         self.store = store
         self.access: Access = store._access
         self.puts = puts
         self.handle = handle
         self.approvals = approvals
         self.on_denied = on_denied
+        self.import_operation = import_operation
+        self.prepared = prepared
         self.consumed: list[str] = []
         self.denied: frozenset[str] = frozenset()
         self.dropped: frozenset[str] = frozenset()
@@ -1694,7 +1798,7 @@ class _Commit:
                     raise
         self.store._staging = True                        # nested ledger commits are refused from here
         entries = self._stage(staging)                    # 8. directories and temps
-        journal = Journal("commit", entries)
+        journal = Journal("commit", entries, self.import_operation)
         try:
             self._recheck(staging)                        # still ours, just before the commit point
         except Exception as error:                        # refused: nothing committed, undo step 8
@@ -1702,9 +1806,12 @@ class _Commit:
                 self._unstage([self.access.path((TXN, entry.temp)) for entry in entries])
             self._note(error)
             raise
-        self._commit_point(journal)                       # 9. journal replace
+        journal = self._commit_point(journal)             # 9. journal replace
         try:
-            settlement = engine.settle(self.access, journal, live=True)  # 10-12
+            if journal.header is not None:
+                journal = paged_journal.read(self.access)
+            settlement = (import_settlement.settle(self.access, journal) if journal.operation is not None
+                          else engine.settle(self.access, journal, live=True))  # 10-12
         except (OSError, StoreError, ValueError) as error:
             raise CommitIncomplete(f"failed after the commit point; recovery will finish it: {error}") from error
         if settlement.vanished:  # checked first: a vanished staged file abandons the whole commit
@@ -1778,11 +1885,11 @@ class _Commit:
                               "absent" if current is None else "changed"))
             elif data is not None and put.kind == "record" and _unsupported(data, put.envelope):
                 stale.append(("/".join(put.parts), "unsupported_format"))
-            elif data is not None and put.rendered and (where := reemitted_imprecise(data, put.data)):
+            elif data is not None and put.rendered and (where := reemitted_imprecise(data, put.payload())):
                 # The document was read as floats; writing it back would silently change these numbers.
                 imprecise["/".join(put.parts)] = where
             elif (data is None and put.rendered and (head := self._head_revision_bytes(put.parts)) is not None
-                  and (where := reemitted_imprecise(head, put.data))):
+                  and (where := reemitted_imprecise(head, put.payload()))):
                 # A definition is edited by writing a new revision: compare it with the head it replaces.
                 imprecise["/".join(put.parts)] = where
         if stale:
@@ -1961,15 +2068,35 @@ class _Commit:
         try:
             self._recheck(staging)
             entries = []
+            prepared_files = set(access.ops.list_dir(access.path((TXN,)))) if self.prepared is not None else set()
+            progress = access.import_progress if self.import_operation is not None else None
+            if progress is not None:
+                progress("staging", 0, len(self.puts))
             # Manifests are staged, and so published, after everything else: a manifest that has
             # landed then proves the revisions its heads name landed first (or were kept aside).
             for put in sorted(self.puts, key=lambda put: _is_manifest(put.parts)):
-                self._created.extend(access.make_parent(put.parts))
+                if self.import_operation is None:
+                    self._created.extend(access.make_parent(put.parts))
                 temp = access.ops.make_temp(access.path((TXN,)), prefix="rec", suffix=".new")
                 temps.append(temp)
-                access.ops.write_bytes(temp, put.payload())
+                if self.prepared is None:
+                    access.ops.write_bytes(temp, put.payload())
+                else:
+                    name = self.prepared[put.key]
+                    if name not in prepared_files:
+                        raise StaleWrite([(put.key, "prepared import file is missing")])
+                    access.check_staged_file(name)
+                    path = access.path((TXN, name))
+                    info = lstat_or_none(path)
+                    if (info is None or info.st_size > MAX_BLOB_BYTES
+                            or (put.data is not None and info.st_size != len(put.data))
+                            or etag(access.ops.read_bytes(path)) != put.digest):
+                        raise StaleWrite([(put.key, "prepared import file bytes changed")])
+                    access.ops.replace(path, temp)
                 entries.append(Entry(put.parts, os.path.basename(temp), put.expected, put.digest,
                                      put.journal_kind))  # type: ignore[arg-type]
+                if progress is not None:
+                    progress("staging", len(entries), len(self.puts))
             return tuple(entries)
         except Exception as error:  # including a lazy reader's own refusal (a blob's origin store)
             if self._still_verifiable():
@@ -2001,21 +2128,31 @@ class _Commit:
             except OSError:
                 pass  # left for the next recovery's staging cleanup
 
-    def _commit_point(self, journal: Journal) -> None:
-        access, temp = self.access, None
+    def _commit_point(self, journal: Journal) -> Journal:
+        access, temps = self.access, []
         try:
             temp = access.ops.make_temp(access.path((TXN,)), prefix="journal", suffix=".new")
-            access.ops.write_bytes(temp, journal.render())
+            temps.append(temp)
+            data, journal = paged_journal.encode(access, journal, temps)
+            access.ops.write_bytes(temp, data)
+            access.guard.check_session()
+            access.check_staging()
+            if journal.operation is not None:
+                persisted = paged_journal.read(access, os.path.basename(temp))
+                if persisted.render() != data or persisted.entries != journal.entries:
+                    raise RecoveryFailed("the prepared journal differs from the approved import")
+                import_settlement.check_approval(access, journal)
             access.ops.replace(temp, access.journal)
-        except OSError as error:
+            return journal
+        except (OSError, StoreError, ValueError) as error:
             try:
                 committed = access.journal_exists()
             except (OSError, StoreError, ValueError):
                 committed = True  # unknown: let recovery decide
             if committed:
                 raise CommitIncomplete(f"the commit point may have been reached: {error}") from error
-            self._unstage([*(access.path((TXN, entry.temp)) for entry in journal.entries),
-                           *([temp] if temp else [])])
+            if self._still_verifiable():
+                self._unstage([*(access.path((TXN, entry.temp)) for entry in journal.entries), *temps])
             self._note(error)
             raise
 

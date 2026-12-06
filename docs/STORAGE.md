@@ -421,6 +421,16 @@ with LibraryStore.open(path) as store:                 # writer lock + recovery
 
 ## Recovery
 
+### Large transactions and approved V1 imports
+
+An ordinary transaction whose entry list fits in one native document uses the existing journal format. Larger transactions store the list in bounded, hash-linked pages in `.txn/`. A fixed-size `grimoire.journal/2` header records the counts, generation, first page and commit decision. The store writes the pages before replacing `journal.json`, the single commit point. Recovery validates their identity, sequence, checksums, paths and entry counts before publishing any file. Completing recovery removes the pages. Older builds refuse an outstanding version 2 journal. Reopen with a supporting build to finish it before downgrading.
+
+A V1 import binds its approval to the exact paths and bytes, including its pinned receipt. Before the commit point, private preparation can be discarded and the same campaign ID remains available. After that point a writable reopen finishes publishing from staging even when V1 is offline. App reads wait for completion. A read already in progress through another store detects a change of publication generation and asks the caller to retry. A peer discards a snapshot that spans publication. The terminal reports staging and publication progress.
+
+If a required staged file disappears or a destination acquires conflicting bytes, V1 recovery leaves the journal in place and reports that repair is needed. The campaign stays unavailable in the app until recovery or an explicit operator discard. A completed operation has a device-local record in `.txn/` naming its approval digest, archive, receipt and file count. This lets the app recover the result of a lost approval response. Old and new store formats continue to enforce their per-record and blob limits. A large import also needs space for the reviewed files and staging.
+
+### Ordinary store recovery
+
 A writable `open` (and `store.recover()`) recovers before anything else.
 
 **Validation first.** Nothing changes, not even cleanup of uncommitted staging when there is no journal, unless the root is still the one opened and outside V1. Recovery also requires that the journal and every staged file it names are regular files, not links or FIFOs, that the journal parses strictly, that every target is a canonical record or manifest path, and that every temp is a bare staging name in `.txn/`. All paths are re-checked as in step 3, so a link swapped in while the app was down is never written through. Any failure raises `RecoveryFailed`.

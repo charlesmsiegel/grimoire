@@ -34,6 +34,9 @@ from grimoire.store import (
     RecordEnvelope, RecordNotFound, ScopeRecord, SourceManifest, StaleWrite, StoredAssetRecord, StoredDefinition,
     StoredRecord, StoredSource, StoreError, TakenIdsUnlisted, UnsupportedFormat,
 )
+from grimoire.store.import_publication import ImportOperation, PreparedPreview
+from grimoire.store.media import BlobCopy
+from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts, blob_parts, manifest_parts
 
 from .disk import BlobKey, InvalidImage, _Disk, _unstorable_is_missing, derivation
@@ -110,7 +113,7 @@ class _State:
     instances: dict[InstanceRef, RecordEnvelope] = field(default_factory=dict)
     campaigns: set[str] = field(default_factory=set)
     images: dict[ImageRef, ImageObject] = field(default_factory=dict)
-    blobs: dict[BlobKey, ImageBlob] = field(default_factory=dict)  # added by add_image
+    blobs: dict[BlobKey, ImageBlob | BlobInfo] = field(default_factory=dict)  # added by add_image
     repairs: dict[BlobKey, tuple[ImageBlob, str]] = field(default_factory=dict)  # blob, actual etag
     placements: dict[PlacementRef, _Placed] = field(default_factory=dict)
     puts: set[tuple] = field(default_factory=set)
@@ -132,7 +135,8 @@ class ImageBatch:
         self._ops: list[tuple] = []
         self._state = _State()
         self._disk = _Disk(library.store)
-        self._preview: dict[str, bytes] | None = None
+        self._preview: dict[str, str] | None = None
+        self._review_transaction = None
         self._committed = False
 
     # -- building --------------------------------------------------------------------------
@@ -201,7 +205,8 @@ class ImageBatch:
             found, _ = disk.blob(key)
             if found == "intact":
                 continue  # deduplicated: identical bytes already stored
-            puts.append((blob, None))  # absent (a look-alike name is refused by the store)
+            payload = BlobCopy(blob.sha256, blob.ext, blob.size) if isinstance(blob, BlobInfo) else blob
+            puts.append((payload, None))  # absent (a look-alike name is refused by the store)
         for op in self._ops:
             if op[0] == "put":
                 puts.append((op[1], op[2]))
@@ -219,12 +224,26 @@ class ImageBatch:
             transaction.put(envelope, expected)
         return transaction
 
-    def preview(self) -> dict[str, bytes]:
+    def preview(self, *, keep_transaction: bool = False) -> dict[str, bytes]:
         """The exact bytes each target will hold, keyed by logical path: what a human approves."""
         with self.library.store.read_pass():
             puts, _, _ = self._build()
-            self._preview = self._transaction(puts).preview() if puts else {}
-        return dict(self._preview)
+            transaction = self._transaction(puts)
+            rendered = transaction.preview()
+            if keep_transaction:
+                self._review_transaction = transaction
+            self._preview = {path: etag(data) for path, data in rendered.items()}
+        return rendered
+
+    def use_prepared_files(self, prepared: PreparedPreview) -> None:
+        """Retain each validated image's blob identity for replay, including blobs already on disk."""
+        if self._review_transaction is None:
+            raise StoreError("the import batch has no reviewed transaction")
+        self._review_transaction.use_prepared_files(prepared)
+        self._ops = [("prepared_image", op[1], op[2], self._state.images[ImageRef(op[1], op[2])].blob, op[4])
+                     if op[0] == "image" else op for op in self._ops]
+        self._state = _State()
+        self._disk = _Disk(self.library.store)
 
     def check(self) -> None:
         """Run the commit's own checks on the batch as built, read-only: raises what ``commit`` would
@@ -237,25 +256,42 @@ class ImageBatch:
             if puts:
                 self._transaction(puts).check()
 
-    def commit(self, approvals: Mapping[str, str] | None = None) -> ImageCommit:
+    def commit(self, approvals: Mapping[str, str] | None = None, *, import_operation: ImportOperation | None = None,
+               prepared: PreparedPreview | None = None) -> ImageCommit:
         store = self.library.store
         with store.read_pass():  # the lock: nothing can change between these checks and the commit
             if self._committed:
                 raise StoreError("this batch was already committed")
-            puts, state, disk = self._build()
-            transaction = self._transaction(puts) if puts else None
-            rendered = transaction.preview() if transaction is not None else {}
-            if self._preview is not None:
-                _check_preview(self._preview, rendered, state, disk)
-            result = transaction.commit(self.library.handle, approvals) if transaction is not None else None
+            try:
+                puts, state, disk = self._build()
+            except (InvalidImage, InvalidPlacement) as error:
+                if import_operation is None:
+                    raise
+                raise StaleWrite([("V1 import", error.reason)]) from error
+            if prepared is not None:
+                if import_operation is None or self._review_transaction is None:
+                    raise StoreError("the prepared import needs its review")
+                transaction = self._review_transaction.replay_prepared(puts)
+                with prepared.reading():
+                    result = transaction.commit(self.library.handle, approvals, import_operation=import_operation,
+                                                prepared=prepared.names)
+            elif import_operation is not None:
+                result = self._transaction(puts).commit(self.library.handle, approvals, import_operation=import_operation)
+            else:
+                transaction = self._transaction(puts) if puts else None
+                rendered = transaction.preview() if transaction is not None else {}
+                if self._preview is not None:
+                    _check_preview(self._preview, rendered, state, disk)
+                result = transaction.commit(self.library.handle, approvals) if transaction is not None else None
             self._committed = True
         return ImageCommit(result.etags if result is not None else {}, tuple(state.images),
                            tuple(state.placements))
 
 
-def _check_preview(previewed: Mapping[str, bytes], rendered: Mapping[str, bytes], state: _State, disk: _Disk) -> None:
+def _check_preview(previewed: Mapping[str, str], rendered: Mapping[str, bytes], state: _State, disk: _Disk) -> None:
     """Only dropping a blob that is now present and intact may differ from what a human saw."""
-    changed = [path for path in set(previewed) | set(rendered) if previewed.get(path) != rendered.get(path)]
+    now = {path: etag(data) for path, data in rendered.items()}
+    changed = [path for path in set(previewed) | set(now) if previewed.get(path) != now.get(path)]
     allowed = {"/".join(blob_parts(*key)) for key in state.blobs if disk.blob(key)[0] == "intact"}
     stale = [path for path in changed if not (path in allowed and path not in rendered)]
     if stale:
@@ -290,8 +326,8 @@ def _apply(library: ImageLibrary, state: _State, disk: _Disk, op: tuple) -> obje
             state.instances[envelope.address] = envelope
             state.campaigns.add(envelope.address.campaign_id)
         return None
-    if kind == "image":
-        return _add_image(state, disk, *op[1:])
+    if kind in ("image", "prepared_image"):
+        return _add_image(state, disk, op[1], op[2], op[3], op[4], prepared=kind == "prepared_image")
     if kind == "repair":
         return _repair(state, disk, op[1])
     return _place(library, state, disk, *op[1:])
@@ -304,14 +340,14 @@ def _blob_of(data: object, error: type[ValueError]) -> ImageBlob:
         raise error(str(caught), caught.reason) from None
 
 
-def _add_image(state: _State, disk: _Disk, scope: str, image_id: str, data: bytes,
-               provenance: Mapping[str, object] | None) -> ImageRef:
+def _add_image(state: _State, disk: _Disk, scope: str, image_id: str, data: bytes | BlobInfo,
+               provenance: Mapping[str, object] | None, *, prepared: bool) -> ImageRef:
     try:
         ref = ImageRef(scope, image_id)
     except ValueError as error:
         raise InvalidImage(str(error), "invalid_field") from None
     address_parts(ref)  # an id no portable path can hold raises UnstorableIdentifier, never "exists"
-    blob = _blob_of(data, InvalidImage)  # W1, W2
+    blob = data if prepared and isinstance(data, BlobInfo) else _blob_of(data, InvalidImage)
     try:
         image = ImageObject(BlobInfo(blob.sha256, blob.media_type, blob.size), provenance)
     except ImageModelError as error:

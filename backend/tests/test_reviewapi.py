@@ -144,7 +144,7 @@ def test_proving_scenario_a_v1_library_and_a_separate_card_are_previewed_approve
 
         again = desk("v1.preview", scan=desk("v1.scan", source=str(v1), archive_id=ARCHIVE)["scan"])
         assert again["writes"] == 0 and again["files"] == []
-        apply_checked(desk, again)
+        assert again["state"] == "unchanged" and again["proposal"] is None
         assert files_of(desk.folder) == after  # the rerun duplicated nothing
         # a rerun that wrote nothing wrote no receipt: the first run's report is still the one kept
         assert desk("v1.receipts", archive_id=ARCHIVE)["report"] == kept
@@ -402,7 +402,10 @@ def test_the_v1_library_is_never_written_even_when_the_import_is_applied_twice(t
     with Desk(secured(tmp_path / "lib"), home=home) as desk:
         for _ in range(2):
             proposal = desk("v1.preview", scan=desk("v1.scan", source=str(v1), archive_id=ARCHIVE)["scan"])
-            apply_checked(desk, proposal)
+            if proposal["writes"]:
+                apply_checked(desk, proposal)
+            else:
+                assert proposal["state"] == "unchanged"
     assert tree_digest(v1) == tree_digest(copy)
 
 
