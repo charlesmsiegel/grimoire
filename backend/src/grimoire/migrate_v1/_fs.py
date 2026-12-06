@@ -21,6 +21,7 @@ import errno
 import hashlib
 import os
 import stat
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -88,6 +89,9 @@ class Options:
     after_first_pass: Callable[[], None] | None = None
     #: Force the path-based walk even where descriptors are available (a seam).
     path_walk: bool = False
+    #: Catalog verification visits only live names that can participate in this scope.
+    includes: Callable[[tuple[str, ...]], bool] | None = None
+    cache_reads: bool = False
 
 
 def _kind(mode: int) -> str:
@@ -124,6 +128,8 @@ class Snapshot:
     _root_fd: int | None = None
     _root_identity: tuple[int, int] = (0, 0)
     _root_device: int = 0
+    _bytes: OrderedDict[str, bytes] = field(default_factory=OrderedDict, repr=False)
+    _cached_bytes: int = 0
 
     # ---- lifecycle ----------------------------------------------------------------
 
@@ -142,6 +148,8 @@ class Snapshot:
         return snapshot
 
     def close(self) -> None:
+        self._bytes.clear()
+        self._cached_bytes = 0
         if self._root_fd is not None:
             os.close(self._root_fd)
             self._root_fd = None
@@ -171,7 +179,7 @@ class Snapshot:
         again = Snapshot.take(self.root, Options(device_of=self.options.device_of,
                                                  read_cap=self.options.read_cap,
                                                  fail=self.options.fail,
-                                                 path_walk=self.options.path_walk),
+                                                 path_walk=self.options.path_walk, includes=self.options.includes),
                               phase_label="verifying V1 snapshot")
         try:
             if again._root_identity != self._root_identity or again.signature() != self.signature():
@@ -227,6 +235,8 @@ class Snapshot:
         try:
             children = []
             for name in names:
+                if self.options.includes is not None and not self.options.includes(parts + (name,)):
+                    continue
                 child = self._visit(parts + (name,), dfd)
                 if child is not None:
                     children.append(child)
@@ -353,11 +363,27 @@ class Snapshot:
     def _hash(self, parts: tuple[str, ...], dfd: int | None, entry: Entry) -> str:
         fd = self._open_file(parts, dfd, entry)
         digest = hashlib.sha256()
+        retain = self.options.cache_reads and entry.size is not None and entry.size <= self.options.read_cap
+        chunks = []
+        retained = 0
         try:
             while chunk := os.read(fd, _CHUNK):
                 digest.update(chunk)
+                if retain:
+                    retained += len(chunk)
+                    if retained <= self.options.read_cap:
+                        chunks.append(chunk)
+                    else:
+                        retain = False
+                        chunks.clear()
         finally:
             os.close(fd)
+        if retain:
+            data = b"".join(chunks)
+            while self._bytes and self._cached_bytes + len(data) > 2 * self.options.read_cap:
+                self._cached_bytes -= len(self._bytes.popitem(last=False)[1])
+            self._bytes[entry.path] = data
+            self._cached_bytes += len(data)
         return digest.hexdigest()
 
     # ---- interpreter reads ------------------------------------------------------------
@@ -368,6 +394,9 @@ class Snapshot:
         if entry.kind != "file" or entry.sha256 is None:
             raise ValueError(f"{path} was not hashed by the walk")
         self.read_paths.add(path)
+        if path in self._bytes:
+            self._bytes.move_to_end(path)
+            return self._bytes[path]
         if entry.size is not None and entry.size > self.options.read_cap:
             raise TooLarge(path)
         parts = tuple(path.split("/"))

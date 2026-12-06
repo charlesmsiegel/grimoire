@@ -257,7 +257,11 @@ def test_the_import_page_finds_a_card_and_says_every_review_state(app, tmp_path)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
-def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path):
+def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path, monkeypatch):
+    private = tmp_path / "profile"
+    private.mkdir()
+    monkeypatch.setenv("HOME", str(private))
+    monkeypatch.setenv("USERPROFILE", str(private))
     v1 = build_two_npc_library(tmp_path / "v1")
     folder = secured(tmp_path / "lib")
     with Device(folder) as device:

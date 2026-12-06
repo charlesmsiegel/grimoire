@@ -187,6 +187,9 @@ def _current_receipt(store: LibraryStore, archive_id: str) -> Receipts:
 def _report_of(fields: Mapping) -> dict:
     """The newest run's report from its receipt payload: each ``REPORT_KEYS`` list, and when it was applied."""
     report: dict = {"run": fields.get("run")}
+    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope"):
+        if key in fields:
+            report[key] = thaw(fields[key])
     if type(fields.get("applied_at")) is str:
         report["applied_at"] = fields["applied_at"]
     unreadable = []
@@ -240,6 +243,12 @@ class ImportPlan:
     selection: Selection
     desired: Desired
     receipts: Receipts
+    reviewed_scope: dict | None = None
+    source_origin: str | None = None
+    catalog_guard: Callable[[], object] | None = None
+    scope_evidence: dict = field(default_factory=dict)
+    source_expected: dict = field(default_factory=dict)
+    source_components: dict = field(default_factory=dict)
     targets: dict[str, _Target] = field(default_factory=dict)
     unresolved: list[dict] = field(default_factory=list)
     new_campaigns: set[str] = field(default_factory=set)
@@ -344,7 +353,8 @@ class ImportPlan:
                     raise ImportRefused(f"{source} was imported from {self.archive_id}, but its receipt is "
                                         "gone: the import cannot tell what was deleted since", "receipt_missing")
             rendered = _render(self.store, manifest)
-            target = self._decide(path, "source", info["legacy_id"], rendered, manifest, etag(rendered))
+            target = self._decide(path, "source", info["legacy_id"], rendered, manifest,
+                                  None if self.reviewed_scope and path in self.receipts.written else etag(rendered))
             if target.outcome in (PRESENT, KEPT):
                 stored = self.store.check_source(source)
                 if isinstance(stored, str) or stored.manifest.extra.get(MARKER) != marker:
@@ -352,7 +362,8 @@ class ImportPlan:
                     self._unresolve(info["legacy_id"], "source_unavailable", str(stored) if isinstance(stored, str)
                                     else source)
                     continue
-                self._links_kept(stored.manifest, links, info["legacy_id"])
+                if not self.reviewed_scope:
+                    self._links_kept(stored.manifest, links, info["legacy_id"])
             self._put(target)
 
     def _links_kept(self, manifest: SourceManifest, links: Iterable[LinkSpec], legacy_id: str) -> None:
@@ -360,6 +371,70 @@ class ImportPlan:
         for link in links:
             if (link.subject, link.relation, link.object) not in have:
                 self._unresolve(legacy_id, "link_not_added", f"{link.subject} {link.relation} {link.object}")
+
+    def extend_sources(self) -> None:
+        """Add newly reviewed heads and links without restoring a component removed in V2."""
+        self.source_components = thaw(self.receipts.report.get("source_components", {}))
+        for source, info in self.desired.sources.items():
+            path = "/".join(manifest_parts(source))
+            if not self._source_usable(source):
+                continue
+            target = self.targets[path]
+            creating = target.outcome == WRITE
+            base = target.envelope if creating else self.store.check_source(source).manifest
+            prior = self.source_components.setdefault(source, {"heads": {}, "links": []})
+            # Legacy receipts may predate component tracking. A still-owned manifest supplies
+            # its original title; an edited manifest only attests that the V2 title must be kept.
+            if "title" not in prior and (creating or target.outcome == PRESENT):
+                prior["title"] = base.title
+            if "title" in prior and prior["title"] != info["title"]:
+                self._unresolve(info["legacy_id"], "v1_changed", path)
+            elif base.title != info["title"]:
+                self._unresolve(info["legacy_id"], "source_title_kept", path)
+            heads, links = dict(base.heads), list(() if creating else base.links)
+            for ref in self.desired.definitions:
+                if ref.source != source or not self._usable(_path_of(ref)):
+                    continue
+                key = f"{ref.kind}/{ref.entity_id}"
+                if key in prior["heads"] or key in heads:
+                    if heads.get(key) != ref.revision:
+                        self._unresolve(info["legacy_id"], "head_kept", key)
+                elif creating or self.targets[_path_of(ref)].outcome == WRITE:
+                    heads[key] = prior["heads"][key] = ref.revision
+            reviewed_links = {tuple(triple) for triple in prior["links"]}
+            for triple in info["links"]:
+                link = LinkSpec(*triple)
+                ends = (SourceRef.parse(link.subject), SourceRef.parse(link.object))
+                if not all(self._usable(_path_of(ref)) for ref in ends):
+                    continue
+                seen = triple in reviewed_links
+                if not seen:
+                    # Remember present, added and withheld relationships alike: later reviews
+                    # must preserve a missing link even after adopting a legacy source.
+                    prior["links"].append(list(triple))
+                    reviewed_links.add(triple)
+                if link in links:
+                    continue
+                # A revision added by the catalog can form a first-time pair with a legacy
+                # portrayal. If both predate tracking, a missing link may be a V2 deletion.
+                catalog_end = any(self.targets[_path_of(ref)].outcome == WRITE or
+                                  prior["heads"].get(f"{ref.kind}/{ref.entity_id}") == ref.revision for ref in ends)
+                if seen or (not creating and not catalog_end):
+                    self._unresolve(info["legacy_id"], "link_not_added", " ".join(triple))
+                    continue
+                links.append(link)
+            amended = replace(base, heads=heads, links=tuple(links))
+            if creating:
+                self.puts.remove(target.envelope)
+            elif amended == base:
+                continue
+            expected = None if creating else target.etag
+            self.source_expected[path] = expected
+            target.envelope, target.outcome = amended, WRITE
+            probe = ImageLibrary(self.store, self.handle, owner=self.owner).change()
+            probe.put(amended, expected)
+            target.etag = self.digests[path] = etag(probe.preview()[path])
+            self.puts.append(amended)
 
     def _source_usable(self, source: str) -> bool:
         return self._usable("/".join(manifest_parts(source)))
@@ -832,7 +907,7 @@ class ImportPlan:
     def _batch_of(self, receipt: Iterable[tuple[object, str | None]] = ()) -> ImageBatch:
         batch = ImageLibrary(self.store, self.handle, owner=self.owner).change()
         for envelope in self.puts:
-            batch.put(envelope, None)  # type: ignore[arg-type]
+            batch.put(envelope, self.source_expected.get(_path_of(envelope)) if isinstance(envelope, SourceManifest) else None)  # type: ignore[arg-type]
         for scope, image_id, data, provenance in self.images:
             batch.add_image(scope, image_id, data, provenance)
         for subject, slot, placement in self.places:
@@ -883,7 +958,48 @@ class ImportPlan:
             "flags": self.desired.flags, "manifest_unresolved": list(manifest.get("unresolved", ())),
             "losses": list(manifest.get("losses", ())),
         }
-        if not writes:
+        if self.source_origin:
+            self._review["source_origin"] = self.source_origin
+        if "source_components" in self.receipts.report:
+            self._review["source_components"] = thaw(self.receipts.report["source_components"])
+        history = thaw(self.receipts.report.get("scope_history", {}))
+        coverage_changed = False
+        if self.reviewed_scope:
+            scope = self.reviewed_scope
+            self._review.update(reviewed_scope=scope, source_components=self.source_components,
+                                findings=list(manifest.get("findings", ())))
+            for family in ("worlds", "campaigns"):
+                by_id = history.setdefault(family, {})
+                ids = [key for kind, key in self.scope_evidence if kind == family]
+                for key in sorted(ids):
+                    partial = family == "worlds" and key not in scope["full_worlds"]
+                    paths, signature = self.scope_evidence[family, key]
+                    scope_path = f"{family}/{key}"
+                    def belongs(path):
+                        path = (path or "").removeprefix(f"v1:{self.archive_id}:")
+                        return path == scope_path or path.startswith(scope_path + "/") or path in paths
+                    outcomes_here = {t.outcome for t in self.targets.values() if belongs(t.legacy_id)}
+                    issues = [r for r in self._review["unresolved"] + self._review["not_imported"]
+                              if belongs(r.get("legacy_id"))]
+                    issues.extend(r for field in ("manifest_unresolved", "losses") for r in self._review[field]
+                                  if belongs(r.get("path")))
+                    issues.extend(r for r in self._review["findings"] if r["severity"] != "info" and
+                                  any(belongs(path) for path in r["paths"]))
+                    old = by_id.get(key, {})
+                    status = "dependencies_only" if partial else "reviewed_with_omissions" if (
+                        issues or outcomes_here & {KEPT, REMOVED, "conflict"}) else "reviewed_complete"
+                    if partial and old.get("status") in ("reviewed_complete", "reviewed_with_omissions"):
+                        continue
+                    evidence = {"status": status, "scope_digest": signature,
+                                "exceptions": sorted(outcomes_here & {KEPT, REMOVED, "conflict"}),
+                                "issues": _digest(sorted({_digest(r) for r in issues}))}
+                    if evidence != {k: old.get(k) for k in evidence}:
+                        coverage_changed = True
+                        by_id[key] = {**evidence, "fingerprint": self.fingerprint,
+                                      "run": self.receipts.run + 1, "applied_at": self.at}
+        if history:
+            self._review["scope_history"] = history
+        if not writes and not coverage_changed:
             self._preview = {}
             return
         rendered = (self._probe or self._batch_of()).preview()  # type: ignore[attr-defined]
@@ -928,12 +1044,14 @@ class ImportPlan:
         target changed since the plan, or a chat it writes transcript pages for gained a page past them;
         replan and review again."""
         review = self.review()
-        if not self._preview:
-            phase("No V1 changes to apply", 0, "paths")
-            return ImportResult({}, None, review)
         store = self.store
-        phase("Rechecking V1 destination")
         with store.lock:
+            if self.catalog_guard:
+                self.catalog_guard()
+            if not self._preview:
+                phase("No V1 changes to apply", 0, "paths")
+                return ImportResult({}, None, review)
+            phase("Rechecking V1 destination")
             if self._committed:
                 raise StoreError("this import was already applied")
             now = read_receipts(store, self.archive_id)
@@ -1011,18 +1129,44 @@ def plan_import(store: LibraryStore, source, manifest: Mapping, *, handle: objec
     """
     with open_verified(source, manifest, destination=store.root, environ=environ, home=home,
                        _options=_options) as verified:
-        phase("Mapping verified V1 records")
         chosen = selection if selection is not None else Selection.proposed(manifest)
-        desired = desired_state(manifest, chosen, verified.read, owner)
+        from .catalog import Catalog, origin
+        from grimoire.migrate_v1 import migration_roots
+        from ._catalog_files import identity
+        src, _ = migration_roots(source, store.root, environ=environ, home=home)
+        key = identity(src)
+        catalog = Catalog(store, home=home, environ=environ)
+        def guard():
+            return catalog.check_origin(manifest["archive_id"], src, key)
+        guard()
+        return plan_verified(store, manifest, verified.read, chosen, handle=handle, owner=owner, clock=clock,
+                             source_origin=origin(src, key), guard=guard)
+
+
+def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, reviewed_scope=None,
+                  source_origin=None, guard=None, scope_evidence=None, expected_receipts=None):
+    phase("Mapping verified V1 records")
+    desired = desired_state(manifest, chosen, read, owner)
     at = (clock or _now)()
     archive = manifest["archive_id"]
     with store.read_pass(), _no_unstorable():
+        receipts = read_receipts(store, archive)
+        if expected_receipts is not None and (receipts.manifest_etag, receipts.head_etag) != expected_receipts:
+            raise ImportRefused("Another import changed this archive. Preview the selection again.", "stale_receipt")
+        if receipts.report.get("source_origin") not in (None, source_origin):
+            raise ImportRefused("Another source owns this archive ID. Choose another archive ID.", "archive_source_conflict")
+        if receipts.run and not receipts.report.get("source_origin") and not reviewed_scope and (
+                receipts.report.get("source_fingerprint") != manifest["source_fingerprint"] and not (guard and guard())):
+            raise ImportRefused("This legacy receipt identifies another snapshot. Reconcile the archive in the Import page.",
+                                "reconciliation_required")
         plan = ImportPlan(store, handle, owner, at, archive, manifest["source_fingerprint"], chosen, desired,
-                          read_receipts(store, archive))
+                          receipts, reviewed_scope, source_origin, guard, scope_evidence or {})
         phase("Planning V1 sources", len(desired.sources), "total sources")
         plan.plan_sources()
         phase("Planning V1 definitions", len(desired.definitions), "total definitions")
         plan.plan_definitions()
+        if reviewed_scope:
+            plan.extend_sources()
         phase("Planning V1 campaigns", len(desired.campaigns), "total campaigns")
         plan.plan_campaigns()
         phase("Planning V1 images", len(desired.pictures), "total images")

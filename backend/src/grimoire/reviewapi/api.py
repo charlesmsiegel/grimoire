@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import json
 import threading
 import uuid
@@ -46,6 +47,7 @@ from grimoire.library import LibraryPathError
 from grimoire.migrate_v1 import ManifestMismatch, NotAV1Library, render_json, scan
 from grimoire.migrate_v1._fs import SourceChanged, TooLarge
 from grimoire.progress import phase
+from grimoire.import_v1.catalog import Catalog
 from grimoire.rebase import RebaseError
 from grimoire.rebasestore import SourceRebase
 from grimoire.security import Permission
@@ -213,6 +215,7 @@ class ReviewApi:
         self._home = home
         self.proposals = Proposals(new_id=lambda: self._new_id("p"))
         self.scans = _Held(MAX_HELD)
+        self.catalog = Catalog(store, home=home, environ=environ, clock=clock)
         self.reviews = _Held(MAX_HELD)
         self.batches = _Held(MAX_HELD_BATCHES)
         self.cards = CardImporter(store, self.handle, owner=owner, clock=clock)
@@ -224,6 +227,8 @@ class ReviewApi:
         self._lock = threading.RLock()
         self._ops: dict[str, Callable[[Mapping[str, object]], dict]] = {
             "review.capabilities": self._capabilities,
+            "v1.catalog_open": self._catalog_open, "v1.catalog_refresh": self._catalog_refresh,
+            "v1.catalog_preview": self._catalog_preview, "v1.catalog_reconcile": self._catalog_reconcile,
             "card.inspect": self._card_inspect, "card.preview": self._card_preview,
             "card.batch_scan": self._card_batch_scan, "card.batch_preview": self._card_batch_preview,
             "history.scan": self._history_scan, "history.preview": self._history_preview,
@@ -569,6 +574,48 @@ class ReviewApi:
         view["proposed_selection"] = _selection_view(Selection.proposed(manifest))
         return view
 
+    def _catalog_call(self, fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except V1Refused as error:
+            raise ReviewRefused(error.reason, str(error), details=getattr(error, "details", None)) from None
+        except LibraryPathError as error:
+            raise ReviewRefused("unsafe_paths", str(error)) from None
+        except (SourceChanged, ManifestMismatch) as error:
+            raise ReviewRefused("source_changed", f"The source changed. Refresh the inventory. {error}") from None
+        except (NotAV1Library, ValueError, StoreError) as error:
+            raise _refused(error) from None
+        except OSError as error:
+            if error.errno == errno.ENOSPC:
+                raise ReviewRefused("disk_full", "Free disk space on the device that stores the private V1 "
+                                    "inventory, then try again.") from None
+            raise ReviewRefused("catalog_unavailable", "The source or private inventory is offline or unreadable. "
+                                "Reconnect it and try again.", details={"error": type(error).__name__}) from None
+
+    def _catalog_open(self, args):
+        return self._catalog_call(self.catalog.open, _text(args, "archive_id", limit=128))
+
+    def _catalog_refresh(self, args):
+        try:
+            return self._catalog_call(self.catalog.refresh, _text(args, "source", limit=4096),
+                                      _text(args, "archive_id", limit=128),
+                                      expected_generation=_text(args, "expected_generation", limit=128, required=False))
+        except ReviewRefused as error:
+            if error.reason != "reconciliation_required":
+                raise
+            return {"status": error.reason, "reconciliation": error.details}
+
+    def _catalog_reconcile(self, args):
+        return self._catalog_call(self.catalog.refresh, _text(args, "source", limit=4096),
+                                  _text(args, "archive_id", limit=128),
+                                  reconciliation=_text(args, "confirmation", limit=128))
+
+    def _catalog_preview(self, args):
+        plan = self._catalog_call(self.catalog.plan, _text(args, "archive_id", limit=128),
+                                  _text(args, "generation", limit=128), _field(args, "selection", dict),
+                                  handle=self.handle, owner=self.owner, verification=args.get("verification", "scoped"))
+        return self._v1_proposal(plan)
+
     def _scan(self, args: Mapping[str, object]) -> tuple[str, dict]:
         scan_id = _text(args, "scan", limit=128)
         held = self.scans.get(scan_id)
@@ -598,6 +645,9 @@ class ReviewApi:
             raise _refused(error) from None
         except OSError as error:
             raise _unreadable(error, "the scanned V1 library folder") from None
+        return self._v1_proposal(plan)
+
+    def _v1_proposal(self, plan):
         phase("Preparing V1 proposal for review")
         review = plan.review()
 
@@ -774,6 +824,7 @@ def _v1_review_view(review: Mapping) -> dict:
     for outcome in outcomes.values():
         tally[outcome] = tally.get(outcome, 0) + 1
     return {"archive_id": review.get("archive_id"), "provider_calls": review.get("provider_calls", 0),
+            "reviewed_scope": review.get("reviewed_scope"), "findings": bounded(list(review.get("findings", ())), MAX_ROWS),
             "selection": review.get("selection"), "outcome_counts": tally,
             "outcomes": bounded([{"path": path, "outcome": outcome} for path, outcome in outcomes.items()], MAX_ROWS),
             "mapping": {key: bounded(list(rows), MAX_ROWS) for key, rows in review.get("mapping", {}).items()},

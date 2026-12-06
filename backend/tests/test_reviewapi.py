@@ -8,6 +8,7 @@ no accepted event or actor memory. Every fixture is synthetic; no model is calle
 
 from __future__ import annotations
 
+import errno
 import json
 import shutil
 
@@ -65,6 +66,40 @@ def refused(call) -> ReviewRefused:
 def desk(tmp_path):
     with Desk(secured(tmp_path / "lib")) as opened:
         yield opened
+
+
+@pytest.mark.parametrize("failure_at", ["summary", "evidence", "binding"])
+def test_catalog_refresh_reports_full_disk_and_keeps_previous_inventory(tmp_path, monkeypatch, failure_at):
+    home = tmp_path / "profile"
+    home.mkdir()
+    v1 = build_two_npc_library(tmp_path / "v1")
+    with Desk(secured(tmp_path / "lib"), home=home) as desk:
+        first = desk("v1.catalog_refresh", source=str(v1), archive_id=ARCHIVE)
+        publish = desk.api.catalog.files.publish
+        folder = desk.api.catalog.files.folder(trusted=False)
+        initial = {p.name: p.stat().st_size for p in folder.iterdir()}
+        assert len(initial) == 2
+
+        def full(path, payload, *, trusted, source):
+            if (trusted and failure_at == "binding") or (not trusted and path.name.endswith(f"-{failure_at}.json")):
+                raise OSError(errno.ENOSPC, "Synthetic full disk")
+            return publish(path, payload, trusted=trusted, source=source)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(desk.api.catalog.files, "publish", full)
+            for _ in range(2):
+                error = refused(lambda: desk("v1.catalog_refresh", source=str(v1), archive_id=ARCHIVE,
+                                             expected_generation=first["generation"]))
+                assert error.reason == "disk_full" and "free" in str(error).lower()
+                assert {p.name: p.stat().st_size for p in folder.iterdir()} == initial
+        assert desk("v1.catalog_open", archive_id=ARCHIVE) == first
+        proposal = desk("v1.catalog_preview", archive_id=ARCHIVE, generation=first["generation"],
+                        selection={"worlds": ["realm"]})
+        assert proposal["writes"] > 0
+        latest = desk("v1.catalog_refresh", source=str(v1), archive_id=ARCHIVE, expected_generation=first["generation"])
+        assert latest["generation"] != first["generation"]
+        assert {p.name: p.stat().st_size for p in folder.iterdir()} == {
+            name.replace(first["generation"], latest["generation"]): size for name, size in initial.items()}
 
 
 # -- the proving scenario ---------------------------------------------------------------------------
