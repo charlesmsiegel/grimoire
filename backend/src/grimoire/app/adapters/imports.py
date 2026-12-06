@@ -19,6 +19,8 @@ from grimoire.app.libraries import import_progress
 from grimoire.reviewapi import ReviewApi, ReviewRefused
 from grimoire.textapi import ApiRefused
 
+from . import provider_import
+
 #: each adapter op and the review op it runs
 OPS = {
     "capabilities": "review.capabilities",
@@ -28,6 +30,7 @@ OPS = {
     "v1_scan": "v1.scan", "v1_preview": "v1.preview", "v1_receipts": "v1.receipts", "v1_status": "v1.status",
     "v1_catalog_open": "v1.catalog_open", "v1_catalog_refresh": "v1.catalog_refresh",
     "v1_catalog_preview": "v1.catalog_preview", "v1_catalog_reconcile": "v1.catalog_reconcile",
+    "v1_providers_preview": "v1.providers_preview", "v1_providers_apply": "v1.providers_apply",
     "changeset_review": "changeset.review",
     "rebase_candidates": "rebase.candidates", "rebase_review": "rebase.review", "rebase_preview": "rebase.preview",
     "proposal_get": "proposal.get", "proposal_apply": "proposal.apply", "proposal_reject": "proposal.reject",
@@ -58,8 +61,13 @@ def _summary(details: object) -> str:
 
 def _op(name: str):  # type: ignore[no-untyped-def]
     def handler(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+        service = review_api(ctx)
+        if name == "v1.providers_preview":
+            return provider_import.preview(ctx, args, service)
+        if name == "v1.providers_apply":
+            return provider_import.apply(ctx, args, service)
         try:
-            answer = review_api(ctx).call(name, args)
+            answer = service.call(name, args)
         except ReviewRefused as error:
             raise ApiRefused(error.reason, str(error) + _summary(error.details), error.status) from None
         if name == "review.capabilities":

@@ -46,7 +46,7 @@ from grimoire.textapi import MAX_POST_CHARS, ApiRefused
 from grimoire.tracing import TraceLog, call_costs
 
 from .config import (
-    KEYS,
+    DEVICE_KEYS,
     MAX_ATTEMPTS,
     MAX_FALLBACKS,
     MAX_DECISION_CALLS,
@@ -58,11 +58,13 @@ from .config import (
     ProviderAccess,
     build_access,
     config_json,
+    environment_credentials,
     parse_model_config,
     policy_for,
     runtime_for,
 )
 from .agendas import simple_agenda, simple_view
+from .provider_profiles import ProfileStore
 from .pricing import cost_view, price_table
 from .testcall import TEST_CALL_SECONDS, send_test_call
 
@@ -115,7 +117,7 @@ _NOT_AN_NPC = frozenset({"not_present", "not_an_npc", "not_on_stage"})
 #: Features of the settings screen that have no V2 service behind them, with the reason the screen shows.
 UNAVAILABLE = (
     ("director_model", "027's runtime calls one list of models for every call, so the director uses the NPC models"),
-    ("other_endpoints", "the app configures one endpoint; fallbacks are other models on that endpoint"),
+    ("other_endpoints", "each call uses the active connection; fallbacks are other models on that endpoint"),
     ("fallback_prices", "the prices are the configured model's; an attempt a fallback model answered is left "
                         "out of the cost, which is then a lower bound"),
     ("session_budget", "004 caps calls per turn only; session budgets are a later milestone"),
@@ -257,7 +259,7 @@ def parse_settings(data: bytes) -> ModelConfig:
         raw = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise ConfigError("the configuration file is not a JSON object") from None
-    return parse_model_config(raw)
+    return parse_model_config(raw, device_settings=True)
 
 
 def settings_usable(path: Path | None, owner: str, *, protected: Path | None = None,
@@ -267,10 +269,14 @@ def settings_usable(path: Path | None, owner: str, *, protected: Path | None = N
     if path is None:
         return False
     try:
-        data, _etag = SettingsFile(path, protected=protected).read()
+        settings = SettingsFile(path, protected=protected)
+        data, _etag = settings.read()
         if data is None:
             return False
-        build_access(parse_settings(data), owner, environ=os.environ if environ is None else environ)
+        config = parse_settings(data)
+        env = os.environ if environ is None else environ
+        credentials = ProfileStore(settings).credentials(config, env) if config.profile_id else None
+        build_access(config, owner, environ=env, credentials=credentials)
     except (OSError, ConfigError, ApiRefused):
         return False
     return True
@@ -289,9 +295,10 @@ class InferenceApi:
 
     def __init__(self, text_api, settings: SettingsFile, *, owner: str, lock=None,  # type: ignore[no-untyped-def]
                  environ: Mapping[str, str] | None = None, transport=None, keep: int = KEEP_TRACES,
-                 test_seconds: float = TEST_CALL_SECONDS) -> None:
+                 test_seconds: float = TEST_CALL_SECONDS, vault=None) -> None:
         self.text_api = text_api
         self.settings = settings
+        self.profiles = ProfileStore(settings, vault=vault)
         self.owner = owner
         self.environ = os.environ if environ is None else environ
         self.transport = transport
@@ -309,6 +316,7 @@ class InferenceApi:
         self._loaded: str | None = None  # the etag of the file the configuration was read from
         self._ops: dict[str, Callable[[Mapping[str, object]], dict]] = {
             "models": self._models, "check_models": self._check, "save_models": self._save,
+            "activate_profile": self._activate_profile,
             "usage": self._usage, "diagnostics": self._diagnostics, "test_call": self._test_call,
             "context": self._context, "save_agenda": self._save_agenda, "preview_context": self._preview,
         }
@@ -368,14 +376,23 @@ class InferenceApi:
             raise ConfigError("agendas overlap campaign startup policies; edit the startup file and restart")
         return (*startup, *config.agendas)
 
-    def _build(self, config: ModelConfig) -> None:
+    def credentials(self, config: ModelConfig):
+        if config.profile_id:
+            return self.profiles.credentials(config, self.environ)
+        return environment_credentials(config, self.environ)
+
+    def _access_for(self, config: ModelConfig) -> ProviderAccess:
+        return build_access(config, self.owner, transport=self.transport, credentials=self.credentials(config))
+
+    def _build(self, config: ModelConfig, access: ProviderAccess | None = None) -> None:
         self.text_api.runner.set_agendas(self._composed_agendas(config))
         try:
-            access = build_access(config, self.owner, environ=self.environ, transport=self.transport)
-        except ConfigError as error:  # the key variable is not set: saved, but nothing can be generated
+            if access is None:
+                access = self._access_for(config)
+        except (ConfigError, ApiRefused) as error:
             self.config = config
             self._give(None, None)
-            self.problem = _problem("key_missing", f"{error}: set it where the app runs, then restart the app")
+            self.problem = _problem("key_missing", str(error))
             return
         self.config, self.problem = config, None
         self._give(runtime_for(access, config), policy_for(config))
@@ -399,6 +416,7 @@ class InferenceApi:
         if config is None:
             return None
         view = config_json(config)
+        view.pop("profile_models", None)
         view.setdefault("key_env", None)
         view.setdefault("critique", 0)
         view.setdefault("planning", 0)
@@ -407,6 +425,8 @@ class InferenceApi:
         for name in PRICE_KEYS:
             view.setdefault(name, None)
         view["key_set"] = None if config.key_env is None else bool(self.environ.get(config.key_env))
+        if config.profile_id and config.endpoint.needs_key:
+            view["key_set"] = self._access is not None
         return view
 
     def _stages(self, config: ModelConfig | None) -> list[dict]:
@@ -456,8 +476,16 @@ class InferenceApi:
             found = self._loaded
         config = self.config
         routes = [] if config is None else [route_label(config.endpoint, model) for model in config.models]
+        try:
+            profiles, _revision = self.profiles.snapshot()
+            profiles_problem = None
+        except ApiRefused as error:
+            profiles, profiles_problem = {}, str(error)
+        choices = dict(config.profile_models) if config else {}
         return {
             "settings": self._settings_view(config), "etag": found,
+            "profiles": [row | {"last_model": choices.get(pid)} for pid, row in profiles.items()],
+            "profiles_problem": profiles_problem,
             "file": {"configured": self.settings.writable, "exists": found is not None},
             "generation": {"available": self.text_api.runtime is not None, "problem": self.problem, "routes": routes,
                            "local": None if config is None else config.endpoint.loopback_literal},
@@ -525,8 +553,8 @@ class InferenceApi:
         for optional in ("key_env", *PRICE_KEYS):  # an empty field is a setting left out
             if raw.get(optional) in (None, ""):
                 raw.pop(optional, None)
-        unknown = set(raw) - KEYS
-        if unknown:
+        unknown = set(raw) - DEVICE_KEYS
+        if unknown or "profile_models" in raw:
             return None, [{"field": "settings", "message": "the settings have fields this app does not know"}]
         key_env = raw.get("key_env")
         # a hand-written name that does not look like a provider key is kept only for the endpoint it was
@@ -538,11 +566,19 @@ class InferenceApi:
             return None, [{"field": "key_env", "message": "name the key's environment variable, in capitals, "
                                                           "ending _API_KEY (such as OPENROUTER_API_KEY)"}]
         try:
-            config = parse_model_config(raw)
+            config = parse_model_config(raw, device_settings=True)
+            if config.profile_id:
+                if (self.config is None or self.config.profile_id != config.profile_id
+                        or config.endpoint.base_url != self.config.endpoint.base_url
+                        or config.endpoint.protocol != self.config.endpoint.protocol
+                        or config.endpoint.needs_key != self.config.endpoint.needs_key):
+                    raise ConfigError("choose the saved provider to activate its connection")
+            elif self.config and self.config.profile_id == config.endpoint.provider_id:
+                raise ConfigError("keep the saved profile attached or choose another provider ID")
             self._composed_agendas(config)
         except ConfigError as error:
             message = _config_message(error)
-            field = next((key for key in sorted(KEYS) if message.startswith(key)), "settings")
+            field = next((key for key in sorted(DEVICE_KEYS) if message.startswith(key)), "settings")
             return None, [{"field": field, "message": message}]
         if not kept and config.key_env in OWNED_KEYS and not _owned_by(config.endpoint, OWNED_KEYS[config.key_env]):
             # the name is one of the table's own, never something pasted, so it may be shown
@@ -560,6 +596,13 @@ class InferenceApi:
             result["routes"] = [route_label(config.endpoint, model) for model in config.models]
             result["local"] = config.endpoint.loopback_literal
             result["key_set"] = None if config.key_env is None else bool(self.environ.get(config.key_env))
+            if config.profile_id:
+                try:
+                    self.credentials(config)
+                except (ConfigError, ApiRefused) as error:
+                    result.update(ok=False, key_set=False, problems=[{"field": "settings", "message": str(error)}])
+                    return result
+                result["key_set"] = True if config.endpoint.needs_key else None
             if result["key_set"] is False:
                 result["problems"] = [{"field": "key_env", "message": f"{config.key_env} is not set where the app "
                                                                       "runs: saved settings would generate nothing"}]
@@ -576,8 +619,46 @@ class InferenceApi:
         config, problems = self._draft(args)
         if config is None:
             raise ApiRefused("invalid_settings", problems[0]["message"])
+        self._save_config(config, expected)
+        return self._models({})
+
+    def _save_config(self, config: ModelConfig, expected: str | None) -> None:
+        access = None
+        choices = dict(self.config.profile_models) if self.config else {}
+        if config.profile_id:
+            self.profiles.check_paths()
+            try:
+                access = self._access_for(config)
+            except ConfigError as error:
+                raise ApiRefused("profile_unavailable", str(error)) from None
+            choices[config.profile_id] = config.model
+        config = replace(config, profile_models=tuple(sorted(choices.items())))
         self._loaded = self.settings.write(config, expected)
-        self._build(config)
+        self._build(config, access)
+
+    def _activate_profile(self, args: Mapping[str, object]) -> dict:
+        """Resolve the saved route on this device before replacing the currently usable settings."""
+        if set(args) != {"id", "model", "expected"} or not isinstance(args["id"], str):
+            raise ApiRefused("invalid_field", "choose a saved provider, a model and the current settings revision")
+        shown = self._models({})
+        if args["expected"] != shown["etag"]:
+            raise ApiRefused("changed", "the model settings changed. Reload before switching providers")
+        profiles, _revision = self.profiles.snapshot()
+        profile = profiles.get(args["id"])
+        if profile is None:
+            raise ApiRefused("profile_missing", "this device has no such saved provider")
+        # Preserve the owner's call budgets and authored policies across routes.
+        raw = config_json(self.config) if self.config else {"director": 0}
+        for key in ("key_env", "fallbacks", "max_tokens_field", *PRICE_KEYS):
+            raw.pop(key, None)
+        raw.update(provider_id=profile["id"], profile_id=profile["id"], base_url=profile["base_url"],
+                   protocol=profile["protocol"], profile_requires_key=profile["auth"] != "none", model=args["model"])
+        try:
+            config = parse_model_config(raw, device_settings=True)
+            self._composed_agendas(config)
+        except ConfigError as error:
+            raise ApiRefused("invalid_settings", _config_message(error)) from None
+        self._save_config(config, shown["etag"])
         return self._models({})
 
     # -- current context and authored tactics --------------------------------------------------------------
@@ -680,8 +761,7 @@ class InferenceApi:
         if len(agendas) > 64:
             raise ApiRefused("invalid_agenda", "at most 64 NPC policies may be configured")
         config = replace(self.config, agendas=agendas)
-        self._loaded = self.settings.write(config, args["expected"])
-        self._build(config)
+        self._save_config(config, args["expected"])
         return self._models({})
 
     # -- usage ---------------------------------------------------------------------------------------------

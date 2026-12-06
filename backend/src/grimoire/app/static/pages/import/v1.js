@@ -1,5 +1,5 @@
 // Browse the last full scan offline. Each preview and refresh explicitly names its inventory generation.
-export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport, lastImport }) {
+export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport, lastImport, providerImport }) {
   const archive = ui.field("Archive name", { placeholder: "my-v1-library" });
   const source = ui.field("Grimoire 0.2.1 library folder", { placeholder: "/path/to/frozen-v1-copy",
     hint: "Choose a frozen copy for a new scan or refresh." });
@@ -15,6 +15,47 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     archive.setError(value ? "" : "Enter the archive name.");
     if (!value) archive.input.focus();
     return value;
+  }
+  function providerPanel(found) {
+    const policy = check("Include saved keys on this device");
+    policy.input.checked = true;
+    const detail = el("div", { class: "g-stack", "aria-live": "polite" });
+    let revision = 0;
+    function clear() { revision++; detail.replaceChildren(); }
+    policy.input.addEventListener("change", clear);
+    async function preview() {
+      clear();
+      const version = revision;
+      const valid = () => version === revision && current === found;
+      const proposal = await ctx.api("imports.v1_providers_preview", { archive_id: found.archive_id,
+        generation: found.generation, include_keys: policy.input.checked });
+      if (!valid()) return;
+      const connections = proposal.connections.map(profile => el("li", {}, el("strong", {}, profile.name),
+        profile.primary ? " · V1 primary" : null, facts([["Endpoint", profile.base_url],
+          ["Models", profile.models.join(", ") || "Choose a model when activating"], ["V1 key", profile.has_key ? "Saved" : "None"]])));
+      const approve = button("Import reviewed connections", async () => {
+        if (!valid()) return;
+        clear();
+        const applying = revision;
+        policy.input.disabled = true;
+        try {
+          const done = await ctx.api("imports.v1_providers_apply", { review_id: proposal.review_id });
+          if (revision === applying && current === found) detail.replaceChildren(
+            el("p", {}, "Connections added: " + done.added + " · Already saved: " + done.existing + " · Keys saved: " + done.keys_saved),
+            ui.link("Choose a provider and model", "providers"));
+        } finally { policy.input.disabled = false; }
+      });
+      detail.replaceChildren(...present(el("p", {}, proposal.include_keys
+        ? "Key destination: Device credential store on this device."
+        : "Connections only. Saved keys stay in the V1 archive."),
+        connections.length ? el("ul", {}, connections) : el("p", {}, "No compatible connections found."),
+        proposal.skipped.length ? el("div", {}, el("strong", {}, "Skipped connections"),
+          el("ul", {}, proposal.skipped.map(row => el("li", {}, row.name + " · " + row.reason)))) : null,
+        connections.length ? approve : null));
+    }
+    return step("Provider connections",
+      el("p", {}, "Import connections from " + found.archive_id + " for use on this device. Choose the active connection later in Models and costs."),
+      policy.node, button("Review provider connections", preview), detail);
   }
   function inventory(found) {
     current = found;
@@ -78,7 +119,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     whole.input.addEventListener("change", syncChoices);
     parent.input.addEventListener("change", syncChoices);
     full.input.addEventListener("change", syncChoices);
-    show(step("Saved V1 inventory", facts([["Archive", found.archive_id], ["Scanned", found.scanned_at], ["Status", found.status]]),
+    show(providerImport ? providerPanel(found) : null,
+      step("Saved V1 inventory", facts([["Archive", found.archive_id], ["Scanned", found.scanned_at], ["Status", found.status]]),
       whole.node, el("h3", {}, "Worlds"), ...picks("worlds"), el("h3", {}, "Campaigns"), ...picks("campaigns"),
       parent.node, full.node, preview, rows("Full scan findings", found.findings), rows("Full scan unresolved", found.unresolved),
       rows("Full scan losses", found.losses)));

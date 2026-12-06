@@ -1,10 +1,9 @@
 // Sprint 110: import, migration and change review, over the `imports.*` adapter ops (docs/REVIEW_UI.md).
 //
-// Every write is a proposal: a preview op plans it and answers every file it would write (exact size, sha256,
+// Each library write is a proposal: a preview op plans it and answers every file it would write (exact size, sha256,
 // text and diff where readable) and a digest over those bytes. Approve sends that digest back with
 // `imports.proposal_apply`; the server recomputes it from the plan before the domain service commits, so the bytes
-// approved are the bytes written. Reject ends the proposal and writes nothing. Nothing on this page writes any
-// other way, and a V1 library is only ever read.
+// approved are the bytes written. Device provider settings have a separate review that carries no key material.
 //
 // The page is three parts: the kinds across the top (the address keeps the chosen one, `?tab=`), that kind's
 // form (`stage`), and what the form found or proposes (`out`), which ends in the shared review. A kind is added
@@ -336,7 +335,8 @@ export async function mount(root, ctx) {
         }
       }).catch(error => { lastImport.replaceChildren(ui.errorBox(error)); });
     }
-    return catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport, lastImport });
+    return catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport, lastImport,
+      providerImport: served(["imports.v1_providers_preview", "imports.v1_providers_apply"]) });
   }
 
   // an applied V1 run's report, as its receipt keeps it: every warning of the preview, after the write

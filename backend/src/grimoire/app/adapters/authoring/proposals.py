@@ -57,7 +57,7 @@ from grimoire.changesets import ChangeSetError
 from grimoire.changesetstore.library import ChangeSetConflict
 from grimoire.core.identity import SourceRef
 from grimoire.play.tracing import record_calls, traced
-from grimoire.providers import EnvironmentCredentials, ProviderRegistry, RouteChoice
+from grimoire.providers import ProviderRegistry, RouteChoice
 from grimoire.providers.adapter import ProviderAdapter
 from grimoire.providers.transport import HttpTransport
 from grimoire.reviewapi.views import file_views
@@ -313,9 +313,10 @@ def model_state(ctx: AdapterContext) -> tuple[ModelConfig | None, str | None, di
                                                   "sent from here. Switch them on there to allow one billed call for "
                                                   "each suggestion you approve. You can still build a proposal by "
                                                   "hand."}
-    if config.key_env is not None and not inference.environ.get(config.key_env):
-        return config, shown["etag"], {"reason": "key_missing",
-                                       "message": f"The key variable {config.key_env} is not set where the app runs."}
+    try:
+        inference.credentials(config)
+    except (ConfigError, ApiRefused) as error:
+        return config, shown["etag"], {"reason": "key_missing", "message": str(error)}
     return config, shown["etag"], None
 
 
@@ -327,7 +328,7 @@ def _generator(ctx: AdapterContext, config: ModelConfig, armed: dict) -> Authori
     scope = ResourcePath(("providers", config.endpoint.provider_id))
     authorizer.add_grant(Grant("app-world-author", PRINCIPAL, frozenset({Permission.EXECUTE}), scope, ctx.owner))
     handle = authorizer.handle_for(PRINCIPAL, trusted=False)
-    credentials = EnvironmentCredentials({config.endpoint.provider_id: config.key_env} if config.key_env else {})
+    credentials = inference.credentials(config)
     transport = inference.transport if inference.transport is not None else HttpTransport()
     adapter = ProviderAdapter(ProviderRegistry([config.endpoint]), credentials, authorizer, transport)
 
