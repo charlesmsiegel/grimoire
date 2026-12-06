@@ -118,8 +118,9 @@ function folder(view) {
   const action = el("div", { class: "setup-action" }, wait());
   const model = status.generation
     ? ui.notice("A model is set up for this app.")
-    : ui.notice("No model is set up: chats work, but nothing answers in them until one is. Start the app with "
-      + "--model FILE to set one up" + (ctx.registered("providers") ? ", or set up a provider once the library is open." : "."));
+    : ui.notice(ctx.registered("providers")
+      ? "After opening your library, choose Models and costs under System to set up model replies."
+      : "Start the app with --model FILE to set up model replies.");
 
   let checked = null;  // { path, state } the server last answered for exactly what is in the box
   const forget = () => { checked = null; found.replaceChildren(); action.replaceChildren(wait()); path.setError(""); };
@@ -215,7 +216,8 @@ function opened(view) {
         el("dt", {}, "Folder"), el("dd", { class: "g-mono" }, status.library || "(given when the app started)"),
         el("dt", {}, "Device"), el("dd", {}, status.device || "not named (sync needs a name: run identify)"),
         el("dt", {}, "Owner"), el("dd", {}, status.owner),
-        el("dt", {}, "Model"), el("dd", {}, status.generation ? "set up" : "none: start the app with --model FILE")),
+        el("dt", {}, "Model"), el("dd", {}, status.generation ? "set up" : ctx.registered("providers")
+          ? ui.link("Set up in Models and costs", "providers") : "Start the app with --model FILE")),
       status.library
         ? el("p", { class: "setup-plain" }, "To open this library next time, start the app with: ",
           el("code", { class: "g-mono" }, "python -m grimoire.app serve " + shellWord(status.library)))

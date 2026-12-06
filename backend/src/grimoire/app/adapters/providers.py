@@ -2,7 +2,7 @@
 Called as ``providers.<op>``; see docs/INFERENCE_UI.md and docs/APP_SHELL.md.
 
 Only Sprint 112 edits this module. The ops are ``grimoire.app.inference.InferenceApi``'s, one per open library:
-``serve`` gives it the settings file named by ``--model`` (``configure``) before it listens. A library nobody
+``serve`` supplies the library's device-local settings file or the ``--model`` override. A library nobody
 configured gets read-only settings that leave whatever runtime the text API was built with as it is.
 """
 
@@ -40,9 +40,10 @@ def table(api: TextApi) -> InferenceApi:
         return found if found is not None else configure(api, None)
 
 
-def usable(path: Path | None, owner: str, *, environ: Mapping[str, str] | None = None) -> bool:
+def usable(path: Path | None, owner: str, *, protected: Path | None = None,
+           environ: Mapping[str, str] | None = None) -> bool:
     """Whether the settings file ``path`` would give a library opened now a model (the first-run page's flag)."""
-    return settings_usable(path, owner, environ=environ)
+    return settings_usable(path, owner, protected=protected, environ=environ)
 
 
 def _op(name: str):  # type: ignore[no-untyped-def]

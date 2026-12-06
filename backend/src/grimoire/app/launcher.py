@@ -37,7 +37,7 @@ BuildApi = Callable[[LibraryStore, DurableAuthority], TextApi]
 class Launcher:
     """The app's ops through first run. ``owner`` is the serve's owner; ``suggested`` the place ``serve`` was
     pointed at (or the platform default), offered first. ``build`` makes the text API once a library is open;
-    ``generation`` says whether the serve has a model configured (``--model``), shown before a library exists.
+    ``generation`` says whether the suggested library has a usable model, shown before a library exists.
     ``opened`` is a library the serve already opened itself: its path (``None`` where only its API was given) and
     API, which the launcher does not close."""
 

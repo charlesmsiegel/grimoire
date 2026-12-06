@@ -128,7 +128,7 @@ UNAVAILABLE = (
 class SettingsFile:
     """The model configuration file, written whole and atomically, at the revision the client read.
 
-    ``path`` is ``None`` when the app was served without one: settings are then read-only. The file need not
+    ``path`` is ``None`` when no settings destination is available: settings are then read-only. The file need not
     exist yet: the app starts without a model, and the first save creates it."""
 
     def __init__(self, path: Path | None, *, protected: Path | None = None) -> None:
@@ -199,7 +199,7 @@ class SettingsFile:
         try:
             if self.protected is not None:
                 resolved = self.path.resolve()
-                if resolved == self.protected.resolve() or self.protected.resolve() in resolved.parents:
+                if resolved.is_relative_to(self.protected.resolve()):
                     raise LibraryPathError("settings belong outside the library")
             if self.path.parent.exists():
                 check_report_destination(self.path, overwrite=True)
@@ -207,8 +207,8 @@ class SettingsFile:
                 # No parent exists yet: check the final path, not its ancestor (a safe
                 # sibling of V1 is allowed). Validate as a file again after mkdir.
                 check_write_destination(self.path)
-        except LibraryPathError:
-            raise ApiRefused("settings_path", "choose a settings file outside V1 and the V2 library") from None
+        except (LibraryPathError, OSError, RuntimeError):
+            raise ApiRefused("settings_path", "choose an accessible settings file outside V1 and the V2 library") from None
 
     def _check(self, expected: str | None) -> None:
         try:
@@ -260,13 +260,14 @@ def parse_settings(data: bytes) -> ModelConfig:
     return parse_model_config(raw)
 
 
-def settings_usable(path: Path | None, owner: str, *, environ: Mapping[str, str] | None = None) -> bool:
+def settings_usable(path: Path | None, owner: str, *, protected: Path | None = None,
+                    environ: Mapping[str, str] | None = None) -> bool:
     """Whether the settings file at ``path`` configures a model that can play now (its key variable set):
     what the first-run page shows before any library is open. Reads only."""
     if path is None:
         return False
     try:
-        data, _etag = SettingsFile(path).read()
+        data, _etag = SettingsFile(path, protected=protected).read()
         if data is None:
             return False
         build_access(parse_settings(data), owner, environ=os.environ if environ is None else environ)

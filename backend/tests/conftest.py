@@ -87,6 +87,8 @@ def _private_home_sentinel(tmp_path_factory, monkeypatch):
         sentinel = tmp_path_factory.mktemp(f"sentinel-{variable.lower()}")
         monkeypatch.setenv(variable, str(sentinel))
         sentinels[variable] = sentinel
+    for variable in ("LOCALAPPDATA", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(variable, str(sentinels["USERPROFILE"] / variable.lower()))
     yield
     dirty = {variable: sorted(os.listdir(path)) for variable, path in sentinels.items() if os.listdir(path)}
     if dirty:
