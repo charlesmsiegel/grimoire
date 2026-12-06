@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from grimoire.core.identity import SourceRef
 from grimoire.migrate_v1 import _layout, _text
 
+from ._art_collections import collection_members
 from ._catalog_files import digest, encoded
 from ._map import ImportRefused, Selection, revision_of
 
@@ -295,10 +296,9 @@ class Scope:
             if p.get("image") and (self.members.contains(p["path"]) or self.evidence.contains(p["path"])):
                 uses[p["image"]].add(p["path"])
         for collection in images["collections"]:
-            if self.members.contains(collection["path"]):
-                for member in collection.get("members", ()):
-                    if isinstance(member.get("member"), str):
-                        uses[member["member"]].add(collection["path"])
+            if collection["format"] == 2 and self.members.contains(collection["path"]):
+                for member in collection_members(collection) or ():
+                    uses[member].add(collection["path"])
         for obj, referring in uses.items():
             if not _text.IMAGE_ID.fullmatch(obj):
                 continue
@@ -350,8 +350,13 @@ class Scope:
                       links=[r for r in ii["proposed_links"] if {r["subject"], r["object"]} <= candidates],
                       groups=[[r["path"], sorted(v for v in r["members"] if v in keys)]
                               for r in ii["portrayal_groups"] if any(v in keys for v in r["members"])])
-        for k in ("placements", "legacy_images", "expression_layers", "collections", "campaign_layering", "references"):
+        for k in ("placements", "legacy_images", "expression_layers", "campaign_layering", "references"):
             result[k] = images[k]
+        # Older scanners attempted to resolve individual members of malformed collections.
+        # Their statuses can differ when that unowned media is absent from a scoped verification.
+        # The manifest file's bytes are verified in full in either case.
+        result["collections"] = [r if collection_members(r) is not None else {**r, "members": []}
+                                 for r in images["collections"]]
         result["objects"] = [r for r in images["objects"] if self.evidence.contains(r["path"])]
         result["blobs"] = [{k: v for k, v in r.items() if k != "objects"} for r in images["blobs"]
                            if self.evidence.contains(r["path"])]

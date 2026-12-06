@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 
 from grimoire.chats.codec import ChatCodecError
@@ -31,6 +32,8 @@ from grimoire.images import (
     Focus,
     ImageModelError,
     Placement,
+    Shown,
+    Unavailable,
     placement_from_payload,
     slot_expression,
     slot_role,
@@ -43,7 +46,7 @@ from grimoire.peersync.wire import is_loopback
 from grimoire.scene import SceneRefused
 from grimoire.scene.codec import turn_from_payload
 from grimoire.scenestore.library import StoredTurn
-from grimoire.store import BlobCorrupt, StaleWrite, StoredDefinition, StoreError, etag
+from grimoire.store import BlobCorrupt, StaleWrite, StoredDefinition, StoredSource, StoreError, etag
 from grimoire.store.jsonfmt import is_etag
 from grimoire.store.layout import classify, placement_parts
 from grimoire.store.replica import parse_exact
@@ -55,7 +58,7 @@ from grimoire.textapi import ApiRefused, TextApi
 from grimoire.textapi.views import fork_view, set_aside_view, turn_view
 
 from .beyond import BeyondSlots
-from .views import image_view, placement_view, report_problems, slot_view, subject_ref
+from .views import MAX_PROVENANCE_TEXT, image_view, placement_view, report_problems, slot_view, subject_ref
 
 #: 038's own cap on one picture's bytes (W1-W2).
 MAX_ART_BYTES = 32 * 1024 * 1024
@@ -64,6 +67,7 @@ MAX_NOTE_CHARS = 2000
 #: The most pictures one gallery page lists, and the default.
 MAX_GALLERY = 1000
 GALLERY_PAGE = 200
+COLLECTION_MEMBER = re.compile(r"v1-collection\.([a-f0-9]{32})\.([0-9]{4})")
 #: The most chats ``sync.forks`` opens, and the default.
 MAX_FORK_CHATS = MAX_RECENT - 1  # one more is read, to say whether there are more
 FORK_CHATS = 50
@@ -108,6 +112,21 @@ def _limit(args: Mapping[str, object], default: int, most: int) -> int:
     if isinstance(value, bool) or not 1 <= value <= most:
         raise ApiRefused("invalid_field", f"limit must be 1 to {most}")
     return value
+
+
+def _collection_slots(subject: OwnerRef, slots: Iterable[str], problem_paths: Iterable[str]) -> dict[str, list[str]]:
+    """Group native member slots in their fixed-width V1 index order, including identifiable damaged files."""
+    names = set(slots)
+    for path in problem_paths:
+        found = classify(tuple(path.split("/")))
+        if found and isinstance(found[1], PlacementRef) and found[1].subject == subject:
+            names.add(found[1].slot)
+    groups: dict[str, list[str]] = {}
+    for name in sorted(names):
+        member = COLLECTION_MEMBER.fullmatch(name)
+        if member:
+            groups.setdefault(member[1], []).append(name)
+    return groups
 
 
 def _refused(error: Exception) -> ApiRefused:
@@ -298,12 +317,15 @@ class MediaSyncApi(BeyondSlots):
         entities = self.store.source_entities(scope)
         return [OwnerRef(scope), *(SourceRef(scope, kind, entity) for kind, entity in sorted(entities))], []
 
-    def _own_placements(self, subject: SourceRef | InstanceRef | OwnerRef) -> tuple[list[dict], list[dict]]:
+    def _own_placements(self, subject: SourceRef | InstanceRef | OwnerRef, *,
+                        slot: str | None = None) -> tuple[list[dict], list[dict]]:
         """What ``subject`` itself placed, slot by slot, as written (not as resolved), each with its etag;
         an unreadable placement shows its reason (and its etag when it can be replaced)."""
         refs, problems = self.store.list_placements(subject)
         own = []
         for ref in refs:
+            if slot is not None and ref.slot != slot:
+                continue
             try:
                 placement, tag = self.images.read_placement(ref)
             except InvalidPlacement as error:
@@ -313,15 +335,51 @@ class MediaSyncApi(BeyondSlots):
             except (StoreError, OSError, ValueError) as error:
                 own.append({"slot": ref.slot, "state": "unreadable", "reason": type(error).__name__, "etag": None})
                 continue
-            own.append({"slot": ref.slot, "state": "placed", "etag": tag, **placement_view(placement)})
+            item = {"slot": ref.slot, "state": "placed", "etag": tag, **placement_view(placement)}
+            if isinstance(subject, OwnerRef) and ref.slot.startswith("v1-gallery."):
+                label = (placement.provenance or {}).get("v1_name")
+                if isinstance(label, str) and label:
+                    item["label"] = label[:MAX_PROVENANCE_TEXT]
+            own.append(item)
         return own, report_problems(problems)
+
+    def _collection(self, scope: str, collection: str, offset: int, limit: int) -> dict:
+        if scope.startswith("campaign:") or not re.fullmatch(r"[a-f0-9]{32}", collection):
+            raise ApiRefused("invalid_field", "a collection belongs to a world and has a 32-digit hex ID")
+        source = self.store.check_source(scope)
+        if not isinstance(source, StoredSource):
+            raise ApiRefused(source, f"{scope} is not an admitted source: it shows no pictures")
+        subject = OwnerRef(scope)
+        refs, problems = self.store.list_placements(subject)
+        groups = _collection_slots(subject, (ref.slot for ref in refs), (problem.path for problem in problems))
+        members = groups.get(collection)
+        if not members:
+            raise ApiRefused("missing_collection", "this world has no collection with that ID")
+        resolution = self.images.effective_placements(subject, owner_slots=frozenset(members[offset:offset + limit]))
+        page = []
+        for slot in resolution.slots:
+            index = int(slot.slot[-4:])
+            if isinstance(slot, Shown):
+                page.append({"index": index, "state": "shown", "image": str(slot.image)})
+            elif isinstance(slot, Unavailable):
+                page.append({"index": index, "state": "unavailable", "reason": slot.reason})
+            else:
+                page.append({"index": index, "state": "hidden"})
+        return {"scope": scope, "collection": collection, "members": page, "more": offset + limit < len(members),
+                "problems": report_problems(resolution.problems)}
 
     def _gallery(self, args: Mapping[str, object]) -> dict:
         """One scope's pictures, each with its blob, provenance and the placements of the scope's own subjects
         that name it, and those subjects (for the art editor). An image that cannot be read shows why."""
         scope = _scope(args)
         limit = _limit(args, GALLERY_PAGE, MAX_GALLERY)
-        with self.store.read_pass():
+        offset = _field(args, "offset", int, required=False, default=0)
+        if offset < 0:
+            raise ApiRefused("invalid_field", "offset must be nonnegative")
+        collection = _field(args, "collection", str, required=False)
+        with self.store.read_pass(), self.store.cached_reads():
+            if collection is not None:
+                return self._collection(scope, collection, offset, limit)
             view = self.store.load()
             if not scope.startswith("campaign:") and scope not in view.sources:
                 raise ApiRefused("excluded_source" if scope in view.excluded else "missing_source",
@@ -329,14 +387,21 @@ class MediaSyncApi(BeyondSlots):
             refs, problems = self.store.list_images(scope)
             subjects, more_problems = self._scope_subjects(scope)
             used: dict[str, list[dict]] = {}
+            collections: dict[str, list[str]] = {}
             for subject in subjects:
-                own, _ = self._own_placements(subject)
+                own, placement_problems = self._own_placements(subject)
+                more_problems.extend(placement_problems)
+                if isinstance(subject, OwnerRef) and subject.campaign_id is None:
+                    collections = _collection_slots(subject, (entry["slot"] for entry in own),
+                                                    (problem["path"] for problem in placement_problems))
                 for entry in own:
                     if entry.get("image") is not None:
-                        used.setdefault(entry["image"], []).append(
-                            {"subject": str(subject), "slot": entry["slot"], "mode": entry["mode"]})
+                        use = {"subject": str(subject), "slot": entry["slot"], "mode": entry["mode"]}
+                        if "label" in entry:
+                            use["label"] = entry["label"]
+                        used.setdefault(entry["image"], []).append(use)
             images = []
-            for ref in refs[:limit]:
+            for ref in refs[offset:offset + limit]:
                 try:
                     image, tag = self.images.read_image(ref)
                 except InvalidImage as error:
@@ -352,7 +417,8 @@ class MediaSyncApi(BeyondSlots):
                 elif present[1] != image.blob.size:
                     problem = "blob_size_mismatch"
                 images.append(image_view(ref, image, tag, problem, used.get(str(ref), [])))
-            return {"scope": scope, "images": images, "more": len(refs) > limit,
+            return {"scope": scope, "images": images, "more": len(refs) > offset + limit,
+                    "collections": [{"id": key, "count": len(members)} for key, members in collections.items()],
                     "subjects": [{"subject": str(subject), "name": self._name(view, subject)} for subject in subjects],
                     "problems": report_problems(problems) + more_problems}
 
@@ -376,7 +442,7 @@ class MediaSyncApi(BeyondSlots):
     def _art_of(self, subject: SourceRef | InstanceRef | OwnerRef) -> dict:
         """What ``subject`` shows in every slot, who decided it, what it placed itself (with each slot's etag for
         a compare-and-swap edit), which modes and image scopes an edit may use here, and slots in conflict."""
-        with self.store.read_pass():
+        with self.store.read_pass(), self.store.cached_reads():
             view = self.store.load()
             resolution = self.images.effective_placements(subject)
             own, own_problems = self._own_placements(subject)

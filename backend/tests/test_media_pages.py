@@ -24,16 +24,122 @@ from grimoire.app.adapters.media import OPS, media_of
 from grimoire.app.appapi import AppApi
 from grimoire.app.pages import load_pages
 from grimoire.app.server import STATIC
+from grimoire.core.identity import ImageRef, OwnerRef, PlacementRef
+from grimoire.images import Placement
+from grimoire.store.layout import placement_parts
 from grimoire.textapi import ApiRefused
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR synthetic"
 MARA_CARD = "card:mara-vell/character/mara-vell"
 TESTS = Path(__file__).with_name("js")
 NODE = shutil.which("node")
+# A reviewer can map a V1 world to any admitted source ID.
+GALLERY_WORLD = "catalog:gallery-test"
+COLLECTION = "ab" * 16
 
 
 def _media(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
+
+
+def _collection_art(device, *, long_collection=False):
+    """Local gallery with a named picture and a collection-only picture around a missing member."""
+    AppApi(device.api).call("sources.create_source", {"source": GALLERY_WORLD, "title": "Gallery test"})
+    subject = OwnerRef(GALLERY_WORLD)
+    batch = device.api.images.change()
+    quay = batch.add_image(GALLERY_WORLD, "quay", PNG)
+    lamp = batch.add_image(GALLERY_WORLD, "lamp", PNG + b" lamp")
+    first = Placement("set", "gallery", quay, provenance={"v1_name": "Quay <dusk>"})
+    batch.place(subject, "v1-gallery." + "a" * 32, first, None)
+    missing = Placement("unresolved", "gallery", provenance={"note": "The original file is missing."})
+    members = [(2, Placement("set", "gallery", lamp)), (0, first), (1, missing)]
+    if long_collection:
+        members.extend((i, missing) for i in range(3, 40))
+        members.append((40, Placement("set", "gallery", quay)))
+    for i, member in members:
+        batch.place(subject, f"v1-collection.{COLLECTION}.{i:04}", member, None)
+    batch.commit()
+    return str(quay), str(lamp)
+
+
+def test_world_gallery_reads_the_original_names_and_pages_the_current_collection_placements(tmp_path):
+    desk, _ = desktop_library(tmp_path / "desk")
+    with Device(desk) as device:
+        quay, lamp = _collection_art(device)
+        app = AppApi(device.api)
+        query = {"scope": GALLERY_WORLD}
+        gallery = app.call("media.gallery", query)
+        assert gallery["collections"] == [{"id": COLLECTION, "count": 3}]
+        uses = next(image for image in gallery["images"] if image["image"] == quay)["used_by"]
+        assert any(item.get("label") == "Quay <dusk>" for item in uses)
+        pages = [app.call("media.gallery", {**query, "limit": 1, "offset": i}) for i in (0, 1)]
+        assert [page["more"] for page in pages] == [True, False]
+        assert {page["images"][0]["image"] for page in pages} == {quay, lamp}
+        query = {**query, "collection": COLLECTION, "limit": 2}
+        first = app.call("media.gallery", query)
+        assert [(m["index"], m["state"], m.get("image")) for m in first["members"]] == [
+            (0, "shown", quay), (1, "unavailable", None)]
+        assert first["members"][1]["reason"] == "unresolved" and first["more"]
+        last = app.call("media.gallery", {**query, "offset": 2})
+        assert [(m["index"], m["image"]) for m in last["members"]] == [(2, lamp)]
+        assert not last["more"]
+        assert app.call("media.gallery", {"scope": "campaign:q-c-1"})["collections"] == []
+        with pytest.raises(ApiRefused):
+            app.call("media.gallery", {**query, "scope": "campaign:q-c-1"})
+        slot = f"v1-collection.{COLLECTION}.0000"
+        etag = next(item["etag"] for item in app.call("media.art", {"subject": GALLERY_WORLD})["own"]
+                    if item["slot"] == slot)
+        app.call("media.place", {"subject": GALLERY_WORLD, "slot": slot, "mode": "hide", "expected": etag})
+        hidden = app.call("media.gallery", query)["members"][0]
+        assert hidden["index"] == 0 and hidden["state"] == "hidden" and "image" not in hidden
+
+
+def test_a_collection_page_and_cover_open_only_the_placement_records_and_pictures_they_show(tmp_path, monkeypatch):
+    desk, _ = desktop_library(tmp_path / "desk")
+    with Device(desk) as device:
+        quay, _lamp = _collection_art(device)
+        subject = OwnerRef(GALLERY_WORLD)
+        device.api.images.place(subject, "cover", Placement("set", "gallery", ImageRef.parse(quay))).commit()
+        store = device.api.store
+        folder = store.root.joinpath(*placement_parts(PlacementRef(subject, "cover"))[:-1])
+        (folder / "not a slot.json").write_text("{}", encoding="utf-8")
+        (folder / f"v1-collection.{COLLECTION}.0003.json").mkdir()
+        opened = []
+        read = store.read
+
+        def count(ref):
+            if isinstance(ref, (ImageRef, PlacementRef)):
+                opened.append(ref)
+            return read(ref)
+
+        monkeypatch.setattr(store, "read", count)
+        listed = []
+        ops = store._access.ops
+        list_dir = ops.list_dir
+
+        def count_listing(path):
+            if path == folder:
+                listed.append(path)
+            return list_dir(path)
+
+        monkeypatch.setattr(ops, "list_dir", count_listing)
+        app = AppApi(device.api)
+        page = app.call("media.gallery", {"scope": GALLERY_WORLD, "collection": COLLECTION, "limit": 1})
+        assert page["members"] == [{"index": 0, "state": "shown", "image": quay}]
+        assert any(p["path"].endswith("not a slot.json") for p in page["problems"])
+        assert set(opened) == {PlacementRef(subject, f"v1-collection.{COLLECTION}.0000"), ImageRef.parse(quay)}
+        assert len(listed) <= 1
+        opened.clear()
+        listed.clear()
+        cover, = app.call("media.shown", {"subjects": [GALLERY_WORLD]})["shown"]
+        assert cover["state"] == "shown" and cover["image"] == quay and cover["etag"]
+        assert set(opened) == {PlacementRef(subject, "cover"), ImageRef.parse(quay)}
+        assert len(listed) <= 1
+        listed.clear()
+        assert app.call("media.gallery", {"scope": GALLERY_WORLD})["collections"] == [{"id": COLLECTION, "count": 4}]
+        assert len(listed) <= 1
+        damaged = app.call("media.gallery", {"scope": GALLERY_WORLD, "collection": COLLECTION, "offset": 3})
+        assert damaged["members"] == [{"index": 3, "state": "unavailable", "reason": "invalid_placement"}]
 
 
 def test_every_media_op_is_served_and_the_art_and_sync_pages_need_only_those(tmp_path):
@@ -95,6 +201,7 @@ def test_a_picture_placed_through_the_app_and_a_stale_edit_refused_with_nothing_
 def test_the_art_and_sync_pages_end_to_end(tmp_path):
     desk, _chat = desktop_library(tmp_path / "desk")
     with Device(desk) as device:
+        _collection_art(device, long_collection=True)
         app = AppServer(device.api)
         thread = threading.Thread(target=app.serve_forever, daemon=True)
         thread.start()
@@ -104,7 +211,8 @@ def test_the_art_and_sync_pages_end_to_end(tmp_path):
                 [NODE, "--test", "--test-reporter=tap", str(TESTS / "media.e2e.mjs")], capture_output=True, text=True,
                 timeout=180, check=False,
                 env={**os.environ, "GRIMOIRE_APP": f"http://{host}:{port}", "GRIMOIRE_TOKEN": app.token,
-                     "GRIMOIRE_SCOPE": "card:mara-vell", "GRIMOIRE_SUBJECT": MARA_CARD})
+                     "GRIMOIRE_SCOPE": "card:mara-vell", "GRIMOIRE_SUBJECT": MARA_CARD,
+                     "GRIMOIRE_GALLERY_WORLD": GALLERY_WORLD, "GRIMOIRE_COLLECTION": COLLECTION})
         finally:
             app.close()
             thread.join(10)

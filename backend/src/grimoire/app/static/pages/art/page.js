@@ -16,6 +16,7 @@ import { ACCEPT, MAX_LIST, MAX_UPLOAD, base64, describe, frame, openPicker, refu
 import { forgetSubject } from "./covers.js";
 
 const PAGE = 200;  // pictures listed at first
+const COLLECTION_PAGE = 40;
 // The slots a subject is shown with even before anything is placed there: a character's or a chat actor's
 // avatar and portrait, and the cover of anything else (an entry, a source, a campaign).
 function firstSlots(subject) {
@@ -38,6 +39,13 @@ export async function mount(root, ctx) {
   ctx.styles("page.css");
   ctx.layout("page");
   ctx.setTitle("Art");
+  const asked = ctx.query.get("scope");
+  const subject = ctx.query.get("subject");
+  if (!subject && ctx.query.has("collection")) {
+    if (asked) await collectionView(root, ctx, asked, ctx.query.get("collection"));
+    else root.append(ctx.ui.empty("Open this collection from its world’s gallery."));
+    return;
+  }
   const scopes = await ctx.api("media.scopes", {});
   const choices = [
     ...scopes.sources.map((item) => ({ value: item.scope, excluded: item.state === "excluded",
@@ -45,9 +53,11 @@ export async function mount(root, ctx) {
     ...scopes.campaigns.map((item) => ({ value: item.scope, excluded: false,
       label: (item.title || item.campaign) + " (chat pictures)" })),
   ];
-  const asked = ctx.query.get("scope");
-  const scope = choices.some((item) => item.value === asked) ? asked : (choices.find((item) => !item.excluded) || {}).value;
-  const subject = ctx.query.get("subject");
+  if (asked && !choices.some((item) => item.value === asked)) {
+    root.append(ctx.ui.empty("This picture library is unavailable."));
+    return;
+  }
+  const scope = asked || choices.find((item) => !item.excluded)?.value;
   if (!scope) {
     root.append(ctx.ui.empty("Nothing in this library holds pictures yet. Import a card or start a chat first."));
     return;
@@ -61,18 +71,50 @@ function address(ctx, query) {
   return ctx.href("art", [], clean);
 }
 
+function pageOffset(ctx) {
+  const offset = Number(ctx.query.get("offset"));
+  return Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+}
+
+function pageLinks(ctx, query, offset, limit, more) {
+  if (!offset && !more) return null;
+  const link = (label, start) => ctx.ui.link(label, "art", [], { ...query, offset: start });
+  return ctx.ui.el("nav", { class: "g-row", "aria-label": "Picture pages" },
+    offset ? link("Previous pictures", Math.max(0, offset - limit)) : null,
+    more ? link("Next pictures", offset + limit) : null);
+}
+
+async function collectionView(root, ctx, scope, collection) {
+  const { ui } = ctx;
+  const { el } = ui;
+  const offset = pageOffset(ctx);
+  const page = await ctx.api("media.gallery", { scope, collection, offset, limit: COLLECTION_PAGE });
+  ctx.setTitle("Collection");
+  ctx.setCrumb(ui.link("Art", "art", [], { scope }), " / " + collection);
+  root.append(el("section", { class: "g-stack", "aria-label": "Collection members" },
+    ui.link("Back to gallery", "art", [], { scope }), el("h2", { class: "g-heading" }, collection),
+    el("ol", { class: "art-grid" }, page.members.map((member) => {
+      const label = "Picture " + (member.index + 1);
+      return el("li", { class: "art-card", value: member.index + 1 },
+        frame(ctx, { aspect: "3/4", image: member.image, label, empty: STATES[member.state] }),
+        el("span", { class: "art-card-name" }, label));
+    })),
+    pageLinks(ctx, { scope, collection }, offset, COLLECTION_PAGE, page.more), problems(ui, page.problems)));
+}
+
 // -- one scope's pictures ------------------------------------------------------------------------------------
 async function galleryView(root, ctx, scope, choices) {
   const { ui } = ctx;
   const { el } = ui;
   const asked = Number.parseInt(ctx.query.get("limit") || "", 10);
   const limit = Number.isInteger(asked) && asked >= 1 ? Math.min(asked, MAX_LIST) : PAGE;
+  const offset = pageOffset(ctx);
   const picker = ui.choice("Pictures of", choices.filter((item) => !item.excluded || item.value === scope),
     { value: scope, onchange: (value) => ctx.navigate(address(ctx, { scope: value })) });
   const excluded = choices.filter((item) => item.excluded);
-  const gallery = await ctx.api("media.gallery", { scope, limit });
+  const gallery = await ctx.api("media.gallery", { scope, limit, offset });
   const names = new Map(gallery.subjects.map((item) => [item.subject, item.name || item.subject]));
-  const adding = ctx.has("media.upload") ? adder(ctx, [scope], () => ctx.navigate(address(ctx, { scope, limit: ctx.query.get("limit") }))) : null;
+  const adding = ctx.has("media.upload") ? adder(ctx, [scope], () => ctx.navigate(address(ctx, { scope, limit, offset }))) : null;
 
   const page = el("div", { class: "g-stack g-loose" },
     el("div", { class: "art-top" }, picker.node, excluded.length
@@ -86,15 +128,17 @@ async function galleryView(root, ctx, scope, choices) {
           el("span", { class: "g-grow" }, el("span", { class: "g-title g-clip art-block" }, item.name || item.subject),
             el("span", { class: "g-muted g-ref art-block" }, item.subject)))))
         : ui.empty("Nothing here uses pictures yet.")),
+    gallery.collections?.length ? el("section", { class: "g-stack", "aria-label": "Collections" },
+      ui.eyebrow("Collections"), gallery.collections.map(({ id, count }) =>
+        el("div", { class: "g-row" }, ui.link(id, "art", [], { scope, collection: id }),
+          el("span", { class: "g-muted" }, count + (count === 1 ? " picture" : " pictures"))))) : null,
     el("section", { class: "g-stack", "aria-label": "Pictures" },
       ui.eyebrow("Pictures"),
       adding ? adding.tray : ui.unavailable("Adding pictures", "This app does not serve media.upload."),
       gallery.images.length || adding ? el("div", { class: "art-grid" }, adding ? adding.tile : null,
         gallery.images.map((image) => pictureCard(ctx, image, usedBy(image, names)))) : null,
       gallery.images.length ? null : ui.empty("No pictures here yet."),
-      gallery.more ? (limit < MAX_LIST
-        ? el("div", {}, el("a", { class: "g-button", href: address(ctx, { scope, limit: Math.min(limit * 4, MAX_LIST) }) }, "Show more"))
-        : el("p", { class: "g-muted" }, "Only the first " + MAX_LIST + " pictures are listed.")) : null),
+      pageLinks(ctx, { scope, limit }, offset, limit, gallery.more)),
     problems(ui, gallery.problems));
   root.append(page);
 }
@@ -103,7 +147,7 @@ async function galleryView(root, ctx, scope, choices) {
 function usedBy(image, names, only) {
   const uses = image.used_by.filter((use) => !only || use.subject === only);
   if (!uses.length) return "Not placed anywhere";
-  return "Used in " + uses.map((use) => (only ? use.slot : use.slot + " of " + (names.get(use.subject) || use.subject))
+  return "Used in " + uses.map((use) => (use.label || use.slot) + (only ? "" : " of " + (names.get(use.subject) || use.subject))
     + (USED[use.mode] === undefined ? " (" + use.mode + ")" : USED[use.mode])).join(", ");
 }
 
@@ -122,6 +166,7 @@ async function subjectView(root, ctx, scope, subject) {
     return null;
   };
   const added = new Set();  // gallery slots added on this page, not yet placed
+  let slotOffset = 0;
   const region = el("div", { class: "g-stack g-loose" });
   root.append(region);
   const editable = () => art.editable && (ctx.has("media.place") || ctx.has("media.upload"));
@@ -149,7 +194,7 @@ async function subjectView(root, ctx, scope, subject) {
 
   const slotCard = (slot, mine) => {
     const conflicted = art.conflicts.includes(slot.slot);
-    const title = slotTitle(slot.slot);
+    const title = mine?.label || slotTitle(slot.slot);
     const label = (art.name || art.subject) + ": " + title.toLowerCase();
     const use = slotUse(slot.slot);
     const name = slot.state === "shown" ? named(slot.image) : null;
@@ -207,11 +252,11 @@ async function subjectView(root, ctx, scope, subject) {
       if (!GALLERY_SLOT.test(value)) { name.setError("A gallery slot is gallery and a number, such as gallery1."); return; }
       name.setError("");
       added.add(value);
-      render();
+      render(value);
     })));
   };
 
-  function render() {
+  function render(focusSlot) {
     const who = art.name || art.subject;
     ctx.setTitle(who);
     ctx.setCrumb(ui.link("Art", "art", [], { scope }), " / " + scope);
@@ -221,6 +266,10 @@ async function subjectView(root, ctx, scope, subject) {
     const slots = new Map(firstSlots(art.subject).map((name) => [name, read.get(name) || { slot: name, state: "empty" }]));
     for (const [name, slot] of read) slots.set(name, slot);
     for (const name of added) if (!slots.has(name)) slots.set(name, { slot: name, state: "empty" });
+    const ordered = [...slots.values()];
+    const index = focusSlot ? ordered.findIndex((slot) => slot.slot === focusSlot) : Math.min(slotOffset, ordered.length - 1);
+    slotOffset = Math.floor(index / COLLECTION_PAGE) * COLLECTION_PAGE;
+    const turnSlots = (by) => { slotOffset += by; render(); };
     const pictures = galleries.flatMap(({ scope: from, images }) => images.map((image) => ({ image, from })));
     const adding = art.editable && ctx.has("media.upload") ? adder(ctx, art.reusable, () => reload()) : null;
     region.replaceChildren(...present(
@@ -233,7 +282,10 @@ async function subjectView(root, ctx, scope, subject) {
         art.editable ? null : ui.notice("This device's sync records cannot be read, so no slot can be changed here.", { kind: "bad" })),
       el("section", { class: "g-stack", "aria-label": "Where these pictures show" },
         ui.eyebrow("Where these pictures show"),
-        el("div", { class: "art-slots" }, [...slots.values()].map((slot) => slotCard(slot, own[slot.slot]))),
+        el("div", { class: "art-slots" }, ordered.slice(slotOffset, slotOffset + COLLECTION_PAGE).map((slot) => slotCard(slot, own[slot.slot]))),
+        ordered.length > COLLECTION_PAGE ? ui.actions(
+          slotOffset ? ui.button("Previous slots", () => turnSlots(-COLLECTION_PAGE)) : null,
+          slotOffset + COLLECTION_PAGE < ordered.length ? ui.button("Next slots", () => turnSlots(COLLECTION_PAGE)) : null) : null,
         art.editable && ctx.has("media.place") ? newSlot() : null),
       el("section", { class: "g-stack", "aria-label": "All pictures" },
         el("div", { class: "g-row g-between" }, ui.eyebrow("All pictures of " + who),
@@ -307,7 +359,8 @@ function adder(ctx, scopes, done) {
 // where it is used.
 function pictureCard(ctx, image, used) {
   const { el } = ctx.ui;
-  const label = image.state === "readable" ? describe(image.provenance) : "Unavailable picture";
+  const label = image.used_by.find((use) => use.label)?.label ||
+    (image.state === "readable" ? describe(image.provenance) : "Unavailable picture");
   return el("div", { class: "art-card" },
     image.state === "readable" ? frame(ctx, { aspect: "3/4", image: image.image, label })
       : el("div", { class: "art-frame art-aspect-3-4" }, el("span", { class: "art-frame-text art-bad" }, "Unavailable: " + (image.reason || "unknown"))),

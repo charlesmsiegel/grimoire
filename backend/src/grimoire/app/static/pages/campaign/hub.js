@@ -74,6 +74,8 @@ export async function showHub(root, ctx, campaign, asked, audience) {
   const rules = ctx.registered("rules") ? ui.buttonLink("Rules", "rules", [campaign],
     { chat: chat || undefined, audience: audience === "director" ? "director" : undefined }, { size: "small" }) : null;
   const nav = el("div", { class: "g-row" }, ui.buttonLink("All campaigns", "campaign", [], undefined, { size: "small" }), ...browse, chronicle, time, companions, world, forks, prep, rules,
+    found && ctx.registered("art") && ctx.has("media.gallery")
+      ? ui.buttonLink("Browse pictures", "art", [], { scope: "campaign:" + campaign }, { size: "small" }) : null,
     chats.length ? el("span", { class: "g-muted" }, count(chats.length, "chat") + " in this campaign") : null,
     el("nav", { class: "g-chips", "aria-label": "This campaign's chats" }, chips));
   root.append(el("div", { class: "g-stack campaign-top" }, cover, nav));

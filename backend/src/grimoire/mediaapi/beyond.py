@@ -139,11 +139,12 @@ class BeyondSlots:
         """One slot of one subject as it shows (``empty`` when nothing was ever placed there), with the etag
         of the subject's own placement for a compare-and-swap edit."""
         if resolution is None:
-            resolution = self.images.effective_placements(subject)  # type: ignore[attr-defined]
+            only = frozenset((slot,)) if isinstance(subject, OwnerRef) else None
+            resolution = self.images.effective_placements(subject, owner_slots=only)  # type: ignore[attr-defined]
         found = resolution.slot(slot)
         view = {"slot": slot, "state": "empty"} if found is None else slot_view(found, resolution)
         if own is None:
-            own, _ = self._own_placements(subject)  # type: ignore[attr-defined]
+            own, _ = self._own_placements(subject, slot=slot)  # type: ignore[attr-defined]
         mine = next((entry for entry in own if entry["slot"] == slot), None)
         view["etag"] = None if mine is None else mine.get("etag")
         return view
@@ -162,7 +163,7 @@ class BeyondSlots:
         except ValueError as error:
             raise ApiRefused("invalid_field", f"slot: {error}") from None
         shown = []
-        with self.store.read_pass():  # type: ignore[attr-defined]
+        with self.store.read_pass(), self.store.cached_reads():  # type: ignore[attr-defined]
             for text in dict.fromkeys(subjects):
                 try:
                     view = self._slot_state(subject_ref(text), slot)

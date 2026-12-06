@@ -31,7 +31,7 @@ from grimoire.chatstore import campaign_plays, campaign_taken_ids, instance_play
 from grimoire.core.entity import EntityInstance
 from grimoire.core.entity_codec import ENTITY_SCHEMA, definition_to_payload, instance_to_payload
 from grimoire.core.identity import (
-    ChatRef, ImageRef, InstanceRef, LegacyId, PlacementRef, ScopeRef, SourceRef, TranscriptRef, paired_instances,
+    ChatRef, ImageRef, InstanceRef, LegacyId, OwnerRef, PlacementRef, ScopeRef, SourceRef, TranscriptRef, paired_instances,
 )
 from grimoire.core.index import LegacyIdMap
 from grimoire.images import IMAGE_SCHEMA, PLACEMENT_SCHEMA, placement_to_payload
@@ -218,6 +218,7 @@ class _Target:
     outcome: str
     etag: str | None = None  # what a dependent pins: the current file's etag or the one being written
     envelope: object = None
+    v1_changed: bool = False
 
 
 @dataclass
@@ -299,6 +300,7 @@ class ImportPlan:
             if outcome == WRITE:
                 self.digests[path] = desired
             elif prior is not None and self.receipts.desired.get(path, desired) != desired:
+                target.v1_changed = True
                 self._unresolve(legacy_id, "v1_changed", path)  # what V1 holds now is not what was imported
         return target
 
@@ -837,7 +839,13 @@ class ImportPlan:
 
     # -- pictures ---------------------------------------------------------------------------
     def _need_ok(self, need: object) -> bool:
-        if isinstance(need, (SourceRef, InstanceRef, ImageRef)):
+        if isinstance(need, OwnerRef):
+            return (self._source_usable(need.scope) if need.campaign_id is None
+                    else self._usable(_path_of(ScopeRef(need.campaign_id))))
+        if isinstance(need, ImageRef):
+            target = self.targets.get(_path_of(need))
+            return target is not None and target.outcome in (WRITE, PRESENT) and not target.v1_changed
+        if isinstance(need, (SourceRef, InstanceRef)):
             return self._usable(_path_of(need))
         return id(need) in self._placed  # an earlier placement this one adjusts
 
@@ -900,7 +908,7 @@ class ImportPlan:
                     self._unresolve(placing.legacy_id, "invalid_placement", f"{target.path}: {error}")
                     continue
                 self.places.append((placing.subject, placing.slot, placing.placement))
-            if target.outcome in (WRITE, PRESENT):  # a dependent builds only on art that is as imported
+            if target.outcome in (WRITE, PRESENT) and not target.v1_changed:
                 self._placed.add(id(placing))
         self._probe = probe
 
