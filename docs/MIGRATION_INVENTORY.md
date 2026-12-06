@@ -57,7 +57,7 @@ Parsed files are capped at 16 MiB; a larger one is still hashed but blocks as `t
 
 ## Format contract
 
-V0.2.1 records no layout version, so the scanner asserts the `grimoire-0.2.1` contract (git tag `0.2.1`) and reports deviations. A root needs `worlds/` or `campaigns/`. An `inference_format` other than `1` or `2` in `config.md` or a `campaign.md` is `newer_format` (blocking; V1 only writes `2`, so anything else fails closed). A campaign whose `world_copy` is not `overlay` is a legacy full-copy campaign: overlay rules are **not** applied to it, and its inheritance is `unresolved`. Legacy real-date scene names are reported, not renamed. V1's own rules are ported, not approximated:
+V0.2.1 records no layout version, so the scanner asserts the `grimoire-0.2.1` contract (git tag `0.2.1`) and reports deviations. A root needs `worlds/`, `campaigns/`, or a recognizable standalone character or PC roster header. An `inference_format` other than `1` or `2` in `config.md` or a `campaign.md` is `newer_format` (blocking; V1 only writes `2`, so anything else fails closed). A campaign whose `world_copy` is not `overlay` is a legacy full-copy campaign: overlay rules are **not** applied to it, and its inheritance is `unresolved`. Legacy real-date scene names are reported, not renamed. V1's own rules are ported, not approximated:
 
 - **Frontmatter:** exact port of V1's parser (string scalars, comma lists, CRLF fences, `{}` when unterminated).
 - **Text and hashes:** strict UTF-8 with universal newlines. Every V1 hash (card, persona, flat record, actor directory, sync and appearance bases) is sha256 of that normalized text, so a CRLF copy hashes as V1 hashed it. Invalid UTF-8 or JSON is a finding, never a crash.

@@ -25,11 +25,11 @@ from datetime import datetime, timezone
 
 from grimoire.chats import (
     CAMPAIGN_CONTINUITY, CHAT_SCHEMA, NOT_WITNESSED, SCOPE_SCHEMA, ChatModelError, ChatRecord, Launch, NewBinding,
-    PlayScope, WorldBinding, chat_from_payload, chat_to_payload, scope_to_payload,
+    PlayScope, WorldBinding, chat_from_payload, chat_to_payload, scope_from_payload, scope_to_payload,
 )
 from grimoire.chatstore import campaign_plays, campaign_taken_ids, instance_plays
 from grimoire.core.entity import EntityInstance
-from grimoire.core.entity_codec import ENTITY_SCHEMA, definition_to_payload, instance_to_payload
+from grimoire.core.entity_codec import ENTITY_SCHEMA, definition_from_payload, definition_to_payload, instance_to_payload
 from grimoire.core.identity import (
     ChatRef, ImageRef, InstanceRef, LegacyId, OwnerRef, PlacementRef, ScopeRef, SourceRef, TranscriptRef, paired_instances,
 )
@@ -253,6 +253,8 @@ class ImportPlan:
     source_components: dict = field(default_factory=dict)
     targets: dict[str, _Target] = field(default_factory=dict)
     unresolved: list[dict] = field(default_factory=list)
+    new_authored_sources: set[str] = field(default_factory=set)
+    external_link_targets: set[SourceRef] = field(default_factory=set)
     new_campaigns: set[str] = field(default_factory=set)
     new_actors: dict[str, set[str]] = field(default_factory=dict)
     images: list[tuple] = field(default_factory=list)
@@ -327,15 +329,42 @@ class ImportPlan:
         if target.outcome == WRITE:
             self.puts.append(target.envelope)
 
+    def plan_records(self) -> None:
+        """Finish each dependency before using it in another record's identity or pin."""
+        independent = {s: info for s, info in self.desired.sources.items() if "campaign_id" not in info}
+        phase("Planning V1 sources", len(self.desired.sources), "total sources")
+        self.plan_sources(independent)
+        phase("Planning V1 definitions", len(self.desired.definitions), "total definitions")
+        self.plan_definitions(independent)
+        self.extend_sources({s: info for s, info in independent.items() if self.reviewed_scope or "world" not in info})
+
+        phase("Planning V1 campaigns", len(self.desired.campaigns), "total campaigns")
+        admitted = {}
+        for campaign in self.desired.campaigns:
+            taken = self.plan_campaign_scope(campaign)
+            if taken is not None:
+                admitted[campaign.campaign_id] = campaign, taken
+        cast = {s: info for s, info in self.desired.sources.items() if "campaign_id" in info}
+        for info in cast.values():
+            if info["campaign_id"] not in admitted:
+                self._unresolve(info["legacy_id"], "campaign_not_imported", info["campaign_id"])
+        self.plan_sources({s: info for s, info in cast.items() if info["campaign_id"] in admitted})
+        self.plan_definitions(cast)
+        self.extend_sources(cast)
+        for campaign, taken in admitted.values():
+            for actor in campaign.actors:
+                self._plan_actor(campaign, actor, taken)
+            self._plan_chats(campaign)
+
     # -- sources and definitions ------------------------------------------------------------
     def _prior(self, key: str, field_name: str) -> dict[str, str]:
         """legacy id -> what an earlier run of this archive imported it as (from the cumulative receipt)."""
         return {row["legacy_id"]: row[field_name] for row in self.receipts.mapping.get(key, ())
                 if isinstance(row.get("legacy_id"), str) and isinstance(row.get(field_name), str)}
 
-    def plan_sources(self) -> None:
+    def plan_sources(self, sources: Mapping[str, dict]) -> None:
         prior = self._prior("sources", "source")
-        for source, info in sorted(self.desired.sources.items()):
+        for source, info in sorted(sources.items()):
             marker = {"archive_id": self.archive_id, "legacy_id": info["legacy_id"]}
             path = "/".join(manifest_parts(source))
             earlier = prior.get(info["legacy_id"])
@@ -343,12 +372,15 @@ class ImportPlan:
                 self.targets[path] = _Target(path, "source", info["legacy_id"], "conflict")
                 self._unresolve(info["legacy_id"], "already_imported_as", earlier)
                 continue
+            managed = bool(self.reviewed_scope) or "world" not in info
             links = tuple(LinkSpec(*link) for link in info["links"])
-            manifest = SourceManifest(source, self.owner, info["title"], {}, links, extra={MARKER: marker})
+            manifest = SourceManifest(source, self.owner, info["title"], {}, () if managed else links,
+                                      extra={MARKER: marker})
             path = _path_of(manifest)
             if path not in self.receipts.written:
                 found = self.store.check_source(source)
-                if not isinstance(found, str) or found != "missing_source":
+                occupied = "world" not in info and source in self.store.source_facts().prints
+                if found != "missing_source" or occupied:
                     if isinstance(found, str) or found.manifest.extra.get(MARKER) != marker:
                         self.targets[path] = _Target(path, "source", info["legacy_id"], "conflict")
                         self._unresolve(info["legacy_id"], "source_exists", source)
@@ -357,7 +389,7 @@ class ImportPlan:
                                         "gone: the import cannot tell what was deleted since", "receipt_missing")
             rendered = _render(self.store, manifest)
             target = self._decide(path, "source", info["legacy_id"], rendered, manifest,
-                                  None if self.reviewed_scope and path in self.receipts.written else etag(rendered))
+                                  None if managed and path in self.receipts.written else etag(rendered))
             if target.outcome in (PRESENT, KEPT):
                 stored = self.store.check_source(source)
                 if isinstance(stored, str) or stored.manifest.extra.get(MARKER) != marker:
@@ -365,7 +397,7 @@ class ImportPlan:
                     self._unresolve(info["legacy_id"], "source_unavailable", str(stored) if isinstance(stored, str)
                                     else source)
                     continue
-                if not self.reviewed_scope:
+                if not managed:
                     self._links_kept(stored.manifest, links, info["legacy_id"])
             self._put(target)
 
@@ -375,15 +407,27 @@ class ImportPlan:
             if (link.subject, link.relation, link.object) not in have:
                 self._unresolve(legacy_id, "link_not_added", f"{link.subject} {link.relation} {link.object}")
 
-    def extend_sources(self) -> None:
+    def extend_sources(self, sources: Mapping[str, dict]) -> None:
         """Add newly reviewed heads and links without restoring a component removed in V2."""
-        self.source_components = thaw(self.receipts.report.get("source_components", {}))
-        for source, info in self.desired.sources.items():
+        usable = {}
+        external_versions = {}
+        for ref in self.desired.definitions:
+            if ref.source in sources and self._usable(_path_of(ref)):
+                usable.setdefault(ref.source, []).append(ref)
+        for source, info in sources.items():
             path = "/".join(manifest_parts(source))
             if not self._source_usable(source):
                 continue
             target = self.targets[path]
             creating = target.outcome == WRITE
+            if creating and "world" not in info:
+                if source not in usable:
+                    self.puts.remove(target.envelope)
+                    self.digests.pop(path, None)
+                    target.outcome = "conflict"
+                    self._unresolve(info["legacy_id"], "no_importable_versions", source)
+                    continue
+                self.new_authored_sources.add(source)
             base = target.envelope if creating else self.store.check_source(source).manifest
             prior = self.source_components.setdefault(source, {"heads": {}, "links": []})
             # Legacy receipts may predate component tracking. A still-owned manifest supplies
@@ -395,9 +439,7 @@ class ImportPlan:
             elif base.title != info["title"]:
                 self._unresolve(info["legacy_id"], "source_title_kept", path)
             heads, links = dict(base.heads), list(() if creating else base.links)
-            for ref in self.desired.definitions:
-                if ref.source != source or not self._usable(_path_of(ref)):
-                    continue
+            for ref in usable.get(source, ()):
                 key = f"{ref.kind}/{ref.entity_id}"
                 if key in prior["heads"] or key in heads:
                     if heads.get(key) != ref.revision:
@@ -410,6 +452,14 @@ class ImportPlan:
                 ends = (SourceRef.parse(link.subject), SourceRef.parse(link.object))
                 if not all(self._usable(_path_of(ref)) for ref in ends):
                     continue
+                obj = ends[1]
+                external = obj.source != source
+                if external:
+                    if obj not in external_versions:
+                        external_versions[obj] = self._external_version_available(obj)
+                    if not external_versions[obj]:
+                        self._unresolve(info["legacy_id"], "link_target_unavailable", str(obj))
+                        continue
                 seen = triple in reviewed_links
                 if not seen:
                     # Remember present, added and withheld relationships alike: later reviews
@@ -421,11 +471,14 @@ class ImportPlan:
                 # A revision added by the catalog can form a first-time pair with a legacy
                 # portrayal. If both predate tracking, a missing link may be a V2 deletion.
                 catalog_end = any(self.targets[_path_of(ref)].outcome == WRITE or
-                                  prior["heads"].get(f"{ref.kind}/{ref.entity_id}") == ref.revision for ref in ends)
+                                  (ref.source == source and prior["heads"].get(f"{ref.kind}/{ref.entity_id}")
+                                   == ref.revision) for ref in ends)
                 if seen or (not creating and not catalog_end):
                     self._unresolve(info["legacy_id"], "link_not_added", " ".join(triple))
                     continue
                 links.append(link)
+                if external and self.targets[_path_of(obj)].outcome != WRITE:
+                    self.external_link_targets.add(obj)
             amended = replace(base, heads=heads, links=tuple(links))
             if creating:
                 self.puts.remove(target.envelope)
@@ -439,11 +492,32 @@ class ImportPlan:
             target.etag = self.digests[path] = etag(probe.preview()[path])
             self.puts.append(amended)
 
+    def _external_version_available(self, ref: SourceRef) -> bool:
+        """An identical campaign copy can reuse only its resolvable, still-attributable world revision."""
+        target = self.targets[_path_of(ref)]
+        if target.outcome == WRITE:
+            return True
+        stored = self.store.check_definition(ref)
+        if not isinstance(stored, StoredDefinition) or stored.etag != target.etag:
+            return False
+        if stored.envelope.extra.get("schema") != ENTITY_SCHEMA:
+            return False
+        try:
+            actual = definition_from_payload(ref, ENTITY_SCHEMA, stored.envelope.payload)
+        except ValueError:
+            return False
+        origin = actual.extras.get("v1")
+        expected = target.envelope.payload["v1"]
+        return isinstance(origin, Mapping) and all(origin.get(key) == expected[key]
+                                                   for key in ("legacy_id", "sha256", "text"))
+
     def _source_usable(self, source: str) -> bool:
         return self._usable("/".join(manifest_parts(source)))
 
-    def plan_definitions(self) -> None:
+    def plan_definitions(self, sources: Mapping[str, dict]) -> None:
         for ref, item in sorted(self.desired.definitions.items(), key=lambda pair: str(pair[0])):
+            if ref.source not in sources:
+                continue
             if not self._source_usable(ref.source):
                 self._unresolve(item.legacy_id, "source_not_imported", ref.source)
                 continue
@@ -489,10 +563,6 @@ class ImportPlan:
                               owner=self.owner, extra={"schema": ENTITY_SCHEMA})
 
     # -- campaigns ---------------------------------------------------------------------------
-    def plan_campaigns(self) -> None:
-        for campaign in self.desired.campaigns:
-            self._plan_campaign(campaign)
-
     def _scope_readable(self, path: str, legacy: str) -> bool:
         try:
             self.store.read_exact(path)
@@ -502,7 +572,8 @@ class ImportPlan:
             return False
         return True
 
-    def _plan_campaign(self, campaign: Campaign) -> None:
+    def plan_campaign_scope(self, campaign: Campaign) -> frozenset[str] | None:
+        """Admit the campaign once, before planning any writes that belong to it."""
         cid, legacy = campaign.campaign_id, campaign.legacy_id
         earlier = self._prior("campaigns", "campaign_id").get(legacy)
         if earlier is not None and earlier != cid:  # one V1 campaign is imported once, under one id
@@ -556,25 +627,22 @@ class ImportPlan:
             self.relied_scopes[cid] = scope_path
         if presence == "absent":
             self.new_campaigns.add(cid)
-            taken: frozenset[str] = frozenset()  # nothing names a campaign no folder or ledger knows
-        else:
-            try:
-                taken = campaign_taken_ids(self.store, cid)
-            except TakenIdsUnlisted as error:
-                self._unresolve(legacy, "taken_ids_unlisted", str(error))
-                return
-        for actor in campaign.actors:
-            self._plan_actor(campaign, actor, taken)
-        self._plan_chats(campaign)
+            return frozenset()  # nothing names a campaign no folder or ledger knows
+        try:
+            return campaign_taken_ids(self.store, cid)
+        except TakenIdsUnlisted as error:
+            self._unresolve(legacy, "taken_ids_unlisted", str(error))
+            return None
 
     def _ours(self, cid: str, marker: Mapping) -> bool:
         """Whether campaign ``cid``'s play scope carries this archive's marker for this V1 campaign."""
         try:
-            stored = self.store.read(ScopeRef(cid))
+            ref = ScopeRef(cid)
+            record = self.store.read(ref).record
+            scope = scope_from_payload(ref, record.schema, record.payload)
         except (StoreError, ValueError, OSError):
             return False
-        payload = stored.record.payload
-        return isinstance(payload, Mapping) and payload.get(MARKER) == marker
+        return scope.extras.get(MARKER) == marker
 
     def _plan_actor(self, campaign: Campaign, actor, taken: frozenset[str]) -> None:  # type: ignore[no-untyped-def]
         legacy = actor.extras["v1"]["legacy_id"]
@@ -607,6 +675,10 @@ class ImportPlan:
             if earlier is not None and self.receipts.desired.get(path) == etag(earlier):
                 desired = etag(earlier)
         target = self._decide(path, "actor", legacy, rendered, envelope, desired)
+        if target.v1_changed and target.outcome in (PRESENT, KEPT) and not self._derives(actor.ref, actor.definition):
+            # V1 detached/reassigned this seat after import. The established V2 actor still plays its old source.
+            target.outcome = "conflict"
+            self._unresolve(legacy, "actor_portrayal_conflict", str(actor.ref))
         if target.outcome == WRITE:
             self.new_actors.setdefault(campaign.campaign_id, set()).add(actor.ref.instance_id)
         self._put(target)
@@ -804,11 +876,9 @@ class ImportPlan:
         return False
 
     def _derives(self, ref: InstanceRef, definition: SourceRef) -> bool:
-        """Whether the actor at ``ref``, as stored, still derives from ``definition``: always when this
-        run writes it or it is as an earlier run wrote it; when a V2 edit kept it, only if its stored
-        ``derived_from`` names the same entity (a V2 edit may have re-sourced it to another portrayal)."""
+        """A V2 edit or changed V1 appearance can disagree with the actor's established portrayal."""
         target = self.targets.get(_path_of(ref))
-        if target is None or target.outcome != KEPT:
+        if target is None or (target.outcome != KEPT and not target.v1_changed):
             return True
         try:
             stored = self.store.read(ref)
@@ -969,8 +1039,8 @@ class ImportPlan:
         }
         if self.source_origin:
             self._review["source_origin"] = self.source_origin
-        if "source_components" in self.receipts.report:
-            self._review["source_components"] = thaw(self.receipts.report["source_components"])
+        if self.source_components or "source_components" in self.receipts.report:
+            self._review["source_components"] = self.source_components
         history = thaw(self.receipts.report.get("scope_history", {}))
         coverage_changed = False
         if self.reviewed_scope:
@@ -1104,9 +1174,18 @@ class ImportPlan:
                     if now_bytes is None or etag(now_bytes) != target.etag:
                         raise StaleWrite([(path, "changed since the plan")])
             for cid, scope_path in sorted(self.relied_scopes.items()):
-                if any(path.startswith(f"campaigns/{cid}/") for path in self._preview) and (
-                        store.campaign_presence(cid) != "present" or store.read_exact(scope_path) is None):
+                if store.campaign_presence(cid) != "present" or store.read_exact(scope_path) is None:
                     raise StaleWrite([(scope_path, "removed")])  # never add to a campaign deleted since the plan
+            if self.external_link_targets:
+                with store.read_pass():
+                    for ref in sorted(self.external_link_targets, key=str):
+                        if not self._external_version_available(ref):
+                            raise StaleWrite([(_path_of(ref), "linked world revision changed since the plan")])
+            if self.new_authored_sources:
+                occupied = self.new_authored_sources.intersection(store.source_facts().prints)
+                if occupied:
+                    raise StaleWrite([("/".join(manifest_parts(source)), "source occupied since the plan")
+                                      for source in sorted(occupied)])
             for cid, ids in sorted(self.new_actors.items()):
                 taken = campaign_taken_ids(store, cid, spent=spent)
                 clash = sorted(ids & taken)
@@ -1197,14 +1276,8 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
                                 "reconciliation_required")
         plan = ImportPlan(store, handle, owner, at, archive, manifest["source_fingerprint"], chosen, desired,
                           receipts, reviewed_scope, source_origin, guard, scope_evidence or {})
-        phase("Planning V1 sources", len(desired.sources), "total sources")
-        plan.plan_sources()
-        phase("Planning V1 definitions", len(desired.definitions), "total definitions")
-        plan.plan_definitions()
-        if reviewed_scope:
-            plan.extend_sources()
-        phase("Planning V1 campaigns", len(desired.campaigns), "total campaigns")
-        plan.plan_campaigns()
+        plan.source_components = thaw(receipts.report.get("source_components", {}))
+        plan.plan_records()
         phase("Planning V1 images", len(desired.pictures), "total images")
         plan.plan_pictures(ImageLibrary(store, handle, owner=owner))
         phase("Staging V1 paths for review")

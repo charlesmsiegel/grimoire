@@ -279,8 +279,7 @@ def test_declining_a_world_portrayal_never_drops_a_campaign_s_detached_actor(env
     env.rescan()
     skip = frozenset({legacy(f"worlds/{OLD}/characters/mara/default.json")})
     review = env.plan(Selection({OLD: SALTMARCH}, {"the-drowned-ledger": CAMPAIGN_ID}, skip)).review()
-    assert ("cast_not_imported", "characters/mara") in reasons(review)
-    assert review["mapping"]["scenes"] == []
+    _assert_campaign_portrayal_bound(review, "mara")
 
 
 def test_declining_a_world_portrayal_never_drops_an_actor_the_world_does_not_list(env):
@@ -288,5 +287,13 @@ def test_declining_a_world_portrayal_never_drops_an_actor_the_world_does_not_lis
     env.rescan()
     skip = frozenset({legacy(f"worlds/{OLD}/characters/seraphine/default.json")})
     review = env.plan(Selection({OLD: SALTMARCH}, {"the-drowned-ledger": CAMPAIGN_ID}, skip)).review()
-    assert ("cast_not_imported", "characters/seraphine") in reasons(review)
-    assert review["mapping"]["scenes"] == []
+    _assert_campaign_portrayal_bound(review, "seraphine")
+
+
+def _assert_campaign_portrayal_bound(review, actor_id):
+    actor = next(row for row in review["mapping"]["actors"] if row["v1_ref"] == f"characters/{actor_id}")
+    portrayal = next(row for row in review["mapping"]["definitions"]
+                     if row["legacy_id"] == legacy(f"{CAMPAIGN}/characters/{actor_id}/default.json"))
+    assert actor["derives_from"] == portrayal["ref"]
+    scene, = review["mapping"]["scenes"]
+    assert actor["ref"] in scene["cast"]

@@ -219,11 +219,7 @@ def _card(ctx: Context, entry, actor: Actor) -> Version:
                           if k not in ("grimoire_label", "chub_source"))
     if unknown:
         ctx.finding("unknown_fields", entry.path, detail=",".join(unknown))
-    name = data.get("name")
-    version.display_name = (name if isinstance(name, str) and name else None) or actor.id
-    label = extensions.get("grimoire_label") if isinstance(extensions, dict) else None
-    fallback = data.get("character_version")
-    version.label = next((v for v in (label, fallback) if isinstance(v, str) and v), version.id)
+    version.display_name, version.label = card_labels(data, actor.id, version.id)
     version.texts = [data[k] for k in CARD_TEXT_FIELDS if isinstance(data.get(k), str)]
     greetings = data.get("alternate_greetings")
     if isinstance(greetings, list):
@@ -231,6 +227,15 @@ def _card(ctx: Context, entry, actor: Actor) -> Version:
     version.greetings = (1 if isinstance(data.get("first_mes"), str) and data["first_mes"] else 0) + (
         sum(1 for g in greetings if isinstance(g, str)) if isinstance(greetings, list) else 0)
     return version
+
+
+def card_labels(data: dict, actor_id: str, version_id: str) -> tuple[str, str]:
+    name = data.get("name")
+    extensions = data.get("extensions")
+    label = extensions.get("grimoire_label") if isinstance(extensions, dict) else None
+    fallback = data.get("character_version")
+    return (name if isinstance(name, str) and name else actor_id,
+            next((v for v in (label, fallback) if isinstance(v, str) and v), version_id))
 
 
 def _persona(ctx: Context, entry, actor: Actor) -> Version:

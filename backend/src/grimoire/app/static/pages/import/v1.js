@@ -121,7 +121,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     full.input.addEventListener("change", syncChoices);
     show(providerImport ? providerPanel(found) : null,
       step("Saved V1 inventory", facts([["Archive", found.archive_id], ["Scanned", found.scanned_at], ["Status", found.status]]),
-      whole.node, el("h3", {}, "Worlds"), ...picks("worlds"), el("h3", {}, "Campaigns"), ...picks("campaigns"),
+      whole.node, el("p", {}, "Whole library includes standalone characters, PCs and their versions."),
+      el("h3", {}, "Worlds"), ...picks("worlds"), el("h3", {}, "Campaigns"), ...picks("campaigns"),
       parent.node, full.node, preview, rows("Full scan findings", found.findings), rows("Full scan unresolved", found.unresolved),
       rows("Full scan losses", found.losses)));
     syncChoices();

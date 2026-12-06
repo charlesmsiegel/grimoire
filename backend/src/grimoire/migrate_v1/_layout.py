@@ -65,6 +65,12 @@ STRUCTURAL_NAMES = frozenset({
 _FOLDED_NAMES = {name.casefold(): name for name in STRUCTURAL_NAMES}
 
 
+def standalone_header(path: str) -> bool:
+    parts = path.split("/")
+    return (len(parts) == 3 and parts[0] in ACTOR_BASES
+            and parts[2] == ("character.md" if parts[0] == "characters" else "pc.md"))
+
+
 def case_variant(parts: tuple[str, ...]) -> str | None:
     """The first part that is a different-case spelling of a recognized name, if any."""
     for part in parts:

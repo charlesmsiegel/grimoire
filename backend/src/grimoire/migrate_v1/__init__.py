@@ -19,19 +19,20 @@ from pathlib import Path
 from .. import progress
 from ..core.identity import validate_segment
 from ..library import check_migration_paths, resolve_library
-from . import _campaigns, _identity, _images, _records, _report
+from . import _campaigns, _identity, _images, _records, _report, _layout
 from ._context import Context
 from ._fs import NotADirectory, Options, Snapshot, SourceChanged, TooLarge
 from ._report import SCHEMA, render_json, render_summary
 from ._identity import definition_candidate, world_source
 from ._scenes import parse_posts, post_row
 from ._text import decode as decode_v1_text, parse_frontmatter
+from ._text import safe_id
 
 EXIT_READY, EXIT_USAGE, EXIT_ISOLATION, EXIT_BLOCKED, EXIT_CHANGED = 0, 2, 3, 4, 5
 
 
 class NotAV1Library(ValueError):
-    """The source has neither ``worlds/`` nor ``campaigns/``: not a 0.2.1 library."""
+    """The source has no recognizable world, campaign or standalone roster."""
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,28 @@ def _given_is_link(source, home: Path | None) -> bool:
     return os.path.islink(raw.rstrip("/" + os.sep) or raw)
 
 
+def _has_roster(snap: Snapshot) -> bool:
+    with_versions = set()
+    for path, entry in snap.entries.items():
+        parts = path.split("/")
+        if len(parts) != 3 or parts[0] not in _layout.ACTOR_BASES or entry.kind != "file" or not entry.sha256:
+            continue
+        stem, _, ext = parts[2].rpartition(".")
+        if (ext == ("json" if parts[0] == "characters" else "md") and safe_id(stem)
+                and not _layout.standalone_header(path)):
+            with_versions.add(path.rpartition("/")[0])
+    for path, entry in snap.entries.items():
+        if entry.kind != "file" or not entry.sha256 or not _layout.standalone_header(path):
+            continue
+        try:
+            fields, _ = parse_frontmatter(decode_v1_text(snap.read(path)))
+        except ValueError:
+            continue
+        if fields.get("name") or fields.get("default_version") or path.rpartition("/")[0] in with_versions:
+            return True
+    return False
+
+
 def scan(source, *, archive_id: str, destination=None, environ=None, home: Path | None = None,
          _options: Options | None = None, _roots: tuple[Path, Path] | None = None) -> ScanResult:
     """Inventory the V1 library at `source`. Writes nothing; raises on unusable input.
@@ -76,8 +99,8 @@ def scan(source, *, archive_id: str, destination=None, environ=None, home: Path 
         raise NotAV1Library(f"{src} is not a directory") from None
     try:
         if not any(snap.is_dir(name) or name in snap.entries and snap.entries[name].disposition == "refused"
-                   for name in ("worlds", "campaigns")):
-            raise NotAV1Library(f"{src} has no worlds/ or campaigns/ directory")
+                   for name in ("worlds", "campaigns")) and not _has_roster(snap):
+            raise NotAV1Library(f"{src} has no worlds, campaigns, or standalone character or PC roster")
         manifest = _interpret(Context(snap, archive_id))
         snap.verify_unchanged()
     finally:
