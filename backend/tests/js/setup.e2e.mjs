@@ -61,6 +61,7 @@ test("from no library to an open one, and on to a first chat", { skip: !base }, 
   assert.deepEqual(currentStep(main), ["1Library folder"]);
   assert.equal(main.querySelector("ol.setup-steps").querySelectorAll("a").length, 0, "no step is a link yet");
   assert.ok(byText(main, "h2", "Where should your library live?").length);
+  assert.ok(main.textContent.includes("Models and costs") && !main.textContent.includes("--model FILE"));
   const [folder, device] = main.querySelectorAll("input");
   assert.equal(folder.value, process.env.GRIMOIRE_PLACE, "the folder the app was started on is offered");
   assert.equal(byText(main, "button", "Make the library here").length, 0, "nothing is made before the check");

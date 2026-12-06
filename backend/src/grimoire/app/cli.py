@@ -39,6 +39,7 @@ from .appapi import AppApi
 from .campaign_config import CampaignConfigError, load_campaign_config
 from .campaign_services import configure as configure_campaign, validate_credentials
 from .launcher import Launcher
+from .model_path import default_model_file
 from .libraries import (
     DEFAULT_OWNER,
     SetupError,
@@ -190,6 +191,9 @@ def serve(args: argparse.Namespace) -> None:
     except CampaignConfigError as error:
         raise CliError(str(error)) from None
 
+    def model_file(library: Path) -> Path | None:
+        return args.model.absolute() if args.model is not None else default_model_file(library)
+
     def build(store: LibraryStore, authority: DurableAuthority) -> TextApi:
         api = TextApi(store, authority, owner=args.owner, local_players=args.local_player, peers=peers,
                       stages=campaign_config.stages, agendas=campaign_config.agendas)
@@ -199,7 +203,7 @@ def serve(args: argparse.Namespace) -> None:
             raise CliError(str(error)) from None
         # 112: the model is the settings file's; one that is missing or unusable starts the app without a
         # model, and its Models and costs page says why and can set one up
-        settings = providers.configure(api, args.model)
+        settings = providers.configure(api, model_file(store.root))
         if settings.problem is not None and args.model is not None:
             print(f"no model: {settings.problem['message']}", file=sys.stderr)
         return api
@@ -218,7 +222,7 @@ def serve(args: argparse.Namespace) -> None:
         raise CliError(f"{place.path} has no library yet: run `init` (or open the app without --peer and "
                        "--sync-port) first")
     launcher = Launcher(owner=args.owner, build=build, suggested=place.path,
-                        generation=providers.usable(args.model, args.owner))
+                        generation=providers.usable(model_file(place.path), args.owner, protected=place.path))
     try:
         app = _listen(launcher, args)
         print(f"no library at {place.path} yet: open the address to set one up")
@@ -332,7 +336,7 @@ def parser() -> argparse.ArgumentParser:
     three.add_argument("--sync-port", type=_port, help="also serve this library to paired devices on this port")
     three.add_argument("--campaign-config", type=Path,
                        help="read-only authored stages, NPC agendas and optional labeling model (JSON)")
-    three.add_argument("--model", type=Path, help="the model settings file (JSON): created by the app when missing")
+    three.add_argument("--model", type=Path, help="override this library's device-local model settings file (JSON)")
     three.add_argument("--local-player", action="append", default=[],
                        help="a human principal who plays at this device beside the owner (058); repeat for more")
     three.add_argument("--setup", action="store_true",

@@ -125,9 +125,9 @@ director replies a turn may make, for a scene with no character who can answer. 
 `max_tokens` or `max_completion_tokens`. `price_prompt`, `price_reply` and `price_cached` are optional prices per
 million tokens, written as decimal text ([INFERENCE_UI](INFERENCE_UI.md#prices-and-costs)).
 
-The app's **Models and costs** page (`#/providers`, [INFERENCE_UI](INFERENCE_UI.md)) writes this file too: a
-`--model` file that does not exist yet, or cannot be used, starts the app without a model, and the page says why
-and can set one up.
+Open **System → Models and costs** to save a provider for this library on this device. An ordinary launch
+chooses the settings file automatically. The example's `--model` overrides that location. A missing or
+unusable configuration leaves the library open and the page explains what it needs. [Model settings](INFERENCE_UI.md)
 
 ## Limits of this slice
 

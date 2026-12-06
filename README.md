@@ -33,6 +33,12 @@ and opens its session in your default browser. Keep the console open while playi
 Press Ctrl+C or close the console to stop it. If the browser stays closed, open the
 address printed in the console.
 
+To set up a provider, open your library, choose **System → Models and costs**, and
+save the endpoint and model. For a hosted model, enter the name of the environment
+variable that holds your API key. The shortcut and `serve` both reuse these
+settings on the next launch. For the standard Windows library, the file is
+`%LOCALAPPDATA%\GrimoireV2-model.json`. [Model settings and other library locations](docs/INFERENCE_UI.md)
+
 Watch that console for command progress. When you give the app a command, it prints
 the operation name and a number you can follow through to its outcome. A command
 that is still outstanding prints its elapsed time about every five seconds.

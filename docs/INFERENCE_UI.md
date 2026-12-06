@@ -78,11 +78,26 @@ other `_API_KEY` name can still be pointed at another https endpoint by whoever 
 says whether such a variable is set: the token is the owner's, as for every other op, so name a key variable the
 table owns when the token may be shared.
 
-**Starting.** `serve --model FILE` reads FILE if it exists. A file that does not exist yet, or cannot be used,
-starts the app without a model: generation is refused `no_runtime`, everything else works, and `models` says why
-(`not_configured`, `settings_unreadable`, `settings_invalid`, `key_missing`). A file whose content cannot be used
-is never echoed. Without `--model` the settings are read-only (`file.configured: false`, `save_models` refused
-`read_only`), and a runtime the text API was built with (a test's, say) is left as it is.
+**Starting.** Open a library and choose **System → Models and costs**. The Windows shortcut and plain `serve`
+read the library's settings on this device. Checking settings is local. Saving creates the file on first use.
+For the standard `~/.grimoire-v2` library the file is `GrimoireV2-model.json` in the platform's settings folder.
+
+| Platform | Settings folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%`, falling back to `~/AppData/Local` |
+| macOS | `~/Library/Application Support/GrimoireV2` |
+| Linux and other platforms | `$XDG_CONFIG_HOME/grimoire-v2`, falling back to `~/.config/grimoire-v2` |
+
+Other library folders, including a custom `GRIMOIRE_V2_HOME`, use a filename with a digest of the resolved
+library path. This keeps actor agendas and optional call permissions specific to each location. Moving a
+library selects a fresh settings file. Replacing a library in the same folder reuses its device settings.
+To select an existing file explicitly, use `serve --model FILE`. Relative filenames resolve from the working
+directory. This override also works with older versions.
+
+A missing or unusable file leaves the library open with generation off. The page reports the reason,
+including an invalid configuration or a missing key variable. Embedded apps that supply no settings
+destination retain their own runtime and expose read-only settings. If the account has no discoverable
+settings folder, `--model FILE` supplies a writable destination.
 
 ### Stages
 
