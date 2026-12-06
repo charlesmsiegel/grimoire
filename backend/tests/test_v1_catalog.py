@@ -442,7 +442,8 @@ def test_campaign_coverage_includes_unsupported_parent_art(fixture):
     gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
     after = preview(catalog, gen, campaigns=[CAMPAIGN_ID])
     report = after.review()
-    assert any(r["legacy_id"].endswith(path) for r in report["not_imported"])
+    assert any(r.get("legacy_id", "").endswith(path) and r["reason"] == "unsupported_media"
+               for r in report["unresolved"])
     assert path in report["reviewed_scope"]["dependencies"][CAMPAIGN_ID]
     latest = report["scope_history"]["campaigns"][CAMPAIGN_ID]
     assert latest["issues"] != previous["issues"] and latest["scope_digest"] != previous["scope_digest"]

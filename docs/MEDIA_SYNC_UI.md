@@ -35,7 +35,8 @@ Refusals are the text API's `ApiRefused` (`reason`, `status`). A refused op writ
 | Op | Arguments | Returns |
 |---|---|---|
 | `media.scopes` | none | `sources` (admitted, with title; excluded ones show no art) and `campaigns` |
-| `media.gallery` | `scope`, `limit` (1 to 1000, default 200) | `images`, `more`, `subjects`, `problems` |
+| `media.gallery` | `scope`, optional `offset` (default 0) and `limit` (1 to 1000, default 200) | `images`, `more`, `subjects`, `collections`, `problems` |
+| `media.gallery` with `collection` | world `scope`, V1 collection ID, optional `offset` and `limit` | `members` in original order, `more`, `problems` |
 | `media.art` | `subject` | the subject's slots, own placements, modes, reusable scopes, conflicts |
 | `media.upload` | `scope`, `media` (base64), `note`, `origin`; optionally `subject`, `slot`, `expected`, `crop`, `focus` | `image`, and `art` when placed |
 | `media.place` | `subject`, `slot`, `mode`, `image` (set, adjust), `crop`, `focus`, `expected` | the subject's `art` as it now reads |
@@ -53,6 +54,17 @@ or a campaign as a whole, written as its scope is (`world:saltmarch`, `campaign:
 placements of the scope's own subjects that name it. Provenance shows `origin`, `note` and `legacy_id` as text and
 every other key an importer kept under `other`, as compact JSON cut at 2000 characters. An image whose blob is
 missing or the wrong size is `unavailable` with that `reason`; the picture is never shown from anywhere else.
+
+**Imported galleries.** Choose **Browse pictures** on a world’s library shelf or a campaign’s hub to open its own
+gallery. Gallery uses carry their original V1 names as `label` when the placement preserves `v1_name`. The
+world’s chosen destination source lists its V1 collections by ID and member count. Opening one shows up to 40
+members per page. Each member retains
+its zero-based `index` in the API, displayed as a picture number starting at one. A hidden or unavailable
+member keeps its position and shows its current state. The campaign gallery shows the campaign’s own pictures.
+The parent world’s pictures and collections can be browsed from the world’s shelf.
+Collection pages and owner cover reads scan placement filenames for damage and open only the requested slots
+and the image records those slots use. The gallery overview also reads the scope’s placements to show where
+each picture is used.
 
 **Art.** `slots` is the resolver's answer per slot: `shown` (with `image`, `layer`, `crop`, `focus`,
 provenance), `hidden`, or `unavailable` (with `reason`). Each slot says who decided it (`origin`, `placed_by`).
@@ -213,7 +225,7 @@ marked in `conflicts`.
   This device's version of a conflict can be kept only while one other version stands, as the text API has it;
   with several, one of theirs is kept and this device's is listed as not kept, or it is kept on the other device.
 - Expression slots (`expr.<outfit>.<name>`) are placed by name; there is no expression editor yet.
-- `media.gallery` lists at most 1000 pictures of one scope per call, from the start.
+- `media.gallery` lists up to 1000 pictures per call. Advance `offset` to read the next page of a gallery or collection.
 - A slot is at most 123 characters (018), so a chat or a turn whose id leaves no room after `backdrop.` or `post.`
   takes no picture: the write is refused `invalid_field`.
 - An entry's picture shows on its lorebook's sheet and on the Art page only; nothing shows it during play. A

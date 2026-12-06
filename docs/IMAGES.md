@@ -189,8 +189,13 @@ The [inventory](MIGRATION_INVENTORY.md) rows map as follows. `grimoire.import_v1
 |---|---|
 | Image object with an intact blob | `add_image` in the owning source, with `provenance.legacy_id` |
 | A V1 object placed from several worlds (V1 objects are library-global; V2 image objects belong to one source, and W7 refuses another source's image) | one `add_image` **per owning source**, each with the same `provenance.legacy_id`; the bytes are one shared blob. Art used only by a campaign may instead be one campaign image |
-| `resolved` avatar / gallery placement | `set`, role `avatar` / `gallery`, slot = the V1 name |
+| Character or PC avatar / gallery placement | `set` on the portrayal. A campaign's own additional slot belongs to the actor playing that portrayal |
+| World or campaign cover | `cover` on the scope owner |
+| World or campaign image library | One named gallery placement per local picture on the scope owner. The original name is preserved in `v1_name`, including a gallery entry named `cover` |
+| World image collection | One ordered placement per original member on the world owner. Format 1 uses the named world gallery placement and its focus. Format 2 uses a V1 image object. Missing pictures retain their positions |
+| Older loose image in a supported slot | Use the reviewed file when there is exactly one candidate and the V1 placement has no resolved reference. A resolved reference takes priority. Conflicting candidates are reported |
 | `focus` (0–100, vertical) | `focus = {x: 5000, y: focus × 100}` |
+| Legacy character or PC avatar crop in `focus.json` | Used when the actor version has no valid avatar reference. A campaign crop can apply to the inherited avatar |
 | Live expression sprite `<outfit>/<name>` | `set` in `expr.<outfit>.<name>` |
 | Campaign layering `hidden` | `hide` |
 | Campaign layering `focus_override` (`focus_only`) | `adjust` naming the inherited image, with the new focus |
@@ -205,9 +210,9 @@ The [inventory](MIGRATION_INVENTORY.md) rows map as follows. `grimoire.import_v1
 - a world-level `focus_only` placement: a standalone source placement has nothing to `adjust`;
 - a world's hidden outfits and expressions, the default outfit, the rest of a campaign expression layer (its own sprites and default outfit), and stale expression revisions;
 - `animated`, width/height, descriptions, associations, reviews, `sources` lists and unknown sidecar fields. These may be carried as preserved `provenance` keys at the importer's choice;
-- the `cover`, `library` and `embed` slots, collections, legacy loose images and Markdown image references;
-- gallery names that are not V2 segments (uppercase, spaces, non-ASCII), names that fold to a collision, and expression slots longer than 123 characters;
-- gallery names that are V2 role slots: `avatar`, `portrait` or anything starting `expr.` (the slot decides the role, so such a gallery placement is refused with `role_slot_mismatch`);
+- character embed slots, Markdown image references and loose images outside the supported slots;
+- character gallery names that have no V2 segment spelling, names that fold to a collision, and expression slots longer than 123 characters;
+- character gallery names that resolve to another V2 role, such as `portrait` or a name starting with `expr.`;
 - slot or image ids that are Windows device names (`con`, `aux`, …), which the store refuses as `UnstorableIdentifier`.
 
 ## Limits and later milestones
@@ -219,4 +224,4 @@ The [inventory](MIGRATION_INVENTORY.md) rows map as follows. `grimoire.import_v1
   - There is no unplace or delete, because the store has no deletes. A derived portrayal or an instance resets a slot with `inherit`; a standalone definition or an owner takes a picture off with `hide`, and the image object stays in its gallery.
   - Direct store use (not the service) of a blob create or repair over a hand-placed file larger than 32 MiB reads that file whole during the commit.
   - **Placement subject ids stay taken.** `placement_subject_ids(store, campaign_id)` returns every id with a campaign placement folder (`placements/<kind>/<id>/`) from listings only, and a look-alike folder keeps the id it folds to. It is part of the one reservation set, [`campaign_taken_ids`](CHATS.md#taken-instance-ids), so a hand-deleted actor's id never goes to a new individual who would show the old one's `hide` or `set` art. A folder that could hold a subject but is a link or cannot be listed raises `TakenIdsUnlisted`.
-- **Later milestones:** gallery ordering and collections; expression manifests and outfit sets; captions and subjects; legacy loose images; blob garbage collection; dimension probing; and image generation. Image objects, placements and blobs are synced between devices ([SYNC](SYNC.md#art)).
+- Future work includes editing collection membership and order, expression manifests and outfit sets, captions and subjects, blob garbage collection, dimension probing and image generation. Image objects, placements and blobs sync between devices ([SYNC](SYNC.md#art)).

@@ -180,7 +180,7 @@ class _Disk:
         entries, problems, _ = self.layer(subject)
         return entries, problems
 
-    def layer(self, subject: SourceRef | InstanceRef | OwnerRef,
+    def layer(self, subject: SourceRef | InstanceRef | OwnerRef, *, only: frozenset[str] | None = None,
               ) -> tuple[dict[str, PlacementEntry], tuple[Problem, ...], bool]:
         """``(entries, problems, trusted)``.
 
@@ -193,7 +193,7 @@ class _Disk:
                 refs, listed = self.store.list_placements(subject)
             except (StoreError, ValueError, OSError) as error:  # e.g. an id no portable path can hold
                 return {}, (Problem(str(subject), "unreadable", str(error)),), False
-            entries = {ref.slot: self._entry(ref) for ref in refs}
+            entries = {ref.slot: self._entry(ref) for ref in refs if only is None or ref.slot in only}
             problems, trusted = [], True
             folder = "/".join(address_parts(PlacementRef(subject, "x"))[:-1])
             for problem in listed:
@@ -208,11 +208,12 @@ class _Disk:
                 hit = classify(tuple(problem.path.split("/")))
                 if hit is not None and hit[0] == "placement" and hit[1].subject == subject:  # type: ignore[union-attr]
                     ref = hit[1]
-                    entries[ref.slot] = PlacementEntry(ref, None, "invalid_placement", problem.path)  # type: ignore[union-attr]
+                    if only is None or ref.slot in only:  # type: ignore[union-attr]
+                        entries[ref.slot] = PlacementEntry(ref, None, "invalid_placement", problem.path)  # type: ignore[union-attr]
                 elif problem.code in ("link", "unreadable"):
                     trusted = False
             return entries, tuple(problems), trusted
-        return self._memo(("placements", subject), compute)
+        return self._memo(("placements", subject, only), compute)
 
     def _entry(self, ref: PlacementRef) -> PlacementEntry:
         text = "/".join(address_parts(ref))

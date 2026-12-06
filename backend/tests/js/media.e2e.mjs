@@ -116,6 +116,41 @@ test("a picture added to a portrait, then this device named and paired", { skip:
   assert.ok(byText(pictures, "span", "Mara at the harbor").length);
   assert.ok(byText(labelled("Who uses these pictures"), "a", "Mara Vell").length);
 
+  // From an ordinary world shelf, open its local gallery and follow its collection in the order it was kept.
+  window.location.hash = "#/sources?source=" + encodeURIComponent(process.env.GRIMOIRE_GALLERY_WORLD);
+  const shelf = await until(() => main.querySelector("section.sources-source-cover"), 15000, "the world shelf");
+  const browse = byText(shelf, "a", "Browse pictures")[0];
+  assert.ok(browse, "a world shelf opens its own gallery");
+  window.location.hash = browse.getAttribute("href");
+  const collections = await until(() => labelled("Collections"), 15000, "the world's collections");
+  assert.ok(labelled("Pictures").textContent.includes("Quay <dusk>"));
+  const collection = process.env.GRIMOIRE_COLLECTION;
+  window.location.hash = byText(collections, "a", collection)[0].getAttribute("href");
+  const members = await until(() => labelled("Collection members"), 15000, "the chosen collection");
+  assert.ok(main.textContent.includes(collection));
+  await until(() => members.querySelectorAll("img").length === 2, 15000, "both member thumbnails");
+  const cards = members.querySelectorAll("li");
+  assert.deepEqual(cards.slice(0, 3).map((card) => card.getAttribute("value")), ["1", "2", "3"]);
+  assert.ok(cards.length < 41, "the first page renders only a bounded group of pictures");
+  assert.ok(cards[0].querySelector("img") && cards[2].querySelector("img"));
+  assert.ok(cards[1].textContent.includes("Unavailable") && !cards[1].querySelector("img"));
+  assert.ok(cards.every((card) => !card.querySelector("img") || card.querySelector("img").getAttribute("src").startsWith("blob:")));
+  window.location.hash = byText(members, "a", "Next pictures")[0].getAttribute("href");
+  const last = await until(() => labelled("Collection members")?.querySelector('li[value="41"]'), 15000, "last member");
+  await until(() => last.querySelector("img"), 15000, "the last thumbnail");
+  const back = byText(labelled("Collection members"), "a", "Back to gallery")[0];
+  window.location.hash = back.getAttribute("href");
+  const users = await until(() => labelled("Who uses these pictures"), 15000, "the world gallery");
+  window.location.hash = byText(users, "a", "Gallery test")[0].getAttribute("href");
+  const slots = await until(() => labelled("Where these pictures show"), 15000, "the world's slots");
+  assert.ok(slots.querySelectorAll("div.art-slot").length < 41, "the slot editor bounds member thumbnails too");
+  byText(slots, "button", "Next slots")[0].click();
+  assert.ok(labelled("Where these pictures show").textContent.includes("Quay <dusk>"));
+
+  window.location.hash = "#/campaign/q-c-1";
+  const hub = await until(() => main.querySelector("div.campaign-top"), 15000, "the campaign hub");
+  assert.equal(byText(hub, "a", "Browse pictures")[0]?.getAttribute("href"), "#/art?scope=campaign%3Aq-c-1");
+
   // Devices and sync: what it cannot do is said plainly, and nothing from sync is waiting (one card says so:
   // conflicts and forks are decided in the inbox, never here)
   window.location.hash = "#/sync";

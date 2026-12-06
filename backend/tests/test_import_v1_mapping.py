@@ -263,11 +263,12 @@ def test_a_control_character_in_a_campaign_name_is_shown_as_a_space(env):
     assert f"{CAMPAIGN_DIR}scope.json" in review["writes"]
 
 
-def test_a_campaign_only_picture_is_reported_not_dropped_silently(env):
+def test_a_campaign_only_gallery_slot_is_attached_to_its_actor(env):
     write(env.v1, f"{CAMPAIGN}/characters/mara/assets/default/image-refs/gallery_2.json", placement(BLUE_ID))
     env.rescan()
     review = env.plan(WITH_CAMPAIGN).review()
-    assert "campaign_only_placement" in reasons(review)
+    assert f"{CAMPAIGN_DIR}placements/character/mara/gallery_2.json" in review["writes"]
+    assert not any(path.startswith("sources/") and path.endswith("/gallery_2.json") for path in review["writes"])
 
 
 def test_image_metadata_the_import_does_not_carry_is_reported(env):

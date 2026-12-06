@@ -325,6 +325,7 @@ function sourceHead(ctx, source, sources, address) {
     el("h2", { class: "g-heading" }, source.title || source.source),
     el("div", { class: "g-muted" }, el("span", { class: "g-ref" }, source.source), " · " + count(source.entities, "entry", "entries")));
   const acts = el("div", { class: "g-row" },
+    ctx.registered("art") && ctx.has("media.gallery") ? ui.buttonLink("Browse pictures", "art", [], { scope: source.source }) : null,
     ctx.has("sources.rename_source") ? focusKey(ui.button("Rename", () => rename(ctx, source)), "sources-rename") : null,
     ctx.has("sources.create") ? focusKey(ui.button("New entry here", () => newEntry(ctx, sources, source)), "sources-new-here") : null,
     el("a", { class: "g-button", href: address({ source: "", limit: "" }) }, "Show every source"));

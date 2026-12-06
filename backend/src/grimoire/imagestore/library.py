@@ -704,15 +704,19 @@ class ImageLibrary:
         except (StoreError, ValueError, OSError) as error:
             raise InvalidImage(str(error), "missing_blob") from None
 
-    def effective_placements(self, subject: SourceRef | InstanceRef | OwnerRef) -> Resolution:
+    def effective_placements(self, subject: SourceRef | InstanceRef | OwnerRef, *,
+                             owner_slots: frozenset[str] | None = None) -> Resolution:
         """What ``subject`` shows in each slot, failing closed; reads only, no model, no network.
 
         A 022 derived portrayal layers its base chain's placements beneath its own (046), live: each
         ancestor's current art, slot by slot, unless the portrayal sets, hides or re-crops that slot.
         An instance layers its derivation entity's whole lineage beneath its campaign placements.
+        An owner inherits nothing. It can read just the named slots while retaining all listing problems.
         """
         if isinstance(subject, SourceRef) and subject.pinned:
             raise ValueError(f"placements attach to the entity, not one revision: {subject.unpinned()}")
+        if owner_slots is not None and not isinstance(subject, OwnerRef):
+            raise ValueError("only a scope owner's slots can be read individually")
         with self.store.read_pass():  # the lock: one consistent state for every read below
             disk, state = _Disk(self.store), _State()
             problems: list[Problem] = []
@@ -720,7 +724,7 @@ class ImageLibrary:
                 if not _subject_exists(state, disk, subject):
                     code = "missing_subject" if subject.campaign_id is not None else str(disk.source(subject.scope))
                     return Resolution(subject, (), (Problem(str(subject), code, "no slots are shown"),))
-                own, own_problems, _ = disk.layer(subject)
+                own, own_problems, _ = disk.layer(subject, only=owner_slots)
                 layers = [Layer(subject, dict(own), subject.scope)]
                 return resolve_lineage(subject, layers, _facts(state, disk, [own]), problems=own_problems)
             if isinstance(subject, SourceRef):

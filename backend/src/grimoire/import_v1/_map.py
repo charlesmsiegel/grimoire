@@ -14,19 +14,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
+from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from grimoire.core.entity import EntityDefinition
 from grimoire.core.facets import Agent, FacetSet
 from grimoire.core.identity import (
-    ChatRef, ImageRef, InstanceRef, LegacyId, PlacementRef, ScopeRef, SourceRef, validate_segment, validate_source_id,
+    ChatRef, ImageRef, InstanceRef, LegacyId, OwnerRef, PlacementRef, ScopeRef, SourceRef, validate_segment, validate_source_id,
 )
 from grimoire.images import Expression, Focus, ImageModelError, Placement, slot_role, validate_placement
-from grimoire.migrate_v1 import decode_v1_text, definition_candidate, parse_frontmatter, parse_posts, post_row, world_source
+from grimoire.migrate_v1 import _text, decode_v1_text, definition_candidate, parse_frontmatter, parse_posts, post_row, world_source
 from grimoire.store.errors import UnstorableIdentifier
 from grimoire.store.layout import address_parts, manifest_parts
+from grimoire.store.media import sniff
 
 #: The marker an imported source manifest and play scope carry, so a later run knows them as its own.
 MARKER = "v1_import"
@@ -41,6 +44,8 @@ MISSING_NOTES = {
     "image_bytes_unavailable": "a V1 picture whose bytes did not arrive or do not match",
     "unarrived_blob": "a V1 picture whose bytes did not arrive or do not match",
     "too_large": "a V1 picture too large to read",
+    "legacy_image_ambiguous": "several loose files claim this V1 picture",
+    "unsupported_media": "the V1 file does not contain a supported picture",
 }
 #: the note of the ``unresolved`` slot a V1 campaign's own sprite over a world sprite leaves on its actors
 CAMPAIGN_SPRITE_NOTE = "a V1 campaign sprite this import does not carry"
@@ -170,7 +175,7 @@ class Picture:
 
 @dataclass
 class Placing:
-    subject: SourceRef | InstanceRef
+    subject: SourceRef | InstanceRef | OwnerRef
     slot: str
     placement: Placement
     legacy_id: str
@@ -674,15 +679,29 @@ class _Mapper:
 
     # -- pictures --------------------------------------------------------------------------
     def pictures(self) -> None:
+        from ._art_collections import map_collections
+        from ._scope_art import actor_layers, scope_placement, with_loose_files
+
         images = self.m["images"]
         # 011 lists a sidecar in the wrong shard too, but V1 only ever reads the addressable one
         objects = {row["id"]: row for row in images["objects"] if row.get("addressable", True)}
-        blobs = {row["sha256"]: row for row in images["blobs"]}
+        blobs = {(row["sha256"], row["ext"]): row for row in images["blobs"]}
         world_rows: dict[str, tuple[Placing | None, ImageRef | None]] = {}
-        layered = {layer.get("campaign_placement") for layer in images["campaign_layering"]}
-        selected = {campaign.v1_id for campaign in self.out.campaigns}
-        for row in images["placements"]:
-            self.guarded(self.placement_row, row, layered, selected, world_rows, objects, blobs)
+        placements = with_loose_files(self, images, objects)
+        layers, layered = actor_layers(self, placements, images["campaign_layering"])
+        by_path = {row["path"]: row for row in placements}
+        selected = {campaign.v1_id: campaign for campaign in self.out.campaigns}
+        actors_by_subject = defaultdict(list)
+        for cid, campaign in selected.items():
+            for actor in campaign.actors:
+                actors_by_subject[cid, actor.definition.unpinned()].append(actor)
+        library_slots = {}
+        for row in placements:
+            if row["owner"]["base"] in ("cover", "library"):
+                self.guarded(scope_placement, self, row, selected, objects, blobs, library_slots)
+            else:
+                self.guarded(self.placement_row, row, layered, selected, actors_by_subject, world_rows, objects, blobs)
+        map_collections(self, images, objects, blobs, library_slots)
         for layer in images.get("expression_layers", ()):
             owner = layer.get("owner") or {}
             if owner.get("scope") == "world" and self.sel.worlds.get(owner.get("scope_id")) in self.out.sources:
@@ -695,22 +714,22 @@ class _Mapper:
                     {"legacy_id": self.legacy(path), "family": "expression_settings"}))
                 self.guarded(self.campaign_expressions, layer, images.get("expression_layers", ()), world_rows,
                              images["placements"], objects)
-        for row in images.get("legacy_images", ()) + images.get("collections", ()):
-            if isinstance(row, Mapping) and "path" in row:
-                self.guarded(lambda path=row["path"]: self.out.not_imported.append(
-                    {"legacy_id": self.legacy(path), "family": "legacy_image"}))
-        for layer in images["campaign_layering"]:
-            self.guarded(self.layering, layer, world_rows, objects, blobs, images["placements"])
+        for layer in layers:
+            if layer["campaign"] in selected and layer["slot"] != "library":
+                self.guarded(self.layering, selected[layer["campaign"]], layer, world_rows, actors_by_subject,
+                             objects, blobs, by_path)
         self.references(images.get("references", ()))
 
-    def placement_row(self, row: Mapping, layered: set, selected: set, world_rows: dict, objects: Mapping,
-                      blobs: Mapping) -> None:
+    def placement_row(self, row: Mapping, layered: set, selected: dict, actors_by_subject: Mapping,
+                      world_rows: dict, objects: Mapping, blobs: Mapping) -> None:
         owner = row["owner"]
         if owner["scope"] != "world":
             if owner["scope"] == "campaign" and owner.get("scope_id") in selected and row["path"] not in layered:
                 if self._campaign_sprite_over_world(row):
                     # its slot is marked missing on the actors (``campaign_expressions``), never the world's
                     self.unresolved(self.legacy_of(row), "campaign_sprite_not_carried", row["path"])
+                elif row["area"] == "record" and row["slot"] in ("gallery", "avatar"):
+                    self.campaign_slot(row, selected[owner["scope_id"]], actors_by_subject, objects, blobs)
                 else:  # a campaign's own slot over no world art: not carried by this slice, and said so
                     self.unresolved(self.legacy_of(row), "campaign_only_placement", row["path"])
             return
@@ -721,12 +740,27 @@ class _Mapper:
             return
         world_rows[row["path"]] = (None, None)  # until it is placed: what builds on it waits
         legacy = self.legacy_of(row)
-        if self.skipped(legacy):
+        if self.declined_placement(row, objects, blobs):
             return
         if subject_pinned is None:
             self.unresolved(legacy, "placement_subject_not_imported")
             return
         world_rows[row["path"]] = self.world_placement(row, source, subject_pinned, objects, blobs)
+
+    def campaign_slot(self, row: Mapping, campaign: Campaign, actors_by_subject: Mapping,
+                      objects: Mapping, blobs: Mapping) -> None:
+        owner, legacy = row["owner"], self.legacy_of(row)
+        if self.declined_placement(row, objects, blobs):
+            return
+        record = f"{owner['base']}/{owner['record']}"
+        world = self.out.sources[campaign.world]["world"]
+        base = self.portrayals.get((world, owner["base"], owner["record"], owner["version"]))
+        actors = actors_by_subject.get((campaign.v1_id, base.unpinned()), ()) if base is not None else ()
+        actor = next((a for a in actors if a.definition == base and a.extras["v1"]["ref"] == record), None)
+        if actor is None:
+            self.unresolved(legacy, "placement_subject_not_imported", record)
+            return
+        self.world_placement(row, f"campaign:{campaign.campaign_id}", actor.definition, objects, blobs, actor=actor)
 
     def _campaign_layer(self, owner: object) -> Mapping | None:
         """011's expression layer of ``owner`` (a campaign's actor version), if it lists one."""
@@ -825,27 +859,78 @@ class _Mapper:
         for legacy, count in sorted(counts.items()):
             self.unresolved(legacy, "image_reference_not_translated", f"{count} reference(s)")
 
+    def declined_placement(self, row: Mapping, objects: Mapping, blobs: Mapping) -> bool:
+        """The reference, the object it names, its blob and any loose fallback are separate review inputs."""
+        return (self.skipped(self.legacy_of(row))
+                or self.declined_picture(row.get("fallback_for") or row.get("image"), objects, blobs)
+                or any(self.skipped(self.legacy(path)) for path in row.get("loose_files", ())))
+
+    def legacy_avatar_focus(self, directory: str) -> dict | None:
+        """A reviewed legacy crop file owns avatar focus even when its value means centered."""
+        path = directory + "/focus.json"
+        entry = self.entries.get(path)
+        if not entry or entry["family"] != "asset_sidecar" or not entry["sha256"]:
+            return None
+        legacy = entry["legacy_id"]
+        if not legacy or self.skipped(legacy):
+            return None
+        try:
+            value, _ = _text.load_json(self.read(path))
+        except ValueError:  # the scanner reported an unreadable or oversized sidecar
+            return None
+        number = value.get("avatar") if isinstance(value, dict) else None
+        focus = None
+        if type(number) is int or type(number) is float and math.isfinite(number):
+            focus = int(max(0, min(100, number)))
+        return {"path": path, "legacy_id": legacy, "focus": focus}
+
+    def placement_focus(self, row: Mapping) -> Focus | None:
+        if "legacy_focus_directory" in row:
+            crop = self.legacy_avatar_focus(row["legacy_focus_directory"])
+            return _focus(crop["focus"]) if crop else None
+        return _focus(row.get("focus"))
+
+    def declined_picture(self, object_id: str | None, objects: Mapping, blobs: Mapping) -> bool:
+        if not self.sel.skip:
+            return False
+        obj = objects.get(object_id)
+        if obj is None:
+            # Even if the file has not arrived, a reviewed px1 id names exactly one V1 object path.
+            return (isinstance(object_id, str) and bool(_text.IMAGE_ID.fullmatch(object_id))
+                    and self.skipped(self.legacy(f"assets/image-store/objects/{object_id[4:6]}/{object_id}.json")))
+        if self.skipped(self.legacy(obj["path"])):
+            return True
+        if not obj.get("valid"):  # no verified blob coordinates, or a loose file, checked above
+            return False
+        digest, ext = obj["blob_sha256"], obj["ext"]
+        blob = blobs.get((digest, ext))
+        path = blob["path"] if blob else f"assets/image-store/blobs/{digest[:2]}/{digest}.{ext}"
+        return self.skipped(self.legacy(path))
+
     def picture(self, scope: str, object_id: str | None, objects: Mapping, blobs: Mapping,
                 legacy: str) -> tuple[ImageRef | None, str | None]:
         """The image object this V1 object becomes in ``scope``, staged once. When it cannot be,
         ``(None, why)`` (reported): ``why`` is a key of ``MISSING_NOTES`` when the picture is missing,
         so its slot gets an ``unresolved`` placement, or ``None`` when the reviewer skipped it."""
+        if self.declined_picture(object_id, objects, blobs):
+            return None, None
         obj = objects.get(object_id) if object_id is not None else None
         if obj is None:
             self.unresolved(legacy, "dangling_object", object_id)
             return None, "dangling_object"
         obj_legacy = self.legacy(obj["path"])
-        if self.skipped(obj_legacy):
-            return None, None
         ref = ImageRef(scope, image_id_of(obj["id"]))
         if ref in self.out.pictures:
             return ref, None
-        blob = blobs.get(obj.get("blob_sha256"))
-        if not (obj.get("valid") and obj.get("blob") == "present" and blob is not None and blob.get("intact")):
+        loose = "loose_sha256" in obj
+        digest = obj["loose_sha256"] if loose else obj.get("blob_sha256")
+        blob = obj if loose else blobs.get((digest, obj.get("ext")))
+        if not loose and not (obj.get("valid") and obj.get("blob") == "present" and blob is not None
+                              and blob.get("intact") and blob["size"] == obj["size"]):
             self.unresolved(obj_legacy, "image_bytes_unavailable", str(obj.get("blob")))
             return None, "image_bytes_unavailable"
         entry = self.entries.get(blob["path"]) or {}
-        if entry.get("sha256") != obj["blob_sha256"]:
+        if entry.get("sha256") != digest:
             self.unresolved(obj_legacy, "image_bytes_unavailable", "hash_mismatch")
             return None, "image_bytes_unavailable"
         try:
@@ -853,7 +938,7 @@ class _Mapper:
         except ValueError as error:
             self.unresolved(obj_legacy, "too_large", type(error).__name__)
             return None, "too_large"
-        if _sha(data) != obj["blob_sha256"]:  # the reader verified the walk's digest; this is the object's
+        if _sha(data) != digest:  # the reader verified the walk's digest; this is the object's
             self.unresolved(obj_legacy, "image_bytes_unavailable", "hash_mismatch")
             return None, "image_bytes_unavailable"
         omitted = [name for name, present in (("description", obj.get("has_description")),
@@ -862,12 +947,18 @@ class _Mapper:
         if omitted and obj_legacy not in self.metadata_reported:  # the picture imports; its metadata does not
             self.metadata_reported.add(obj_legacy)
             self.unresolved(obj_legacy, "image_metadata_not_carried", ", ".join(omitted))
-        provenance = {"legacy_id": obj_legacy, "v1_object": obj["id"], "v1_blob": self.legacy(blob["path"])}
+        ext = sniff(data)
+        if ext is None or not loose and ext != obj["ext"]:
+            self.unresolved(obj_legacy, "unsupported_media")
+            return None, "unsupported_media"
+        provenance = {"legacy_id": obj_legacy, "v1_blob": self.legacy(blob["path"])}
+        if not loose:
+            provenance["v1_object"] = obj["id"]
         self.out.pictures[ref] = Picture(ref, obj_legacy, data, provenance)
         return ref, None
 
     def world_placement(self, row: Mapping, source: str, pinned: SourceRef, objects: Mapping,
-                        blobs: Mapping) -> tuple[Placing | None, ImageRef | None]:
+                        blobs: Mapping, *, actor: Actor | None = None) -> tuple[Placing | None, ImageRef | None]:
         legacy = self.legacy_of(row)
         missing = None
         if row.get("status") != "resolved":
@@ -893,7 +984,7 @@ class _Mapper:
         else:
             self.unresolved(legacy, "slot_unsupported", str(row.get("slot")))
             return None, None
-        subject = pinned.unpinned()
+        subject = actor.ref if actor else pinned.unpinned()
         try:
             role = slot_role(slot)
             expected_role = "expression" if row["area"] == "expression" else row["slot"]
@@ -910,7 +1001,7 @@ class _Mapper:
                 placement = Placement("unresolved", role, expression=expression,
                                       provenance={"legacy_id": legacy, "note": MISSING_NOTES[missing]})
             else:
-                placement = Placement("set", role, image, focus=_focus(row.get("focus")), expression=expression,
+                placement = Placement("set", role, image, focus=self.placement_focus(row), expression=expression,
                                       provenance={"legacy_id": legacy})
         except (ImageModelError, ValueError) as error:
             self.unresolved(legacy, "invalid_placement", str(error))
@@ -922,28 +1013,31 @@ class _Mapper:
         if not storable(PlacementRef(subject, slot)):  # a picture called con, say
             self.unresolved(legacy, "unstorable_id", slot)
             return None, None
-        placing = Placing(subject, slot, placement, legacy, (pinned,) if image is None else (pinned, image))
+        need = actor.ref if actor else pinned
+        placing = Placing(subject, slot, placement, legacy, (need,) if image is None else (need, image),
+                          actor.definition if actor else None)
         self.out.placings.append(placing)
         return placing, image
 
-    def layering(self, layer: Mapping, world_rows: Mapping, objects: Mapping, blobs: Mapping,
-                 placements: list) -> None:
-        campaign = next((c for c in self.out.campaigns if c.v1_id == layer["campaign"]), None)
-        if campaign is None or layer["state"] == "inherited":  # inherited art needs no campaign placement
+    def layering(self, campaign: Campaign, layer: Mapping, world_rows: Mapping, actors_by_subject: Mapping,
+                 objects: Mapping, blobs: Mapping, by_path: Mapping) -> None:
+        if layer["state"] == "inherited":  # inherited art needs no campaign placement
             return
         world = world_rows.get(layer["world_placement"])
         legacy = self.legacy(layer.get("campaign_placement") or layer["world_placement"])
         if world is None or world[0] is None:
             self.unresolved(legacy, "layering_base_not_imported", layer["state"])
             return
-        if self.skipped(legacy):
+        campaign_row = by_path.get(layer.get("campaign_placement"))
+        declined = (self.skipped(legacy) if campaign_row is None
+                    else self.declined_placement(campaign_row, objects, blobs))
+        if declined:
             return
         placing, image = world
-        actors = [a for a in campaign.actors if a.definition.unpinned() == placing.subject]
+        actors = actors_by_subject.get((campaign.v1_id, placing.subject), ())
         if not actors:
             self.unresolved(legacy, "layering_no_actor", layer["state"])
             return
-        campaign_row = next((p for p in placements if p["path"] == layer.get("campaign_placement")), None)
         for actor in actors:
             needs: tuple[object, ...] = (actor.ref,)
             if layer["state"] == "hidden":  # hides the world's art only while that art is what was reviewed
@@ -963,7 +1057,11 @@ class _Mapper:
                 needs += (placing.placement.image, placing)
             elif layer["state"] == "overridden" and campaign_row is not None:
                 scope = f"campaign:{campaign.campaign_id}"
-                own, missing = self.picture(scope, campaign_row.get("image"), objects, blobs, legacy)
+                if campaign_row["status"] == "legacy_image_ambiguous":
+                    own, missing = None, campaign_row["status"]
+                    self.unresolved(legacy, missing, campaign_row["name"])
+                else:
+                    own, missing = self.picture(scope, campaign_row.get("image"), objects, blobs, legacy)
                 if own is None and missing is None:
                     continue
                 try:
@@ -975,7 +1073,7 @@ class _Mapper:
                                               provenance={"legacy_id": legacy, "note": MISSING_NOTES[missing]})
                     else:
                         placement = Placement("set", placing.placement.role, own,
-                                              focus=_focus(campaign_row.get("focus")),
+                                              focus=self.placement_focus(campaign_row),
                                               expression=placing.placement.expression,
                                               provenance={"legacy_id": legacy})
                 except ImageModelError as error:
