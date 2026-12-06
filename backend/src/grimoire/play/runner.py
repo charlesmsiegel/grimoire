@@ -18,6 +18,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 
 from grimoire.adjudication import Outcome
 from grimoire.adjudicationstore import AdjudicationLibrary
@@ -87,7 +88,7 @@ from grimoire.scene.review import MAX_REVIEW_BYTES
 from grimoire.scenestore import MAX_TURN_BYTES, SceneLibrary, StoredTurn
 from grimoire.security import is_human
 from grimoire.staging import Stage, StagingRefused, check_cast
-from grimoire.store import LibraryStore, RecordNotFound
+from grimoire.store import LibraryStore, LibraryView, RecordNotFound
 from grimoire.store.errors import LedgerBroken, LedgerInvalid
 from grimoire.tracing import Trace
 from grimoire.voice import ResolvedVoice, VoiceCatalog
@@ -254,7 +255,6 @@ class SceneRunner:
         """Read the chat, cast and active line without settling pending witness bridges."""
         return self._context(chat).scene
 
-    @traced("open")
     def open(self, chat: ChatRef) -> Scene:
         """The chat as it stands now. Nothing is written but 020 knowledge of accepted effects still pending (see
         below), so every read that opens a chat (the hub, the knowledge view, the inbox, the story page) may write
@@ -265,7 +265,41 @@ class SceneRunner:
         word (``effect_untagged``, ``<turn id>:<event id>``). It first writes every accepted effect's pending 020
         knowledge it can (``play/witness.py``), and counts this chat's that stays (``unbridged``,
         ``<count>:<reason>``, naming no effect)."""
-        scene = self.read_scene(chat)
+        return self._open_scene(chat)
+
+    def open_batch(self) -> Callable[[ChatRef], Scene]:
+        """Open scenes for one inbox request, sharing only the initial library view.
+
+        A read-only store can observe another process publishing an import. Its own generation
+        cannot identify that publication, so keep its normal reads.
+        """
+        store = self.store
+        if not store.writable or self.effects is not None:
+            return self.open
+        view: LibraryView | None = None
+        generation = -1
+
+        def load_view() -> LibraryView:
+            nonlocal view, generation
+            with store.lock:
+                if view is not None and generation == store.generation:
+                    store.require_readable()
+                    return view
+                view = None
+                fresh = store.load()
+                if not (fresh.problems or fresh.broken or fresh.excluded or fresh.dropped):
+                    view, generation = fresh, store.generation
+                return fresh
+
+        return partial(self._open_scene, load_view=load_view)
+
+    @traced("open")
+    def _open_scene(self, chat: ChatRef, *, load_view: Callable[[], LibraryView] | None = None) -> Scene:
+        # Settling a witness bridge may write evidence. Always start that open with a fresh scene.
+        if load_view is None or self.effects is not None:
+            scene = self.read_scene(chat)
+        else:
+            scene = self._context(chat, load_view=load_view).scene
         found = effect_problems(self, scene)
         try:  # 016: a configuration that cannot be read holds every narration; said, never hidden
             in_force(self, chat)
@@ -273,11 +307,11 @@ class SceneRunner:
             found = [*found, ("session_zero", refused.reason)]
         return replace(scene, problems=scene.problems + tuple(found)) if found else scene
 
-    def _context(self, chat: ChatRef) -> _Context:
+    def _context(self, chat: ChatRef, *, load_view: Callable[[], LibraryView] | None = None) -> _Context:
         if type(chat) is not ChatRef:
             raise _refuse("invalid_field", "chat must be a ChatRef")
         with span("read.library"):
-            view = self.store.load()
+            view = self.store.load() if load_view is None else load_view()
         try:
             with span("read.snapshot"):
                 captured = chat_snapshot(view, chat)

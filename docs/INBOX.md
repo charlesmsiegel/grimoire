@@ -77,6 +77,13 @@ reads a chat's campaign hub only when that chat's turns show a labelling to conf
 a key. Sync conflicts are listed for the whole library, as `media.conflicts` does. With `chat`, one chat is
 opened and nothing else.
 
+When several recent chats are inspected, their ordinary scene reads share one in-memory library view for
+that inbox request. Turns, control assignments and table items are still read for each chat. With a clean
+writable library and no waiting campaign actions, a cold refresh needs at most three full loads across the
+chat listing, the scenes and sync conflict discovery. A commit invalidates the shared view. A new request
+reads the scene data afresh, including hand edits made during the previous request. Read-only libraries,
+scenes that may settle witness evidence, and reads with library diagnostics use fresh views.
+
 ## The page and its readers
 
 - **Needs you** (`#/inbox`; `?item=<id>` opens on one item, and `&chat=<ChatRef>` names the chat it waits in, so

@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from store_helpers import OWNER
@@ -33,8 +34,12 @@ from grimoire.app.appapi import AppApi
 from grimoire.app.pages import load_pages
 from grimoire.app.server import STATIC
 from grimoire.campaignapi import CampaignApi
+from grimoire.chats import Launch
 from grimoire.mediaapi import MediaSyncApi
+from grimoire.play import SceneRunner
 from grimoire.scene import SceneRefused, Take
+from grimoire.store import LibraryStore, LoadProblem, PendingRecovery, StoreError
+from grimoire.store.layout import chat_parts
 from grimoire.textapi import ApiRefused
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR synthetic"
@@ -104,6 +109,73 @@ def test_a_library_with_nothing_waiting_lists_nothing_and_writes_nothing(desk):
         after = sorted((path.relative_to(folder).as_posix(), path.stat().st_mtime_ns)
                        for path in folder.rglob("*") if path.is_file())
         assert after == before, "the inbox is a view: reading it writes no file"
+
+
+def test_a_cold_library_inbox_reads_the_library_at_most_three_times(tmp_path):
+    folder = phone_library(tmp_path / "synthetic")
+    with Device(folder, runtime=False) as device:
+        for n in range(6):
+            device.api.chats.start_chat(Launch("premise", premise=f"Fixture {n}")).commit()
+        app = AppApi(device.api)
+        store = device.api.store
+        with patch.object(store, "load", wraps=store.load) as loads:
+            answer = listed(app)
+        assert answer == {"items": [], "count": 0, "complete": True, "problems": [], "scope": "library",
+                          "inspected": {"chats": 6, "limit": DEFAULT_CHATS, "more_chats": False, "more_items": False}}
+        assert loads.call_count <= 3  # navigation, all ordinary scenes together, sync conflicts
+
+
+def test_scene_batch_observes_commits_and_the_next_batch_reads_external_edits(desk):
+    folder, chat = desk
+    with Device(folder) as device:
+        runner = device.api.runner
+        open_scene = runner.open_batch()
+        assert open_scene(chat) == runner.open(chat)
+        new_chat = device.api.chats.start_chat(Launch("premise", premise="New fixture")).commit().chat
+        assert open_scene(new_chat).chat == new_chat
+        path = folder.joinpath(*chat_parts(new_chat))
+        info = path.stat()
+        path.write_bytes(b"!" * info.st_size)
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        with pytest.raises(SceneRefused, match="cannot be read"):
+            runner.open_batch()(new_chat)
+
+
+def test_scene_batch_retries_failed_and_degraded_loads_and_checks_readability_on_hits(desk):
+    folder, chat = desk
+    with Device(folder) as device:
+        store = device.api.store
+        clean = store.load()
+        degraded = dataclasses.replace(clean, problems=(LoadProblem("fixture", "unreadable", "transient"),))
+        open_scene = device.api.runner.open_batch()
+        with patch.object(store, "load", side_effect=[OSError("unavailable"), degraded, clean]) as loads:
+            with pytest.raises(OSError, match="unavailable"):
+                open_scene(chat)
+            for _ in range(3):
+                assert open_scene(chat).chat == chat
+            assert loads.call_count == 3
+            with patch.object(store, "require_readable", side_effect=PendingRecovery("pending")):
+                with pytest.raises(PendingRecovery, match="pending"):
+                    open_scene(chat)
+
+
+def test_effects_and_read_only_runners_use_fresh_views(desk):
+    from grimoire.app.adapters.campaign import hub_of
+
+    folder, chat = desk
+    with Device(folder) as device, LibraryStore.open(folder, writable=False) as reader:
+        runner = device.api.runner
+        open_scene = runner.open_batch()
+        assert open_scene(chat).chat == chat
+        runner.effects = hub_of(AppApi(device.api).context).runner.effects
+        readonly = SceneRunner(reader, device.api.authority, device.api.owner_handle, owner=OWNER).open_batch()
+        assert readonly(chat).chat == chat
+        added = device.api.chats.start_chat(Launch("premise", premise="Published elsewhere")).commit().chat
+        assert readonly(added).chat == added
+        for store, read in ((device.api.store, open_scene), (reader, readonly)):
+            with patch.object(store, "load", side_effect=StoreError("fresh read")):
+                with pytest.raises(StoreError, match="fresh read"):
+                    read(chat)
 
 
 def test_a_labelling_and_a_change_wait_on_the_player_and_are_decided_by_the_hubs_own_ops(desk):
@@ -437,14 +509,14 @@ def test_a_service_that_refuses_is_named_and_the_rest_is_still_listed(desk, monk
 
         # a chat that cannot be opened is named, and the other chat's items are still listed
         other = next(entry["chat"] for entry in device("chats", limit=2)["chats"] if entry["chat"] != str(chat))
-        opened = device.api.runner.open
+        read_context = device.api.runner._context
 
-        def unreadable(ref):  # type: ignore[no-untyped-def]
+        def unreadable(ref, **kwargs):  # type: ignore[no-untyped-def]
             if str(ref) == other:
                 raise SceneRefused("no_chat", "it cannot be read")
-            return opened(ref)
+            return read_context(ref, **kwargs)
 
-        monkeypatch.setattr(device.api.runner, "open", unreadable)
+        monkeypatch.setattr(device.api.runner, "_context", unreadable)
         answer = listed(app)
         assert kinds(answer) == ["action"] and answer["complete"] is False
         assert answer["problems"] == [{"source": "chat", "chat": other, "code": "no_chat"}]

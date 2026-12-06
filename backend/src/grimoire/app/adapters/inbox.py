@@ -375,6 +375,7 @@ def _list(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     chats = {entry["chat"]: _chat_title(entry) for entry in entries}
     campaigns: dict[str, str | None] = {}
     found: list[tuple[int, int, dict]] = []  # (the kind's rank, the chat's place by recency, the item)
+    open_scene = ctx.runner.open_batch() if len(entries) > 1 else ctx.runner.open
     for place, entry in enumerate(entries):
         chat = entry["chat"]
         try:
@@ -384,7 +385,7 @@ def _list(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
         title, campaign = chats[chat], _campaign_title(entry)
         campaigns.setdefault(ref.campaign_id, campaign or title)  # a card chat's campaign has no title of its own
         try:
-            scene = ctx.runner.open(ref)
+            scene = open_scene(ref)
         except _UNREADABLE as error:
             problems.append({"source": "chat", "chat": chat, "code": getattr(error, "reason", type(error).__name__)})
             continue
