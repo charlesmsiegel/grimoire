@@ -82,7 +82,7 @@ class Scope:
         self.full_worlds = set(self.worlds)
         self.parents = set()
         self.dependencies = {}
-        self.asset_roots = {}
+        self.asset_roots = defaultdict(set)
         self.related = defaultdict(set)
         self.related_trees = set()
         self.parent_of = {}
@@ -110,7 +110,6 @@ class Scope:
                 self.full_worlds.add(wid)
             header = worlds[wid]["path"]
             required = {header}
-            asset_roots = []
             self.members.add(header)
             campaign_header = campaign["path"] + "/campaign.md"
             self.related[campaign_header].add(header)
@@ -129,11 +128,7 @@ class Scope:
                     continue
                 self.members.add(f"{root}/{meta}")
                 self.members.add(f"{root}/{version}{suffix}")
-                art = f"{root}/assets/{version}"
-                self.members.add(art, tree=True)
-                asset_roots.append(art)
-                self.related[campaign_header].add(art)
-                self.related_trees.add(art)
+                self._version_art(cid, root, version)
                 required.update([f"{root}/{meta}", f"{root}/{version}{suffix}"])
                 self.related[campaign_header].update([f"{root}/{meta}", f"{root}/{version}{suffix}"])
                 self.claim_witnesses(wid, f"{actor}.{version}")
@@ -144,7 +139,6 @@ class Scope:
                         required.add(previous)
                         self.claim_witnesses(wid, f"{actor}.{other['id']}")
             self.dependencies[cid] = sorted(required)
-            self.asset_roots[cid] = tuple(asset_roots)
         for wid in self.full_worlds:
             self.members.add(f"worlds/{wid}", tree=True)
         # A resolved parent depends on the spelling of its world's directory and header.
@@ -189,6 +183,13 @@ class Scope:
             selected_maps.append(result)
         self.selection = Selection(*selected_maps, unproposed=tuple(v for v in proposed.unproposed if self.whole),
                                    standalone=self.whole)
+
+    def _version_art(self, campaign, actor_root, version):
+        tree = f"{actor_root}/assets/{version}"
+        self.members.add(tree, tree=True)
+        self.asset_roots[campaign].add(tree)
+        self.related[f"campaigns/{campaign}/campaign.md"].add(tree)
+        self.related_trees.add(tree)
 
     def claim_witnesses(self, wid, entity):
         root = f"worlds/{wid}"
@@ -263,6 +264,7 @@ class Scope:
                     if entry_hashes.get(local) and entry_hashes[local] == entry_hashes.get(parent_version):
                         self.members.add(parent["meta_path"])
                         self.members.add(parent_version)
+                        self._version_art(cid, root, version["id"])
                         self.claim_witnesses(parents[cid], f"{actor['id']}.{version['id']}")
                         copies[cid].update((parent["meta_path"], parent_version))
             if parent:

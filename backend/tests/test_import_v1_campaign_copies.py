@@ -7,13 +7,14 @@ import pytest
 from grimoire.core.entity_codec import instance_from_payload
 from grimoire.core.identity import ChatRef, InstanceRef, LegacyId, SourceRef
 from grimoire.effective import chat_snapshot, entity_decoder
+from grimoire.imagestore import ImageLibrary
 from grimoire.import_v1 import ImportRefused
 from grimoire.import_v1.catalog import Catalog
 
 from image_fixtures import handle
 from import_fixtures import ARCHIVE, CAMPAIGN_ID, CLOCK, MARA_DEFAULT_REF, SALTMARCH, Env
 from store_helpers import OWNER
-from v1_fixture import CAMPAIGN, MARA, SID, card, frontmatter, sha, tree_digest, write
+from v1_fixture import CAMPAIGN, MARA, RED, RED_ID, SID, card, frontmatter, placement, sha, tree_digest, write
 
 
 WORLD = "worlds/saltmarch"
@@ -48,6 +49,28 @@ def _idle_actor(env):
     for scope in (CAMPAIGN, WORLD):
         write(env.v1, f"{scope}/characters/beacon/character.md", header)
         write(env.v1, f"{scope}/characters/beacon/default.json", card("Beacon"))
+
+
+def test_scoped_idle_world_version_includes_its_own_art_and_media_dependencies(env):
+    _idle_actor(env)
+    root = f"{WORLD}/characters/beacon"
+    avatar = f"{root}/assets/default/image-refs/avatar.json"
+    unrelated = f"{root}/assets/winter/image-refs/avatar.json"
+    write(env.v1, avatar, placement(RED_ID))
+    write(env.v1, f"{root}/winter.json", card("Winter"))
+    write(env.v1, unrelated, placement(RED_ID))
+    preview = _catalog(env)
+    plan = preview(CAMPAIGN_SELECTION)
+    paths = set(plan.review()["reviewed_scope"]["dependencies"][CAMPAIGN_ID])
+    assert {avatar, f"assets/image-store/objects/{RED_ID[4:6]}/{RED_ID}.json",
+            f"assets/image-store/blobs/{sha(RED)[:2]}/{sha(RED)}.png"} <= paths
+    assert unrelated not in paths
+    owner = _defs(plan)[f"{root}/default.json"].unpinned()
+    plan.apply()
+    media = ImageLibrary(env.store, handle(), owner=OWNER)
+    assert media.effective_placements(owner).slot("avatar").blob.sha256 == sha(RED)
+    assert env.store.read_blob(sha(RED), "png") == RED
+    assert preview(CAMPAIGN_SELECTION).preview() == {}
 
 
 @pytest.mark.parametrize("selection", [CAMPAIGN_SELECTION, {"whole_library": True}], ids=["campaign", "whole-library"])
