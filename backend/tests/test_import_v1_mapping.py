@@ -17,6 +17,7 @@ import pytest
 from grimoire.core.entity_codec import instance_from_payload
 from grimoire.core.identity import InstanceRef, PlacementRef, SourceRef
 from grimoire.import_v1 import ImportRefused, Selection
+from grimoire.import_v1._map import desired_state
 from grimoire.store import StaleWrite, jsonfmt
 from grimoire.store.layout import address_parts
 
@@ -72,6 +73,76 @@ def test_a_card_saved_with_windows_line_endings_imports(env):
     review = env.plan(WITH_CAMPAIGN).review()
     assert "unhashed_portrayal" not in reasons(review)
     assert f"{CAMPAIGN_DIR}instances/character/mara.json" in review["writes"]
+
+
+def test_campaign_local_version_requires_both_byte_and_v1_text_hashes(env):
+    local = f"{CAMPAIGN}/characters/seraphine/default.json"
+    write(env.v1, f"{CAMPAIGN}/detached.json", '["characters/seraphine"]')
+    write(env.v1, local, SERAPHINE_DEFAULT.replace("\n", "\r\n"))
+    env.rescan()
+
+    def normalized_copy(path):
+        data = (env.v1 / path).read_bytes()
+        return data.replace(b"\r\n", b"\n") if path == local else data
+
+    desired = desired_state(env.manifest, WITH_CAMPAIGN, normalized_copy, "human:owner")
+    assert {"legacy_id": f"v1:{ARCHIVE}:{local}", "reason": "unhashed_portrayal"} in desired.unresolved
+    assert not any(ref.source.startswith("cast:") for ref in desired.definitions)
+    assert not desired.campaigns[0].scenes
+
+
+def test_world_cannot_be_mapped_to_a_selected_campaigns_cast_source(env):
+    selection = Selection({"saltmarch": f"cast:{ARCHIVE}:{CAMPAIGN_ID}"}, {CAMPAIGN_ID: CAMPAIGN_ID})
+    with pytest.raises(ImportRefused) as refused:
+        env.plan(selection)
+    assert refused.value.reason == "duplicate_target"
+
+
+def test_actor_tombstone_prevents_world_fallback_but_keeps_an_existing_local_actor(env):
+    write(env.v1, f"{CAMPAIGN}/deleted.json", '["characters/mara", "pcs/winifred"]')
+    write(env.v1, f"{CAMPAIGN}/detached.json", '["pcs/winifred"]')
+    (env.v1 / CAMPAIGN / "characters/mara/character.md").unlink()  # stale local version, no actor
+    env.rescan()
+    review = env.plan(WITH_CAMPAIGN).review()
+    defs = {row["legacy_id"]: row["ref"] for row in review["mapping"]["definitions"]}
+    player = next(row for row in review["mapping"]["actors"] if row["v1_ref"] == "pcs/winifred")
+    assert player["derives_from"] == defs[f"v1:{ARCHIVE}:{CAMPAIGN}/pcs/winifred/default.md"]
+    assert [row["detail"] for row in review["unresolved"] if row["reason"] == "cast_not_imported"] == [
+        "characters/mara"]
+
+
+def test_declined_played_override_is_also_omitted_from_the_actor_evidence(env):
+    path = f"{CAMPAIGN}/characters/seraphine/default.json"
+    write(env.v1, path, card("Seraphine", {"private_note": "A declined campaign draft"}))
+    env.rescan()
+    selection = Selection(WITH_CAMPAIGN.worlds, WITH_CAMPAIGN.campaigns, frozenset({f"v1:{ARCHIVE}:{path}"}))
+    plan = env.plan(selection)
+    assert not any(b"A declined campaign draft" in data for data in plan.preview().values())
+    cast, = plan.review()["mapping"]["scenes"]
+    assert str(InstanceRef(CAMPAIGN_ID, "character", "seraphine")) not in cast["cast"]
+
+
+@pytest.mark.parametrize("unavailable", ["none", "world_skip", "campaign_skip", "world_collision"])
+def test_mixed_alternate_links_require_a_reviewed_exact_world_version_and_a_local_subject(env, unavailable):
+    path = "pcs/winifred/default.md"
+    local = f"{CAMPAIGN}/pcs/winifred/sailor.md"
+    write(env.v1, local, "She pilots a fishing boat.")
+    if unavailable == "world_collision":
+        write(env.v1, "worlds/saltmarch/characters/winifred/character.md", frontmatter([("name", "Winifred")]))
+        write(env.v1, "worlds/saltmarch/characters/winifred/default.json", card("Winifred"))
+    env.rescan()
+    skipped = {"world_skip": f"worlds/saltmarch/{path}", "campaign_skip": f"{CAMPAIGN}/{path}"}.get(unavailable)
+    selection = Selection(WITH_CAMPAIGN.worlds, WITH_CAMPAIGN.campaigns,
+                          frozenset({f"v1:{ARCHIVE}:{skipped}"}) if skipped else frozenset())
+    desired = desired_state(env.manifest, selection, lambda path: (env.v1 / path).read_bytes(), "human:owner")
+    cast = f"cast:{ARCHIVE}:{CAMPAIGN_ID}"
+    links = desired.sources[cast]["links"]
+    if unavailable == "none":
+        refs = {item.legacy_id: str(ref) for ref, item in desired.definitions.items()}
+        assert links == [(refs[f"v1:{ARCHIVE}:{local}"], "alternate_portrayal",
+                          refs[f"v1:{ARCHIVE}:worlds/saltmarch/{path}"])]
+    else:
+        assert links == []
 
 
 def test_an_id_with_no_v2_spelling_is_reported_and_the_rest_imports(env):

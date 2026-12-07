@@ -904,7 +904,10 @@ def _selection(value: object, manifest: Mapping) -> Selection:
             raise ReviewRefused("invalid_field", f"selection.{label} maps V1 ids to V2 ids")
     if not isinstance(skip, list) or not all(type(item) is str for item in skip):
         raise ReviewRefused("invalid_field", "selection.skip is a list of legacy ids")
-    return Selection(dict(worlds), dict(campaigns), frozenset(skip))
+    standalone = value.get("standalone", False)
+    if type(standalone) is not bool:
+        raise ReviewRefused("invalid_field", "selection.standalone must be a boolean")
+    return Selection(dict(worlds), dict(campaigns), frozenset(skip), standalone=standalone)
 
 
 def _receipt_report_view(report: Mapping) -> dict:

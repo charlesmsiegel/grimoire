@@ -30,6 +30,21 @@ def preview(catalog, generation, **selection):
     return catalog.plan(ARCHIVE, generation, selection, handle=handle(), owner=OWNER)
 
 
+def test_campaign_preview_rechecks_parent_header_for_an_unplayed_local_version(fixture):
+    env, catalog = fixture
+    metadata = frontmatter([("name", "Sailor"), ("default_version", "default")])
+    write(env.v1, f"{CAMPAIGN}/characters/sailor/character.md", metadata)
+    write(env.v1, f"{CAMPAIGN}/characters/sailor/default.json", card("Sailor"))
+    parent = "worlds/saltmarch/characters/sailor"
+    write(env.v1, f"{parent}/default.json", card("Sailor"))
+    view = catalog.refresh(env.v1, ARCHIVE)
+
+    write(env.v1, f"{parent}/character.md", metadata)
+    with pytest.raises(ImportRefused) as caught:
+        preview(catalog, view["generation"], campaigns=[CAMPAIGN_ID])
+    assert caught.value.reason == "source_changed"
+
+
 def test_catalog_reopens_offline_and_detects_forgery(fixture, monkeypatch):
     env, catalog = fixture
     view = catalog.refresh(env.v1, ARCHIVE)

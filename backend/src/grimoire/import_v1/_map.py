@@ -1,11 +1,10 @@
 """What a reviewed V0.2.1 manifest asks for, as V2 records: the importer's desired state (026).
 
 Pure mapping: it reads the verified manifest rows and the verified bytes the caller hands it,
-and decides nothing about the destination library. Every candidate it maps is the scanner's own
-proposal (``identity_candidates``), never a match by display name. The one exception is a world whose
-own V1 id has no V2 spelling (``Old_Coast``), so 011 proposed nothing in it: once the reviewer maps it
-to a source, its ids are derived by 011's own rule under that source (``definition_candidate``), exactly
-what 011 would have proposed had the world been spellable. Whatever has no V2 form in
+and decides nothing about the destination library. World candidates come from the scanner's
+``identity_candidates`` or, for a manually renamed world, from the scanner's ``definition_candidate`` rule.
+Campaign-origin and detached portrayals get separate, campaign-qualified identities from their exact
+V1 coordinates. Appearance identities always come from the scanner. Whatever has no V2 form in
 this slice is reported, never guessed: ``unresolved`` rows name a reason, ``not_imported`` rows
 name a family this slice does not carry yet.
 """
@@ -19,6 +18,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 from grimoire.core.entity import EntityDefinition
 from grimoire.core.facets import Agent, FacetSet
@@ -49,6 +49,7 @@ MISSING_NOTES = {
 }
 #: the note of the ``unresolved`` slot a V1 campaign's own sprite over a world sprite leaves on its actors
 CAMPAIGN_SPRITE_NOTE = "a V1 campaign sprite this import does not carry"
+_T = TypeVar("_T")
 
 
 class _Refused(Exception):
@@ -93,6 +94,7 @@ class Selection:
     campaigns: Mapping[str, str] = field(default_factory=dict)
     skip: frozenset[str] = frozenset()
     unproposed: tuple[tuple[str, str], ...] = ()  # ("world" | "campaign", V1 id) no V2 id could be proposed for
+    standalone: bool = False
 
     @classmethod
     def proposed(cls, manifest: Mapping) -> Selection:
@@ -118,11 +120,12 @@ class Selection:
                 campaigns[row["id"]] = row["id"]
             except ValueError:
                 left.append(("campaign", row["id"]))
-        return cls(worlds, campaigns, frozenset(), tuple(left))
+        return cls(worlds, campaigns, frozenset(), tuple(left), standalone=True)
 
     def describe(self) -> dict:
         return {"worlds": dict(sorted(self.worlds.items())), "campaigns": dict(sorted(self.campaigns.items())),
-                "skip": sorted(self.skip), "unproposed": [list(row) for row in self.unproposed]}
+                "skip": sorted(self.skip), "unproposed": [list(row) for row in self.unproposed],
+                "standalone": self.standalone}
 
 
 @dataclass
@@ -130,7 +133,6 @@ class Definition:
     ref: SourceRef  # pinned
     legacy_id: str
     envelope_parts: dict  # name and payload for the RecordEnvelope
-    world: str
 
 
 @dataclass
@@ -258,6 +260,13 @@ class _Mapper:
         self.out = Desired()
         #: (world, base, record, version) -> pinned definition ref
         self.portrayals: dict[tuple[str, str, str, str], SourceRef] = {}
+        #: (V1 campaign, family/actor, version) -> independently authored campaign portrayal
+        self.campaign_portrayals: dict[tuple[str, str, str], SourceRef] = {}
+        self.declined_campaign_versions: set[tuple[str, str, str]] = set()
+        self.campaign_actors: dict[str, dict[str, Mapping]] = defaultdict(dict)
+        for actor in manifest["actors"]:
+            if actor["scope"] == "campaign" and actor["base"] in ACTOR_FAMILIES:
+                self.campaign_actors[actor["scope_id"]][f"{actor['base']}/{actor['id']}"] = actor
         #: candidate text (unpinned, scanner's, or a derived key) -> pinned definition ref
         self.candidates: dict[str, SourceRef] = {}
         #: legacy id -> candidate derived for a selected world 011 could not spell (see ``derive``)
@@ -286,14 +295,15 @@ class _Mapper:
             raise _Refused(row["path"])
         return row["legacy_id"]
 
-    def guarded(self, step: Callable[..., object], *args: object) -> None:
+    def guarded(self, step: Callable[..., _T], *args: object) -> _T | None:
         """Run one record's step; a path with no legacy id leaves that record out, reported, not the run."""
         try:
-            step(*args)
+            return step(*args)
         except _Refused as refused:
             if refused.path not in self.refused_paths:
                 self.refused_paths.add(refused.path)
                 self.out.unresolved.append({"path": refused.path, "reason": "legacy_id_refused"})
+            return None
 
     def unresolved(self, legacy_id: str, reason: str, detail: str | None = None) -> None:
         row = {"legacy_id": legacy_id, "reason": reason}
@@ -338,6 +348,9 @@ class _Mapper:
                 raise ImportRefused(f"{campaign_id} cannot be stored on every platform", "unstorable_id")
             if campaign_id in ids:
                 raise ImportRefused(f"two campaigns would both become {campaign_id}", "duplicate_target")
+            if self.cast_source(campaign_id) in targets:
+                raise ImportRefused(f"a world and a campaign cast would both use {self.cast_source(campaign_id)}",
+                                    "duplicate_target")
             ids.add(campaign_id)
         rows = {(kind, row["id"]): row for kind, family in (("world", "worlds"), ("campaign", "campaigns"))
                 for row in self.m[family]}
@@ -433,28 +446,33 @@ class _Mapper:
         if version.get("malformed") or not isinstance(candidate, Mapping):
             self.unresolved(legacy, "malformed_portrayal" if version.get("malformed") else "no_candidate")
             return
-        self.portrayal(source, actor, version, legacy, candidate)
+        ref = self.portrayal(SourceRef(source, candidate["kind"], candidate["entity_id"]), actor, version, legacy)
+        if ref is not None:
+            self.portrayals[(actor["scope_id"], actor["base"], actor["id"], version["id"])] = ref
+            self.candidates[candidate["text"]] = ref
 
-    def portrayal(self, source: str, actor: Mapping, version: Mapping, legacy: str, candidate: Mapping) -> None:
+    def portrayal(self, identity: SourceRef, actor: Mapping, version: Mapping, legacy: str,
+                  metadata: Mapping | None = None, *, data: bytes | None = None) -> SourceRef | None:
         entry = self.entries.get(version["path"]) or {}
         digest = entry.get("sha256")
         try:
-            text = self.read(version["path"]).decode("utf-8")
+            if data is None:
+                data = self.read(version["path"])
+            text = data.decode("utf-8")
         except UnicodeDecodeError:
             self.unresolved(legacy, "not_utf8")
-            return
-        except ValueError as error:  # too large to read into memory
+            return None
+        except (ValueError, KeyError) as error:
             self.unresolved(legacy, "too_large", type(error).__name__)
-            return
+            return None
         # V1 hashes the newline-normalized text (a card saved on Windows has CRLF); the bytes name the revision
-        if digest is None or _sha(text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")) \
-                != version.get("v1_hash"):
+        if _sha(data) != digest or _sha(text.replace("\r\n", "\n").replace("\r", "\n")) != version.get("v1_hash"):
             self.unresolved(legacy, "unhashed_portrayal")
-            return
-        ref = SourceRef(source, candidate["kind"], candidate["entity_id"]).at(revision_of(digest))
+            return None
+        ref = identity.at(revision_of(digest))
         if not storable(ref):  # e.g. a character called con: map it to another id, or skip it
             self.unresolved(legacy, "unstorable_id", str(ref))
-            return
+            return None
         if actor["base"] == "pcs":
             fmt, description = "persona_md", _persona_body(text)
         else:
@@ -462,12 +480,12 @@ class _Mapper:
         name = _display(version.get("display_name"), _display(actor.get("name"), actor["id"]))
         v1 = {"legacy_id": legacy, "sha256": digest, "format": fmt, "label": version.get("label"),
               "record": actor["id"], "version": version["id"], "text": text}
+        if metadata:
+            v1.update(metadata)
         definition = EntityDefinition(ref, name, "individual", FacetSet([Agent()]), description, {"v1": v1})
-        self.out.definitions[ref] = Definition(ref, legacy, {"name": name, "definition": definition},
-                                               actor["scope_id"])
-        self.portrayals[(actor["scope_id"], actor["base"], actor["id"], version["id"])] = ref
-        self.candidates[candidate["text"]] = ref
+        self.out.definitions[ref] = Definition(ref, legacy, {"name": name, "definition": definition})
         self.imported_texts[version["path"]] = legacy
+        return ref
 
     def links(self) -> None:
         for link in [*self.m["identity_candidates"].get("proposed_links", ()), *self.derived_links()]:
@@ -534,11 +552,20 @@ class _Mapper:
             self.unresolved(legacy, "campaign_semantics", str(row.get("semantics")))
             return
         campaign = Campaign(row["id"], campaign_id, legacy, _display(row.get("name"), row["id"]), source)
+        self.campaign_versions(campaign, row)
         for appearance in row["appearances"]:
             self.guarded(self.appearance, campaign, row, appearance, instances.get((row["id"], appearance["ref"])))
         for scene in sorted(scenes.get(row["id"], ()), key=lambda s: s["order"]):
             self.guarded(self.scene, campaign, scene)
         self.out.campaigns.append(campaign)
+
+    def cast_source(self, campaign_id: str) -> str:
+        return f"cast:{self.archive}:{campaign_id}"
+
+    def campaign_versions(self, campaign: Campaign, row: Mapping) -> None:
+        from ._campaign_versions import map_versions
+
+        map_versions(self, campaign, row)
 
     def appearance(self, campaign: Campaign, row: Mapping, appearance: Mapping, candidate: Mapping | None) -> None:
         where = f"{row['path']}/appearances.json#{appearance['ref']}"
@@ -546,27 +573,35 @@ class _Mapper:
         if not appearance.get("valid") or candidate is None or candidate.get("status") != "proposed":
             self.unresolved(legacy, "appearance_unmapped", appearance["ref"])
             return
+        local_actor = self.campaign_actors[campaign.v1_id].get(appearance["ref"], {})
+        if appearance["ref"] in row.get("deleted", ()) and not local_actor.get("meta_path"):
+            # A tombstone prevents world fallback, even if stale local version bytes remain.
+            self.unresolved(legacy, "appearance_base_not_imported", appearance["ref"])
+            return
         derives_from = candidate.get("derives_from")
-        if derives_from is None and candidate.get("derives_from_unresolved"):
-            # 011 found the world portrayal it was locked to but could not spell its world's id
-            derives_from = self.derived_key(row.get("world"),
-                                            f"{appearance['ref'].partition('/')[2]}.{appearance.get('version')}")
-        base = self.candidates.get(derives_from or "")
-        # the appearance's own portrayal: its world, family, record and version
-        own = (row.get("world"), appearance.get("base_kind"), appearance["ref"].partition("/")[2],
-               appearance.get("version"))
-        from_world = candidate.get("derives_from") is not None or bool(candidate.get("derives_from_unresolved"))
-        if from_world and own in self.declined:  # the user's choice: its scenes go on without it
+        from_world = derives_from is not None or bool(candidate.get("derives_from_unresolved"))
+        key = campaign.v1_id, appearance["ref"], appearance["version"]
+        # These keys include the V1 family. A same-slug PC and NPC can share the scanner's world
+        # candidate text, while only the campaign holds the locked version of this particular actor.
+        if key in self.campaign_portrayals or key in self.declined_campaign_versions:
+            base = self.campaign_portrayals.get(key)
+            declined = key in self.declined_campaign_versions
+        else:
+            record = appearance["ref"].partition("/")[2]
+            if derives_from is None and candidate.get("derives_from_unresolved"):
+                # The scanner found the locked world portrayal but could not spell its world's id.
+                derives_from = self.derived_key(row.get("world"), f"{record}.{appearance['version']}")
+            base = self.candidates.get(derives_from or "")
+            own = (row.get("world"), appearance.get("base_kind"), record, appearance["version"])
+            declined = from_world and own in self.declined
+            if base is not None and not declined and self.portrayals.get(own) != base:
+                # A candidate with the same record and version can belong to another family.
+                self.unresolved(legacy, "appearance_base_mismatch", appearance["ref"])
+                return
+        if declined:
             self.declined_appearances.add((campaign.v1_id, appearance["ref"]))
+        if base is None or declined:
             self.unresolved(legacy, "appearance_base_not_imported", appearance["ref"])
-            return
-        if base is None:
-            self.unresolved(legacy, "appearance_base_not_imported", appearance["ref"])
-            return
-        if self.portrayals.get(own) != base:
-            # 011 names the base by record and version only: another record's or family's portrayal (a PC's
-            # persona for an NPC, say) is never an appearance's base
-            self.unresolved(legacy, "appearance_base_mismatch", appearance["ref"])
             return
         try:
             ref = InstanceRef.parse(candidate["candidate"])
@@ -580,36 +615,43 @@ class _Mapper:
         v1 = {"legacy_id": legacy, "ref": appearance["ref"], "control": appearance.get("control"),
               "role": appearance.get("role"), "provenance": appearance.get("provenance"),
               "sync": appearance.get("sync"), "base_sha256": appearance.get("base")}
-        if appearance.get("provenance") == "override" or appearance.get("sync") not in (None, "current"):
+        changed_world_base = from_world and appearance.get("sync") not in (None, "current")
+        if appearance.get("provenance") == "override" or changed_world_base:
             # the campaign plays its own copy (an override, or a lock at a card the world has changed since):
             # the copy is kept verbatim, never replaced by the world's current text
-            found = self.campaign_copy(row, appearance)
+            version = next((v for v in local_actor.get("versions", ()) if v["id"] == appearance["version"]), None)
+            if version is not None and self.skipped(self.legacy(version["path"])):
+                self.declined_appearances.add((campaign.v1_id, appearance["ref"]))
+                self.unresolved(legacy, "appearance_base_not_imported", appearance["ref"])
+                return
+            found = self.campaign_copy(version)
             if found is None:
                 self.unresolved(legacy, "campaign_copy_unreadable", appearance["ref"])
                 return
             v1["campaign_copy"], copy_path = found
             self.imported_texts[copy_path] = v1["campaign_copy"]["legacy_id"]
             self.out.flags.append({"code": "campaign_copy_preserved", "instance": str(ref), "where": where})
-        if appearance.get("sync") not in (None, "current"):
+        if changed_world_base:
             self.out.flags.append({"code": f"appearance_{appearance.get('sync')}", "instance": str(ref),
                                    "where": where})
         campaign.actors.append(Actor(ref, base, {"v1": v1}, str(appearance.get("control")),
                                      str(appearance.get("role"))))
 
-    def campaign_copy(self, row: Mapping, appearance: Mapping) -> tuple[dict, str] | None:
+    def campaign_copy(self, version: Mapping | None) -> tuple[dict, str] | None:
         """The campaign's own copy of an overridden portrayal, verbatim (``None`` if it cannot be read)."""
-        version = appearance.get("version")
-        actor = next((a for a in self.m["actors"] if a["scope"] == "campaign" and a["scope_id"] == row["id"]
-                      and f"{a['base']}/{a['id']}" == appearance["ref"]), None)
-        path = next((v["path"] for v in (actor or {}).get("versions", ()) if v["id"] == version), None)
-        if path is None:
+        if version is None or version.get("malformed"):
             return None
+        path = version["path"]
         try:
             data = self.read(path)
             text = data.decode("utf-8")
         except (ValueError, KeyError):
             return None
-        return {"legacy_id": self.legacy(path), "sha256": _sha(data), "text": text}, path
+        digest = _sha(data)
+        if digest != self.entries.get(path, {}).get("sha256") or (
+                _sha(text.replace("\r\n", "\n").replace("\r", "\n")) != version.get("v1_hash")):
+            return None
+        return {"legacy_id": self.legacy(path), "sha256": digest, "text": text}, path
 
     def scene(self, campaign: Campaign, row: Mapping) -> None:
         legacy = self.legacy(row["path"])
@@ -1100,6 +1142,9 @@ def desired_state(manifest: Mapping, selection: Selection, read: Callable[[str],
     mapper.links()
     mapper.not_imported()
     mapper.campaigns()
+    if selection.standalone:
+        from ._standalone import map_standalone
+        map_standalone(mapper)
     mapper.pictures()
     return mapper.out
 

@@ -8,6 +8,8 @@ from contextlib import contextmanager
 import pytest
 
 from grimoire.app import AppServer
+from grimoire.core.identity import SourceRef
+from grimoire.import_v1 import read_receipts
 from grimoire.store import LibraryStore
 from import_fixtures import ARCHIVE, CAMPAIGN_ID, build_two_npc_library
 from review_fixtures import secured
@@ -54,6 +56,28 @@ def page_at(browser, url):
     page.evaluate("location.hash = '#/import?tab=v1'")
     page.get_by_label("Archive name", exact=True).fill(ARCHIVE)
     return page
+
+
+def test_whole_library_imports_standalone_versions_without_a_world(tmp_path, browser):
+    v1 = tmp_path / "v1"
+    write(v1, "pcs/pilot/pc.md", frontmatter([("name", "Pilot"), ("default_version", "winter")]))
+    versions = {"summer": "In the air.", "winter": "On the ground."}
+    for version, text in versions.items():
+        write(v1, f"pcs/pilot/{version}.md", text)
+    folder = secured(tmp_path / "library")
+    with serve(folder) as url:
+        page = page_at(browser, url)
+        page.get_by_label("Grimoire 0.2.1 library folder", exact=True).fill(str(v1))
+        page.get_by_role("button", name="Scan library", exact=True).click()
+        page.get_by_role("checkbox", name="Whole library", exact=True).check()
+        page.get_by_role("button", name="Preview import").click()
+        page.get_by_role("button", name="Approve and write").click()
+        page.get_by_role("dialog").get_by_role("button", name=re.compile("^Write ")).click()
+        page.get_by_role("heading", name="Import report: fixture, run 1").wait_for()
+    with LibraryStore.open(folder) as store:
+        records = read_receipts(store, ARCHIVE).mapping["definitions"]
+        payloads = [store.read(SourceRef.parse(row["ref"])).envelope.payload["v1"] for row in records]
+        assert {v["version"]: v["text"] for v in payloads} == versions
 
 
 def test_catalog_import_page_reopens_after_stop(tmp_path, browser):

@@ -82,7 +82,7 @@ class Scope:
         self.full_worlds = set(self.worlds)
         self.parents = set()
         self.dependencies = {}
-        self.asset_roots = {}
+        self.asset_roots = defaultdict(set)
         self.related = defaultdict(set)
         self.related_trees = set()
         self.parent_of = {}
@@ -110,7 +110,6 @@ class Scope:
                 self.full_worlds.add(wid)
             header = worlds[wid]["path"]
             required = {header}
-            asset_roots = []
             self.members.add(header)
             campaign_header = campaign["path"] + "/campaign.md"
             self.related[campaign_header].add(header)
@@ -129,11 +128,7 @@ class Scope:
                     continue
                 self.members.add(f"{root}/{meta}")
                 self.members.add(f"{root}/{version}{suffix}")
-                art = f"{root}/assets/{version}"
-                self.members.add(art, tree=True)
-                asset_roots.append(art)
-                self.related[campaign_header].add(art)
-                self.related_trees.add(art)
+                self._version_art(cid, root, version)
                 required.update([f"{root}/{meta}", f"{root}/{version}{suffix}"])
                 self.related[campaign_header].update([f"{root}/{meta}", f"{root}/{version}{suffix}"])
                 self.claim_witnesses(wid, f"{actor}.{version}")
@@ -144,14 +139,13 @@ class Scope:
                         required.add(previous)
                         self.claim_witnesses(wid, f"{actor}.{other['id']}")
             self.dependencies[cid] = sorted(required)
-            self.asset_roots[cid] = tuple(asset_roots)
         for wid in self.full_worlds:
             self.members.add(f"worlds/{wid}", tree=True)
         # A resolved parent depends on the spelling of its world's directory and header.
         for row in campaigns.values():
             if row["id"] in self.campaigns and row.get("world"):
                 self.evidence.add(f"worlds/{row['world']}/world.md")
-        self._parent_visibility(manifest)
+        self._parent_visibility(manifest, entry_hashes)
         self._media(manifest)
         # A required art tree includes expression settings and unsupported legacy files as
         # well as placements. Keep their membership visible to the reviewer and the receipt.
@@ -187,7 +181,15 @@ class Scope:
                 elif not self.whole:
                     raise ImportRefused("Choose a valid destination ID for this item.", "missing_target_id")
             selected_maps.append(result)
-        self.selection = Selection(*selected_maps, unproposed=tuple(v for v in proposed.unproposed if self.whole))
+        self.selection = Selection(*selected_maps, unproposed=tuple(v for v in proposed.unproposed if self.whole),
+                                   standalone=self.whole)
+
+    def _version_art(self, campaign, actor_root, version):
+        tree = f"{actor_root}/assets/{version}"
+        self.members.add(tree, tree=True)
+        self.asset_roots[campaign].add(tree)
+        self.related[f"campaigns/{campaign}/campaign.md"].add(tree)
+        self.related_trees.add(tree)
 
     def claim_witnesses(self, wid, entity):
         root = f"worlds/{wid}"
@@ -216,7 +218,7 @@ class Scope:
             pending.extend(extra)
         return paths
 
-    def _parent_visibility(self, manifest):
+    def _parent_visibility(self, manifest, entry_hashes):
         """Campaign-local definitions and references resolve against the actual parent, even without an appearance."""
         parents = self.parent_of
         for row in manifest["records"]:
@@ -244,11 +246,27 @@ class Scope:
                 elif kind in _layout.FLAT_KINDS:
                     self._lookup(source, f"{root}/{kind}/{rid}.md")
         actors = {r["path"]: r for r in manifest["actors"]}
+        detached = {c["id"]: set(c["detached"]) for c in manifest["campaigns"] if c["id"] in parents}
+        copies = defaultdict(set)
         for actor in actors.values():
             if actor["scope"] != "campaign" or actor["scope_id"] not in parents or not actor["meta_path"]:
                 continue
             root = f"worlds/{parents[actor['scope_id']]}/{actor['base']}/{actor['id']}"
+            header = "character.md" if actor["base"] == "characters" else "pc.md"
+            self._lookup(actor["meta_path"], f"{root}/{header}")
             parent = actors.get(root)
+            cid = actor["scope_id"]
+            if parent and parent["meta_path"] and f"{actor['base']}/{actor['id']}" not in detached[cid]:
+                for version in actor["versions"]:
+                    local = version["path"]
+                    parent_version = root + "/" + local.rsplit("/", 1)[1]
+                    self._lookup(local, parent_version)
+                    if entry_hashes.get(local) and entry_hashes[local] == entry_hashes.get(parent_version):
+                        self.members.add(parent["meta_path"])
+                        self.members.add(parent_version)
+                        self._version_art(cid, root, version["id"])
+                        self.claim_witnesses(parents[cid], f"{actor['id']}.{version['id']}")
+                        copies[cid].update((parent["meta_path"], parent_version))
             if parent:
                 # Even a version or sidecar without metadata creates an actor identity for copy classification.
                 proof = parent["meta_path"] or next((v["path"] for v in parent["versions"]), None)
@@ -256,6 +274,9 @@ class Scope:
             else:
                 self.evidence.add(root)
                 self.evidence.actor_dirs.add(fold(root))
+        for cid, paths in copies.items():
+            self.dependencies[cid] = sorted(paths.union(self.dependencies[cid]))
+            self.related[f"campaigns/{cid}/campaign.md"].update(paths)
 
     def _media(self, manifest):
         images = manifest["images"]
