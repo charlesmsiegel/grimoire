@@ -518,8 +518,9 @@ def test_distinct_native_actor_names_survive_group_detachment_offline(fixture):
 
 
 def test_group_actor_probe_failure_is_pending_in_receipt_and_offline_view(fixture, monkeypatch):
+    from grimoire.core.identity import SourceRef
     from grimoire.import_v1 import read_receipts
-    from grimoire.import_v1.authored_scope import campaign_authored_records
+    from grimoire.import_v1.authored_scope import campaign_authored_records, greeting_evidence
     from grimoire.migrate_v1._fs import Snapshot
     from v1_fixture import frontmatter
 
@@ -530,6 +531,8 @@ def test_group_actor_probe_failure_is_pending_in_receipt_and_offline_view(fixtur
             raise PermissionError("synthetic denied identity lookup")
         return raw(snapshot, parts, fd)
     monkeypatch.setattr(Snapshot, "_lstat", denied)
+    write(env.v1, "worlds/saltmarch/greetings/wharf.md", "The boat arrives.")
+    write(env.v1, f"{CAMPAIGN}/plotmap.json", '{"crossing":{"leads_to":["wharf"]}}')
     write(env.v1, "worlds/saltmarch/groups/review.md",
           frontmatter([("leader", "characters:Uncertain, pcs:winifred"), ("members", "pcs:winifred")]))
     write(env.v1, f"{CAMPAIGN}/detached.json", '["characters/mara"]')
@@ -537,7 +540,11 @@ def test_group_actor_probe_failure_is_pending_in_receipt_and_offline_view(fixtur
     plan = preview(catalog, gen, campaigns=[CAMPAIGN_ID], parent_policy="whole")
     plan.apply()
     env.v1.rename(env.v1.with_name("offline"))
-    row = next(r for r in campaign_authored_records(env.store, CAMPAIGN_ID) if r["id"] == "review")
+    assert not any(r["reason"] == "plotmap_unverified" for r in plan.review()["unresolved"])
+    records = campaign_authored_records(env.store, CAMPAIGN_ID)
+    greeting = next(r for r in records if r["family"] == "greetings" and r["id"] == "wharf")
+    assert not greeting_evidence(env.store, SourceRef.parse(greeting["ref"]), CAMPAIGN_ID)
+    row = next(r for r in records if r["id"] == "review")
     assert row["pending_refs"] == [{"field": "leader", "target": "characters:Uncertain", "status": "pending actor identity"}]
     assert [r["field"] for r in row["refs"]] == ["members"]
     for report in (plan.review(), read_receipts(env.store, ARCHIVE).report):
