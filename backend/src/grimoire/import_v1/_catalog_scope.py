@@ -100,12 +100,20 @@ class Scope:
             campaign = campaigns[cid]
             self.members.add(campaign["path"], tree=True)
             wid = campaign.get("world")
-            if campaign["world_status"] != "resolved" or campaign["semantics"] != "resolved":
+            local_map = campaign["path"] + "/plotmap.json"
+            header_path = campaign["path"] + "/campaign.md"
+            self._lookup(header_path, local_map)
+            if campaign["world_status"] == "case_variant":
                 if not self.whole:
-                    raise ImportRefused("This campaign's parent or overlay is unresolved. Review the inventory.", "unresolved_campaign")
+                    raise ImportRefused("The campaign parent has ambiguous spelling.", "unresolved_campaign")
                 continue
+            if campaign["world_status"] != "resolved":
+                continue
+            if campaign["semantics"] == "resolved" and local_map not in entry_hashes and "plotmap" not in campaign["deleted"]:
+                self._lookup(header_path, f"worlds/{wid}/plotmap.json")
             self.parents.add(wid)
-            self.parent_of[cid] = wid
+            if campaign["semantics"] == "resolved":
+                self.parent_of[cid] = wid
             if self.policy == "whole":
                 self.full_worlds.add(wid)
             header = worlds[wid]["path"]
@@ -113,6 +121,9 @@ class Scope:
             self.members.add(header)
             campaign_header = campaign["path"] + "/campaign.md"
             self.related[campaign_header].add(header)
+            if campaign["semantics"] != "resolved":
+                self.dependencies[cid] = sorted(required)
+                continue
             for a in campaign["appearances"]:
                 if not a.get("valid"):
                     continue
@@ -221,6 +232,9 @@ class Scope:
     def _parent_visibility(self, manifest, entry_hashes):
         """Campaign-local definitions and references resolve against the actual parent, even without an appearance."""
         parents = self.parent_of
+        campaigns = {r["id"]: r for r in manifest["campaigns"]}
+        dependencies = defaultdict(set)
+        flat = {r["path"]: r for r in manifest["records"]}
         for row in manifest["records"]:
             if row["scope"] != "campaign" or row["scope_id"] not in parents:
                 continue
@@ -234,7 +248,18 @@ class Scope:
                 if ref["field"] == "version":
                     rid, _, version = rid.partition("/")
                     if _text.safe_id(rid) and _text.safe_id(version):
-                        self._lookup(source, f"{root}/characters/{rid}/{version}.json")
+                        cid = row["scope_id"]
+                        coord = f"characters/{rid}"
+                        header = f"{root}/{coord}/character.md"
+                        locked = f"{root}/{coord}/{version}.json"
+                        self._lookup(source, locked)
+                        if (ref["status"] == "resolved" and f"campaigns/{cid}/{coord}/character.md" not in entry_hashes
+                                and coord not in campaigns[cid]["deleted"] and coord not in campaigns[cid]["detached"]
+                                and header in entry_hashes and locked in entry_hashes):
+                            for path in (header, locked):
+                                self.members.add(path)
+                                dependencies[cid].add(path)
+                            self.claim_witnesses(parents[cid], f"{rid}.{version}")
                     else:
                         self.evidence.unbounded = True
                 if not _text.safe_id(rid):
@@ -244,7 +269,30 @@ class Scope:
                     meta = "character.md" if kind == "characters" else "pc.md"
                     self._lookup(source, f"{root}/{kind}/{rid}/{meta}")
                 elif kind in _layout.FLAT_KINDS:
-                    self._lookup(source, f"{root}/{kind}/{rid}.md")
+                    cid = row["scope_id"]
+                    coord = f"{kind}/{rid}"
+                    target = f"{root}/{coord}.md"
+                    self._lookup(source, target)
+                    if (ref["status"] == "resolved" and f"campaigns/{cid}/{coord}.md" not in entry_hashes
+                            and coord not in campaigns[cid]["deleted"] and coord not in campaigns[cid]["detached"]
+                            and target in flat):
+                        self.members.add(target)
+                        dependencies[cid].add(target)
+                        # Reproduce the parent row's own symbolic reference statuses for the review.
+                        for member in flat[target]["refs"]:
+                            family, _, key = member["target"].partition(":")
+                            if member["field"] == "version":
+                                actor, _, version = key.partition("/")
+                                if _text.safe_id(actor) and _text.safe_id(version):
+                                    self._lookup(target, f"{root}/characters/{actor}/{version}.json")
+                            elif _text.safe_id(key):
+                                if family in _layout.FLAT_KINDS:
+                                    self._lookup(target, f"{root}/{family}/{key}.md")
+                                elif family in _layout.ACTOR_BASES:
+                                    name = "pc.md" if family == "pcs" else "character.md"
+                                    self._lookup(target, f"{root}/{family}/{key}/{name}")
+        for cid, paths in dependencies.items():
+            self.dependencies[cid] = sorted(paths.union(self.dependencies[cid]))
         actors = {r["path"]: r for r in manifest["actors"]}
         detached = {c["id"]: set(c["detached"]) for c in manifest["campaigns"] if c["id"] in parents}
         copies = defaultdict(set)
@@ -390,7 +438,9 @@ class Scope:
         m = dict(manifest)
         owned = self.members.contains
         m["worlds"] = [r for r in m["worlds"] if r["id"] in self.parents | self.full_worlds]
-        m["campaigns"] = [{**r, "inheritance": []} for r in m["campaigns"] if r["id"] in self.campaigns]
+        m["campaigns"] = [{**r, "inheritance": [], "appearances": r["appearances"] if r["id"] in self.parent_of else []}
+                          for r in m["campaigns"] if r["id"] in self.campaigns]
+        m["reviewed_full_worlds"] = sorted(self.full_worlds)
         m["scenes"] = [r for r in m["scenes"] if r["campaign"] in self.campaigns]
         m["records"] = [r for r in m["records"] if owned(r["path"])]
         m["actors"] = [{**r, "versions": [v for v in r["versions"] if owned(v["path"])],
@@ -399,9 +449,10 @@ class Scope:
         ii = dict(m["identity_candidates"])
         # Keep all verified definition claimants through derive() for manually renamed worlds.
         ii["definitions"] = [r for r in ii["definitions"] if owned(r["path"]) or self.evidence.contains(r["path"])]
-        ii["instances"] = [r for r in ii["instances"] if r["campaign"] in self.campaigns]
+        ii["instances"] = [r for r in ii["instances"] if r["campaign"] in self.parent_of]
         m["identity_candidates"] = ii
         m["reviewed_definition_paths"] = {r["path"] for r in ii["definitions"] if owned(r["path"])}
+        m["reviewed_definition_paths"].update(r["path"] for r in m["records"])
         images = dict(m["images"])
         for key in ("placements", "expression_layers", "legacy_images", "collections"):
             images[key] = [r for r in images[key] if owned(r["path"])]

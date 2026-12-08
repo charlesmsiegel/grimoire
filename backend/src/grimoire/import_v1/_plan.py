@@ -342,7 +342,11 @@ class ImportPlan:
         self.plan_sources(independent)
         phase("Planning V1 definitions", len(self.desired.definitions), "total definitions")
         self.plan_definitions(independent)
+        overlay_sources = {ref.source for ref in self.desired.definitions if ref.kind == "v1-overlay"}
         self.extend_sources({s: info for s, info in independent.items() if self.reviewed_scope or "world" not in info})
+        if not self.reviewed_scope:
+            self.extend_sources({s: info for s, info in independent.items() if s in overlay_sources and "world" in info},
+                                overlay_only=True)
 
         phase("Planning V1 campaigns", len(self.desired.campaigns), "total campaigns")
         admitted = {}
@@ -395,7 +399,8 @@ class ImportPlan:
                                         "gone: the import cannot tell what was deleted since", "receipt_missing")
             rendered = _render(self.store, manifest)
             target = self._decide(path, "source", info["legacy_id"], rendered, manifest,
-                                  None if managed and path in self.receipts.written else etag(rendered))
+                                  None if path in self.receipts.written and (managed or source in self.source_components)
+                                  else etag(rendered))
             if target.outcome in (PRESENT, KEPT):
                 stored = self.store.check_source(source)
                 if isinstance(stored, str) or stored.manifest.extra.get(MARKER) != marker:
@@ -413,12 +418,12 @@ class ImportPlan:
             if (link.subject, link.relation, link.object) not in have:
                 self._unresolve(legacy_id, "link_not_added", f"{link.subject} {link.relation} {link.object}")
 
-    def extend_sources(self, sources: Mapping[str, dict]) -> None:
+    def extend_sources(self, sources: Mapping[str, dict], *, overlay_only=False) -> None:
         """Add newly reviewed heads and links without restoring a component removed in V2."""
         usable = {}
         external_versions = {}
         for ref in self.desired.definitions:
-            if ref.source in sources and self._usable(_path_of(ref)):
+            if ref.source in sources and self._usable(_path_of(ref)) and (not overlay_only or ref.kind == "v1-overlay"):
                 usable.setdefault(ref.source, []).append(ref)
         for source, info in sources.items():
             path = "/".join(manifest_parts(source))
@@ -444,16 +449,19 @@ class ImportPlan:
                 self._unresolve(info["legacy_id"], "v1_changed", path)
             elif base.title != info["title"]:
                 self._unresolve(info["legacy_id"], "source_title_kept", path)
-            heads, links = dict(base.heads), list(() if creating else base.links)
+            heads, links = dict(base.heads), list(() if creating and not overlay_only else base.links)
             for ref in usable.get(source, ()):
                 key = f"{ref.kind}/{ref.entity_id}"
-                if key in prior["heads"] or key in heads:
+                if (ref.kind == "v1-overlay" and key in heads and heads[key] == prior["heads"].get(key)
+                        and self._usable(_path_of(ref))):
+                    heads[key] = prior["heads"][key] = ref.revision
+                elif key in prior["heads"] or key in heads:
                     if heads.get(key) != ref.revision:
                         self._unresolve(info["legacy_id"], "head_kept", key)
                 elif creating or self.targets[_path_of(ref)].outcome == WRITE:
                     heads[key] = prior["heads"][key] = ref.revision
             reviewed_links = {tuple(triple) for triple in prior["links"]}
-            for triple in info["links"]:
+            for triple in (() if overlay_only else info["links"]):
                 link = LinkSpec(*triple)
                 ends = (SourceRef.parse(link.subject), SourceRef.parse(link.object))
                 if not all(self._usable(_path_of(ref)) for ref in ends):
@@ -562,7 +570,9 @@ class ImportPlan:
                     existing = absent_verdict[ref.source]
                 else:
                     existing = self.store.check_definition(ref.unpinned())
-                if isinstance(existing, StoredDefinition) and existing.ref != ref:
+                owned_overlay = (ref.kind == "v1-overlay" and isinstance(existing, StoredDefinition)
+                                 and self.receipts.written.get(_path_of(existing.ref)) == existing.etag)
+                if isinstance(existing, StoredDefinition) and existing.ref != ref and not owned_overlay:
                     # another revision would leave the entity with two and no head: load() drops it
                     self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
                     self._unresolve(item.legacy_id, "entity_has_revision", str(existing.ref))
@@ -612,7 +622,7 @@ class ImportPlan:
         if earlier is not None and earlier != cid:  # one V1 campaign is imported once, under one id
             self._unresolve(legacy, "already_imported_as", earlier)
             return
-        if not self._source_usable(campaign.world):
+        if campaign.world is not None and not self._source_usable(campaign.world):
             self._unresolve(legacy, "campaign_world_not_imported", campaign.world)
             return
         scope_path = _path_of(ScopeRef(cid))
@@ -646,9 +656,17 @@ class ImportPlan:
                                     "the import cannot tell what was deleted since", "receipt_missing")
             self._unresolve(legacy, "campaign_exists", cid)
             return
-        world_etag = self.targets["/".join(manifest_parts(campaign.world))].etag
-        scope = PlayScope(ScopeRef(cid), self.at, campaign.title, WorldBinding(campaign.world, world_etag, self.at),
-                          extras={MARKER: marker})
+        binding = None
+        if campaign.world is not None:
+            world_etag = self.targets["/".join(manifest_parts(campaign.world))].etag
+            binding = WorldBinding(campaign.world, world_etag, self.at)
+        if ours and presence == "present" and self.store.read_exact(scope_path) is not None:
+            stored = self.store.read(ScopeRef(cid)).record
+            prior_scope = scope_from_payload(ScopeRef(cid), stored.schema, stored.payload)
+            if (prior_scope.world.source if prior_scope.world else None) != campaign.world:
+                self._unresolve(legacy, "campaign_world_changed", cid)
+                return
+        scope = PlayScope(ScopeRef(cid), self.at, campaign.title, binding, extras={MARKER: marker})
         record = ScopeRecord(ScopeRef(cid), SCOPE_SCHEMA, scope_to_payload(scope), owner=self.owner)
         desired = _digest({"title": campaign.title, "world": campaign.world, "marker": marker})
         target = self._decide(scope_path, "campaign", legacy, None, record, desired)

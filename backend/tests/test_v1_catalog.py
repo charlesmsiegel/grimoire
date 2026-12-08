@@ -142,6 +142,9 @@ def test_campaign_then_whole_parent_adds_link_and_repeat_is_empty(fixture):
 def test_receipt_only_when_campaign_already_supplied_all_supported_world_content(fixture):
     env, catalog = fixture
     world = env.v1 / "worlds/saltmarch/characters/mara"
+    for family in ("locations", "groups", "lore", "greetings"):
+        for authored in (env.v1 / "worlds/saltmarch" / family).glob("*.md"):
+            authored.unlink()
     names = {p.name for p in world.glob("*.json")} - {"default.json"}
     for name in names:
         (world / name).unlink()

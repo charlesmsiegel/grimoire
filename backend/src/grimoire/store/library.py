@@ -1008,6 +1008,26 @@ class LibraryStore:
                 return self.check_definition(ref, self.source_facts(), _retried=True)
             return StoredDefinition(found.ref, found.name, stored.envelope, stored.etag)  # type: ignore[attr-defined]
 
+    def current_definitions(self, source_id: str, refs: Sequence[SourceRef]) -> Iterator[StoredDefinition]:
+        """Resolve a batch of current definitions against one admitted source view."""
+        with self.read_pass():
+            facts = self.source_facts()
+            view = self._view(source_id, facts)
+            if view.verdict or source_id in facts.excluded or view.index is None:
+                return
+            for ref in refs:
+                if ref.source != source_id or ref.pinned:
+                    raise ValueError("Supply unpinned definitions of the selected source.")
+                if (ref.kind, ref.entity_id) in view.dropped or view.index.check(ref) is not None:
+                    continue
+                head = view.index.resolve(ref)
+                try:
+                    stored = self.read(head.ref)
+                except (StoreError, ValueError, OSError):
+                    continue
+                if stored.etag == head.etag:
+                    yield StoredDefinition(head.ref, head.name, stored.envelope, stored.etag)
+
     def source_entities(self, source_id: str) -> dict[tuple[str, str], tuple[str, ...]]:
         """Every ``(kind, entity_id)`` with a revision file in ``source_id``, headed or not and readable
         or not, with its revision names: what a commit's id-reuse and head checks see. Read-only."""

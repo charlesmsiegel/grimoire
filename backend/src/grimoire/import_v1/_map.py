@@ -162,7 +162,7 @@ class Campaign:
     campaign_id: str
     legacy_id: str
     title: str | None
-    world: str  # V2 source id
+    world: str | None  # V2 source id, if bound
     actors: list[Actor] = field(default_factory=list)
     scenes: list[Scene] = field(default_factory=list)
 
@@ -348,6 +348,8 @@ class _Mapper:
                 raise ImportRefused(f"{campaign_id} cannot be stored on every platform", "unstorable_id")
             if campaign_id in ids:
                 raise ImportRefused(f"two campaigns would both become {campaign_id}", "duplicate_target")
+            if f"overlay:{self.archive}:{campaign_id}" in targets:
+                raise ImportRefused("A selected world would occupy a campaign overlay source.", "duplicate_target")
             if self.cast_source(campaign_id) in targets:
                 raise ImportRefused(f"a world and a campaign cast would both use {self.cast_source(campaign_id)}",
                                     "duplicate_target")
@@ -540,6 +542,8 @@ class _Mapper:
             scenes.setdefault(row["campaign"], []).append(row)
         for row in self.m["campaigns"]:
             self.guarded(self.campaign, row, instances, scenes)
+        from ._authored_overlay import map_overlays
+        map_overlays(self)
 
     def campaign(self, row: Mapping, instances: Mapping, scenes: Mapping) -> None:
         campaign_id = self.sel.campaigns.get(row["id"])
@@ -548,20 +552,35 @@ class _Mapper:
         legacy = self.legacy(f"{row['path']}/campaign.md")
         if self.skipped(legacy):
             return
+        header = f"{row['path']}/campaign.md"
+        try:
+            data = self.read(header)
+            _text.decode(data)
+            if _sha(data) != self.entries[header]["sha256"]:
+                raise ValueError
+        except (KeyError, ValueError):
+            self.unresolved(legacy, "campaign_header_unverified")
+            return
         source = self.sel.worlds.get(row.get("world") or "")
-        if row.get("world_status") != "resolved" or source is None or source not in self.out.sources:
+        status = row.get("world_status")
+        if status not in ("none", "not_found", "resolved") or (
+                status == "resolved" and source not in self.out.sources):
             self.unresolved(legacy, "campaign_world", "its world is not resolved or not imported")
             return
-        if row.get("semantics") != "resolved":
-            self.unresolved(legacy, "campaign_semantics", str(row.get("semantics")))
-            return
         campaign = Campaign(row["id"], campaign_id, legacy, _display(row.get("name"), row["id"]), source)
+        self.out.campaigns.append(campaign)
+        if row.get("semantics") != "resolved" or status != "resolved":
+            self.unresolved(legacy, "campaign_semantics", "Actor and scene interpretations require verified parent and overlay.")
+            if row.get("semantics") != "resolved":
+                for record in self.m["records"]:
+                    if record["scope"] == "campaign" and record["scope_id"] == row["id"]:
+                        self.unresolved(self.legacy(record["path"]), "overlay_pending", "Campaign inheritance is unverified.")
+            return
         self.campaign_versions(campaign, row)
         for appearance in row["appearances"]:
             self.guarded(self.appearance, campaign, row, appearance, instances.get((row["id"], appearance["ref"])))
         for scene in sorted(scenes.get(row["id"], ()), key=lambda s: s["order"]):
             self.guarded(self.scene, campaign, scene)
-        self.out.campaigns.append(campaign)
 
     def cast_source(self, campaign_id: str) -> str:
         return f"cast:{self.archive}:{campaign_id}"
@@ -799,6 +818,9 @@ class _Mapper:
         if self.declined_placement(row, objects, blobs):
             return
         record = f"{owner['base']}/{owner['record']}"
+        if campaign.world is None:
+            self.unresolved(legacy, "placement_subject_not_imported", record)
+            return
         world = self.out.sources[campaign.world]["world"]
         base = self.portrayals.get((world, owner["base"], owner["record"], owner["version"]))
         actors = actors_by_subject.get((campaign.v1_id, base.unpinned()), ()) if base is not None else ()
