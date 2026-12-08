@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 
-from . import _scenes, _text
+from . import _group_identity, _scenes, _text
 from ._context import Context
 from ._records import Actor, Library
 
@@ -432,10 +432,19 @@ def count_unsupported(ctx: Context) -> None:
 
 
 def campaign_rows(ctx: Context, lib: Library, campaigns: dict[str, Campaign]) -> list[dict]:
+    groups_by_world = {}
+    for item in lib.records.values():
+        if item.scope == "world" and item.kind == "groups":
+            groups_by_world.setdefault(item.scope_id, []).append(item)
     rows = []
     for cid in sorted(campaigns):
         campaign = campaigns[cid]
+        groups = (item for item in groups_by_world.get(campaign.world, ())
+                  if ("campaign", cid, "groups", item.id) not in lib.records
+                  and f"groups/{item.id}" not in campaign.deleted and f"groups/{item.id}" not in campaign.detached)
+        identity = _group_identity.capture_groups(ctx.snap, campaign, groups)
         rows.append({
+            **({"group_identity": identity} if identity else {}),
             "id": cid, "path": campaign.path, "name": campaign.name, "world": campaign.world,
             "world_status": campaign.world_status, "layout": campaign.layout,
             "v1_listed": _text.safe_id(cid), "meta": campaign.shown_meta,

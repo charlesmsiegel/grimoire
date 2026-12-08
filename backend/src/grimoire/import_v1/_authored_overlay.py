@@ -110,7 +110,11 @@ def map_overlays(mapper):
         files = sorted(f"{r['kind']}/{r['id']}" for r in records)
         ledgers = {name: mapper.entries.get(row["path"] + "/" + name, {}).get("sha256")
                    for name in ("deleted.json", "detached.json")}
+        group_identity = row.get("group_identity", {})
+        for path, field, actor in group_identity.get("pending", ()):
+            mapper.unresolved(owner, "group_actor_identity_pending", f"{path} {field}: {actor}")
         _store(mapper, source, owner, {"parent": campaign.world, "v1_parent": row["world"], "verified": verified,
+                                      **({"group_actors": group_identity["actors"]} if group_identity else {}),
                                       "deleted": row["deleted"], "detached": row["detached"], "local": files,
                                       "ledgers": ledgers, "plot": _plot(mapper, path), "inherited_map": inherited},
                records)

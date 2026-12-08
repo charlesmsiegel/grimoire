@@ -807,7 +807,8 @@ test("the director can browse effective records in a campaign without chats", as
     calls.push([op, args]);
     if (op === "campaign.chats") return { complete: true, campaigns: [{ campaign: "c1", title: "Cove", chats: [] }] };
     if (op === "campaign.authored_records") return { total: 1, records: [{ name: "Light", family: "items", id: "light",
-      ref: "world:cove/item/light@r1", inherited: true, refs: [{ field: "owner", target: "characters:keeper", status: "symbolic" }] }] };
+      ref: "world:cove/item/light@r1", inherited: true, refs: [{ field: "owner", target: "characters:keeper", status: "symbolic" }],
+      pending_refs: [{ field: "leader", target: "characters:Watch" }] }] };
     throw new Error(op);
   }, { routes: ["source"] });
   ctx.has = op => op === "campaign.authored_records";
@@ -821,6 +822,8 @@ test("the director can browse effective records in a campaign without chats", as
   assert.equal(calls[1][1].audience, "director");
   assert.ok(details.textContent.includes("Inherited from world"));
   assert.ok(details.textContent.includes("characters:keeper"));
+  assert.ok(details.textContent.includes("Pending actor identity: leader"));
+  assert.ok(details.textContent.includes("characters:Watch"));
   assert.equal(byText(details, "a", "Open authored source")[0].getAttribute("href"),
     "#/source/world%3Acove%2Fitem%2Flight%40r1");
 });

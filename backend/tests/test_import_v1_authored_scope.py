@@ -450,7 +450,7 @@ def test_manually_kept_overlay_head_does_not_reactivate_prior_clear_revision(fix
     assert not greeting_evidence(env.store, wharf, None)
 
 
-def test_inherited_group_selects_leader_before_alias_severance(fixture):
+def test_inherited_group_selects_leader_before_alias_severance(fixture, monkeypatch):
     from grimoire.core.identity import SourceRef
     from grimoire.import_v1.authored_scope import campaign_authored_records
     from v1_fixture import frontmatter
@@ -467,6 +467,15 @@ def test_inherited_group_selects_leader_before_alias_severance(fixture):
     actor_dir = env.v1 / "worlds/saltmarch/characters"
     if (actor_dir / "MARA").exists():
         assert (actor_dir / "MARA").samefile(actor_dir / "mara")
+    else:
+        # Exercise an insensitive source namespace on hosts with sensitive test folders.
+        from grimoire.migrate_v1._fs import Snapshot
+        stat = Snapshot._lstat
+        def native_alias(snapshot, parts, fd):
+            if parts[-2:] == ("characters", "MARA"):
+                parts = (*parts[:-1], "mara")
+            return stat(snapshot, parts, fd)
+        monkeypatch.setattr(Snapshot, "_lstat", native_alias)
     gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
     preview(catalog, gen, campaigns=[CAMPAIGN_ID, "other-watch"], parent_policy="whole").apply()
     env.v1.rename(env.v1.with_name("offline"))
@@ -485,3 +494,100 @@ def test_inherited_group_selects_leader_before_alias_severance(fixture):
         stored = env.store.read(SourceRef.parse(row["ref"])).envelope.payload["v1_record"]
         assert stored["frontmatter"]["leader"] == leader
         assert stored["text"] == group
+
+
+def test_distinct_native_actor_names_survive_group_detachment_offline(fixture):
+    from grimoire.import_v1.authored_scope import campaign_authored_records
+    from v1_fixture import frontmatter
+
+    env, catalog = fixture
+    other = "\uff4dara"
+    actors = env.v1 / "worlds/saltmarch/characters"
+    write(env.v1, f"worlds/saltmarch/characters/{other}/character.md", frontmatter([("name", "Another actor")]))
+    assert not (actors / other).samefile(actors / "mara")
+    write(env.v1, "worlds/saltmarch/groups/native.md", frontmatter([("leader", "characters:mara"),
+          ("members", f"characters:mara, characters:{other}")]))
+    write(env.v1, f"{CAMPAIGN}/detached.json", f'["characters/{other}"]')
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    preview(catalog, gen, campaigns=[CAMPAIGN_ID]).apply()
+    preview(catalog, gen, worlds=["saltmarch"]).apply()
+    env.v1.rename(env.v1.with_name("offline"))
+    group = next(r for r in campaign_authored_records(env.store, CAMPAIGN_ID) if r["id"] == "native")
+    assert [(r["field"], r["target"]) for r in group["refs"]] == [
+        ("leader", "characters:mara"), ("members", "characters:mara")]
+
+
+def test_group_actor_probe_failure_is_pending_in_receipt_and_offline_view(fixture, monkeypatch):
+    from grimoire.import_v1 import read_receipts
+    from grimoire.import_v1.authored_scope import campaign_authored_records
+    from grimoire.migrate_v1._fs import Snapshot
+    from v1_fixture import frontmatter
+
+    env, catalog = fixture
+    raw = Snapshot._lstat
+    def denied(snapshot, parts, fd):
+        if parts[-2:] == ("characters", "Uncertain"):
+            raise PermissionError("synthetic denied identity lookup")
+        return raw(snapshot, parts, fd)
+    monkeypatch.setattr(Snapshot, "_lstat", denied)
+    write(env.v1, "worlds/saltmarch/groups/review.md",
+          frontmatter([("leader", "characters:Uncertain, pcs:winifred"), ("members", "pcs:winifred")]))
+    write(env.v1, f"{CAMPAIGN}/detached.json", '["characters/mara"]')
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    plan = preview(catalog, gen, campaigns=[CAMPAIGN_ID], parent_policy="whole")
+    plan.apply()
+    env.v1.rename(env.v1.with_name("offline"))
+    row = next(r for r in campaign_authored_records(env.store, CAMPAIGN_ID) if r["id"] == "review")
+    assert row["pending_refs"] == [{"field": "leader", "target": "characters:Uncertain", "status": "pending actor identity"}]
+    assert [r["field"] for r in row["refs"]] == ["members"]
+    for report in (plan.review(), read_receipts(env.store, ARCHIVE).report):
+        assert any(r["reason"] == "group_actor_identity_pending" and "groups/review.md leader: characters:Uncertain"
+                   in r.get("detail", "") for r in report["unresolved"])
+
+
+@pytest.mark.parametrize("verification", ["scoped", "full"])
+def test_native_alias_only_change_invalidates_saved_group_review(fixture, monkeypatch, verification):
+    from grimoire.migrate_v1._fs import Snapshot
+    from image_fixtures import handle
+    from store_helpers import OWNER
+    from v1_fixture import frontmatter
+
+    env, catalog = fixture
+    resolved_name = "mara"
+    raw = Snapshot._lstat
+    def native_alias(snapshot, parts, fd):
+        if parts[-2:] == ("characters", "Alias"):
+            parts = (*parts[:-1], resolved_name)
+        return raw(snapshot, parts, fd)
+    monkeypatch.setattr(Snapshot, "_lstat", native_alias)
+    write(env.v1, "worlds/saltmarch/groups/probe.md", frontmatter([("members", "characters:Alias")]))
+    write(env.v1, f"{CAMPAIGN}/detached.json", '["characters/mara"]')
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    resolved_name = "seraphine"
+    with pytest.raises(ImportRefused) as refused:
+        catalog.plan(ARCHIVE, gen, {"campaigns": [CAMPAIGN_ID]}, verification=verification, handle=handle(), owner=OWNER)
+    assert refused.value.reason == "source_changed"
+
+
+@pytest.mark.parametrize("owns_header", [False, True])
+def test_group_actor_alias_uses_campaign_namespace_when_actor_header_exists(fixture, monkeypatch, owns_header):
+    from grimoire.import_v1.authored_scope import campaign_authored_records
+    from grimoire.migrate_v1._fs import Snapshot
+    from v1_fixture import frontmatter
+
+    env, catalog = fixture
+    raw = Snapshot._lstat
+    def native_alias(snapshot, parts, fd):
+        if parts[-2:] == ("characters", "GroupAlias"):
+            parts = (*parts[:-1], "alternate" if parts[0] == "campaigns" else "mara")
+        return raw(snapshot, parts, fd)
+    monkeypatch.setattr(Snapshot, "_lstat", native_alias)
+    write(env.v1, f"{CAMPAIGN}/characters/alternate/" + ("character.md" if owns_header else "notes.md"), "Alternate")
+    write(env.v1, f"{CAMPAIGN}/detached.json", '["characters/mara"]')
+    write(env.v1, "worlds/saltmarch/groups/namespace.md", frontmatter([("leader", "characters:GroupAlias")]))
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    preview(catalog, gen, campaigns=[CAMPAIGN_ID], parent_policy="whole").apply()
+    env.v1.rename(env.v1.with_name("offline"))
+    row = next(r for r in campaign_authored_records(env.store, CAMPAIGN_ID) if r["id"] == "namespace")
+    assert [r["target"] for r in row["refs"]] == (["characters:GroupAlias"] if owns_header else [])
+    assert not row.get("pending_refs")

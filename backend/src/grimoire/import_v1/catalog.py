@@ -31,6 +31,10 @@ def _changed():
     return ImportRefused("The selected V1 evidence changed. Refresh the inventory and preview again.", "source_changed")
 
 
+def _group_evidence(campaigns, selected):
+    return {r["id"]: r["group_identity"] for r in campaigns if r["id"] in selected and "group_identity" in r}
+
+
 def _bad():
     return ImportRefused("The inventory is missing, damaged or outdated. Refresh it before importing.", "catalog_invalid")
 
@@ -234,6 +238,8 @@ class Catalog:
                 raise _changed()
             manifest.update(archive_id=archive_id, source_fingerprint=b["source_fingerprint"])
             projected = scope.projection(manifest)
+            if _group_evidence(projected["campaigns"], scope.campaigns) != _group_evidence(original["campaigns"], scope.campaigns):
+                raise _changed()
             if not full:
                 prior = scope.projection(original)
                 # Partial interpretation can issue a warning about an intentionally unselected version.

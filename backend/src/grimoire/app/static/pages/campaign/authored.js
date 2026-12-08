@@ -14,6 +14,8 @@ export function authoredPanel(ctx, campaign) {
     const cards = page.records.map(row => el("li", {}, el("strong", {}, row.name), " · " + row.family,
       row.inherited ? " · Inherited from world" : " · Campaign copy",
       ctx.registered("source") ? el("div", {}, ui.link("Open authored source", "source", [row.ref])) : null,
+      row.pending_refs?.length ? el("ul", {}, row.pending_refs.map(ref => el("li", {},
+        "Pending actor identity: " + ref.field + " - " + ref.target + ". Refresh and review this campaign."))) : null,
       row.refs.length ? el("ul", {}, row.refs.map(ref => el("li", {},
         ref.field + " · " + ref.target + " · " + ref.status))) : null));
     const end = offset + cards.length;

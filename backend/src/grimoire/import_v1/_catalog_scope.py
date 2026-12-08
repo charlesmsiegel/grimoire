@@ -103,6 +103,8 @@ class Scope:
             local_map = campaign["path"] + "/plotmap.json"
             header_path = campaign["path"] + "/campaign.md"
             self._lookup(header_path, local_map)
+            for path in campaign.get("group_identity", {}).get("witnesses", ()):
+                self._lookup(header_path, path)
             if campaign["world_status"] == "case_variant":
                 if not self.whole:
                     raise ImportRefused("The campaign parent has ambiguous spelling.", "unresolved_campaign")

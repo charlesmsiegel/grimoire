@@ -4,9 +4,8 @@ from functools import cache
 
 from grimoire.chats import scope_from_payload
 from grimoire.core.identity import LegacyId, ScopeRef, SourceRef
-from grimoire.migrate_v1._text import safe_id, split_list
+from grimoire.migrate_v1._group_identity import actor_tokens
 from grimoire.store import StoredDefinition, StoreError
-from grimoire.store.layout import name_key
 
 from ._authored_overlay import ENTITY, KIND, SCHEMA, plot_gate
 from ._map import ImportRefused, MARKER, revision_of
@@ -98,7 +97,7 @@ def campaign_authored_records(store, campaign_id):
         raise ImportRefused("The campaign scope or its import evidence is unreadable.", "campaign_unavailable") from error
 
 
-def _inherited_group_refs(refs, severed):
+def _inherited_group_refs(refs, detached_kinds, severed, group_actors, pending):
     """Choose the V1 display slots before removing detached actor identities."""
     seen = set()
     for ref in refs:
@@ -106,17 +105,17 @@ def _inherited_group_refs(refs, severed):
         if field not in ("members", "leader"):
             yield ref
             continue
-        for token in split_list(ref["target"]):
+        for token in actor_tokens(ref["target"]):
             kind, _, aid = token.partition(":")
-            if kind not in ("characters", "pcs") or not safe_id(aid) or aid.splitlines() != [aid]:
-                continue
             # V1 keeps members in first-seen order and has a single active Leader slot.
             slot = (field, token if field == "members" else None)
             if slot in seen:
                 continue
             seen.add(slot)
-            # A portable snapshot cannot prove that two native case aliases are distinct.
-            if name_key(f"{kind}/{aid}") in severed:
+            if f"{kind}/{aid}" in severed or group_actors.get(token) == "detached":
+                continue
+            if kind in detached_kinds and group_actors.get(token) != "distinct":
+                pending.append({"field": field, "target": token, "status": "pending actor identity"})
                 continue
             # An older inventory may attest only the original comma-separated Leader line.
             yield ref if token == ref["target"] else {**ref, "target": token, "status": "unverified"}
@@ -146,7 +145,9 @@ def _campaign_records(store, campaign_id):
                 roots.append((world, parent, True))
         local = set(overlay["local"])
         hidden = local | set(overlay["detached"]) | set(overlay["deleted"])
-        severed = {name_key(coord) for coord in overlay["detached"]}
+        severed = set(overlay["detached"])
+        detached_kinds = {coord.partition("/")[0] for coord in severed}
+        group_actors = overlay.get("group_actors", {})
         for target, root, inherited in roots:
             for head, record in _records(store, receipts, target, root):
                 family, rid = record["family"], record["id"]
@@ -154,10 +155,11 @@ def _campaign_records(store, campaign_id):
                 if (inherited and coord in hidden) or (not inherited and coord not in local):
                     continue
                 refs = observed_refs(record, head.ref, receipts)
+                pending = []
                 if inherited and family == "groups":
-                    refs = list(_inherited_group_refs(refs, severed))
+                    refs = list(_inherited_group_refs(refs, detached_kinds, severed, group_actors, pending))
                 rows.append({"family": family, "id": rid, "name": head.name, "ref": str(head.ref),
-                             "inherited": inherited, "refs": refs})
+                             "inherited": inherited, "refs": refs, **({"pending_refs": pending} if pending else {})})
         return sorted(rows, key=lambda r: (r["inherited"], r["family"], r["id"]))
 
 
