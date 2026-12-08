@@ -224,3 +224,47 @@ def test_cast_approval_refuses_a_scene_identity_copied_to_another_chat(tmp_path)
             device("history.cast_preview", chat=str(other), bindings=rows)
         assert refused.value.reason == "history_review_required"
         assert not device.prompts()
+
+@pytest.mark.parametrize("restored", ["pending", "earlier_roster"])
+def test_restore_chat_backup_preserves_roster_of_existing_native_turn(tmp_path, restored):
+    from shutil import copyfile
+    from grimoire.store.layout import address_parts
+
+    root = imported(tmp_path)
+    chat_file = root.joinpath(*address_parts(V1_CHAT))
+    pending = tmp_path / "before-review.json"
+    earlier = tmp_path / "first-review.json"
+    matching = tmp_path / "played-review.json"
+    copyfile(chat_file, pending)
+    with Device(root) as desk:
+        control(desk, WINIFRED, OWNER)
+        control(desk, MARA, DIRECTOR)
+        original = choices(desk)
+        partial = [r | {"actor": None, "role": None, "pin": None} if r["actor"] == str(MARA) else r
+                   for r in original]
+        for rows, backup in ((partial, earlier), (original, matching)):
+            preview = desk("history.cast_preview", chat=str(V1_CHAT), bindings=rows)
+            desk("history.cast_apply", chat=str(V1_CHAT), **preview)
+            copyfile(chat_file, backup)
+        desk.api.runner.post(V1_CHAT, desk.table.owner, '"The bell is ringing."')
+        played = desk.api.runner.scenes.turns(V1_CHAT).last
+        assert played.record.extras["v1_future_cast"] == preview["expected"]
+
+    copyfile(pending if restored == "pending" else earlier, chat_file)
+    with Device(root) as desk:
+        state = desk("open", chat=str(V1_CHAT))
+        assert not state["recovered_history"]["playable"]
+        assert any(p["code"] == "history_cast_reconciliation_required" and "restore" in p["detail"].lower()
+                   for p in state["problems"])
+        for op in ("options", "preview", "apply"):
+            with pytest.raises(ApiRefused) as refused:
+                desk("history.cast_" + op, chat=str(V1_CHAT), bindings=partial, expected=preview["expected"])
+            assert refused.value.reason == "history_cast_reconciliation_required"
+        assert desk.api.runner.scenes.turns(V1_CHAT).last.etag == played.etag
+
+    copyfile(matching, chat_file)
+    with Device(root) as desk:
+        assert desk("history.cast_options", chat=str(V1_CHAT))["reviewed"] == original
+        assert desk("continue", chat=str(V1_CHAT))["recovered_history"]["playable"]
+        assert desk.api.runner.scenes.turns(V1_CHAT).last.etag == played.etag
+        assert desk.api.runner.pass_turn(V1_CHAT, desk.table.owner).extras["v1_future_cast"] == preview["expected"]

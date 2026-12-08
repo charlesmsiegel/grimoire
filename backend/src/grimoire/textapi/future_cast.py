@@ -2,7 +2,7 @@
 from dataclasses import replace
 
 from grimoire.history_cast import (
-    DECISION_SCHEMA, CastRefused, actor_options, controllers, decision, digest, review, verify_identity, witnessed_history,
+    DECISION_SCHEMA, CastRefused, actor_options, check_turn_cast, controllers, decision, digest, review, verify_identity, witnessed_history,
 )
 from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, recovered_chat_to_payload
 from .errors import ApiRefused
@@ -21,6 +21,7 @@ def _operation(api, args, action):
             original = history
             history = witnessed_history(history, witness)
             approved = decision(history) if history.future is not None else None
+            played = check_turn_cast(api.runner.scenes.turns(chat), approved)
             if action == "options":
                 return {"slots": [{"slot": a.ref, "role": a.role, "version": a.version, "availability": a.availability}
                                   for a in history.appearances],
@@ -40,8 +41,7 @@ def _operation(api, args, action):
                     if args.get("expected") != approved["expected"]:
                         raise ApiRefused("stale_review", "Review this scene's current cast before applying it.")
                     return {**result, "applied": True}
-                turns = api.runner.scenes.turns(chat)
-                if turns.conflicted or not turns.complete or (turns.turns or turns.set_aside) and not (renewed and same_cast):
+                if played and not (renewed and same_cast):
                     raise ApiRefused("history_already_played",
                                      "This scene has native turns. Their original cast and authorship are preserved.")
                 prior = [*approved["prior"], {key: value for key, value in approved.items() if key != "prior"}]

@@ -80,11 +80,13 @@ def summary(history, etag, *, playable=False):
                       "availability": entry.availability} for entry in history.appearances]}
 
 
-def presented_history(store, history, current):
-    from grimoire.history_cast import CastRefused, verify_identity, witnessed_history
+def presented_history(store, history, current, read_turns):
+    from grimoire.history_cast import CastRefused, check_turn_cast, verify_identity, witnessed_history
 
     try:
         witness = verify_identity(store.load(), history, current)
+        if history.future is None:
+            check_turn_cast(read_turns(history.ref), None)
         history = witnessed_history(history, witness)
         if history.future and history.future.get("admission") != witness:
             history = replace(history, future=None)

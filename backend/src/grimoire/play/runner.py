@@ -49,7 +49,7 @@ from grimoire.ledgers.codec import ControlChange
 from grimoire.memory import PLAY_COLLECTION, corrected_knowledge
 from grimoire.memorystore import MemoryLibrary
 from grimoire.obstaclestore import ObstacleLibrary
-from grimoire.history_cast import CastRefused, check_controls, projection
+from grimoire.history_cast import CastRefused, check_controls, check_turn_cast, projection
 from grimoire.partystore import PartyLibrary
 from grimoire.play.accept import (
     approve_effect, decline_effect, effect_problems, endorse_effect, propose_effect, recover_effects,
@@ -336,6 +336,11 @@ class SceneRunner:
                      if resolution.broken is not None]
         with span("read.turns") as timed:
             turns = self.scenes.turns(chat)
+            if captured.future_cast is not None:
+                try:
+                    check_turn_cast(turns, captured.future_cast)
+                except CastRefused as error:
+                    raise _refuse(error.reason, str(error)) from error
             timed.count(files=turns.reads.files, decoded=turns.reads.decoded, reused=turns.reads.reused,
                         turns=len(turns.turns))
         problems += [("turns", f"{path}:{code}") for path, code in turns.problems]
@@ -493,6 +498,7 @@ class SceneRunner:
             raise _refuse("history_cast_changed", "The reviewed chat is no longer in this library.")
         try:
             _, approved = projection(view, chat, stored)
+            check_turn_cast(self.scenes.turns(chat), approved)
             if revision is not None and approved["expected"] != revision:
                 raise CastRefused("history_cast_changed", "Review the newly approved cast before playing this turn.")
             check_controls(approved, self.sovereignty.load(chat.campaign_id).controls)

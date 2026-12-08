@@ -229,6 +229,26 @@ def decision(history):
     return {**value, "prior": prior}
 
 
+def check_turn_cast(turns, approval):
+    """Every native branch must agree on the saved actors, roles, pins and controllers."""
+    if turns.conflicted or not turns.complete:
+        raise CastRefused("history_cast_reconciliation_required",
+                          "Resolve the incomplete or conflicting native turns, then review this scene's cast.")
+    if not turns.turns and not turns.set_aside:
+        return False
+    matches = set()
+    if approval is not None:
+        matches = {receipt["expected"] for receipt in (*approval["prior"], approval)
+                   if receipt["bindings"] == approval["bindings"] and receipt["controllers"] == approval["controllers"]}
+    for branch in (turns.turns, turns.set_aside):
+        for stored in branch:
+            revision = stored.record.extras.get("v1_future_cast")
+            if not isinstance(revision, str) or revision not in matches:
+                raise CastRefused("history_cast_reconciliation_required",
+                                  "Restore the chat backup containing the cast approval used by its native turns.")
+    return True
+
+
 def controllers(choices, controls):
     actors = (InstanceRef.parse(row["actor"]) for row in choices if row["actor"] is not None)
     return {str(ref): controller_of(ref.campaign_id, ref.instance_id, controls) for ref in actors}
