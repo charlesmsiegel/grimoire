@@ -60,11 +60,27 @@ def policy_matches(payload):
     slots = {"greetings": "authored_openings", "lore": "authored_entries",
              "items": "authored_description", "locations": "authored_description",
              "groups": "authored_description", "creatures": "authored_description"}
-    if not isinstance(family, str) or family not in slots or set(policy) - {"audience", "activation", "gates", slots[family]}:
+    scope = record.get("scope")
+    if not isinstance(family, str) or family not in slots or scope not in ("world", "campaign"):
         return False
+    slot = slots[family]
     expected = classify(family, meta)
-    return all(policy.get(key) == value or (key == "gates" and isinstance(policy.get(key), tuple)
-               and list(policy[key]) == value) for key, value in expected.items())
+    protected = (family in ("greetings", "lore") or scope == "campaign"
+                 or expected["audience"] != "common" or expected["activation"] != "none")
+    if set(policy) != (set(expected) | ({slot} if protected else set())):
+        return False
+    if not all(policy[key] == value or (key == "gates" and isinstance(policy[key], tuple)
+               and list(policy[key]) == value) for key, value in expected.items()):
+        return False
+    if not protected:
+        return True
+    # The released readers only inspect these top-level fields. Structured edits must
+    # keep the authored value in its guarded slot even when an imported file was edited by hand.
+    if slot == "authored_description":
+        return isinstance(policy[slot], str) and payload.get("description", "") == ""
+    public_field = slot.removeprefix("authored_")
+    return (isinstance(policy[slot], (list, tuple)) and all(isinstance(row, Mapping) for row in policy[slot])
+            and isinstance(payload.get(public_field), (list, tuple)) and not payload[public_field])
 
 
 def literal_limits(meta):
