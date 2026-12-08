@@ -21,6 +21,7 @@ from grimoire.cards import IMPORT_KIND
 from grimoire.chats import ChatModelError
 from grimoire.chatstore import ChatLibrary, InvalidBinding
 from grimoire.core.identity import ChatRef, SourceRef
+from grimoire.history_original import is_attachment_kind
 from grimoire.core.index import MissingDefinition
 from grimoire.core.portrayal import PortrayalError
 from grimoire.store import LibraryStore, LibraryView, RecordNotFound, StaleWrite, StoreError, StoredDefinition
@@ -91,9 +92,12 @@ def _field(args: Mapping[str, object], key: str, kind: type, *, required: bool =
 def _ref(args: Mapping[str, object], key: str = "ref") -> SourceRef:
     text = _field(args, key, str)
     try:
-        return SourceRef.parse(text)
+        ref = SourceRef.parse(text)
     except (ValueError, TypeError):
         raise ApiRefused("invalid_field", f"{key} is not a definition reference") from None
+    if is_attachment_kind(ref.source, ref.kind):
+        raise ApiRefused("history_attachment", "open this attachment from the imported scene")
+    return ref
 
 
 def _etag(args: Mapping[str, object], key: str = "expected") -> str:
@@ -193,9 +197,11 @@ class SourceApi:
             entities = self.store.source_entities(source_id)
             sources.append({"source": source_id, "title": stored.manifest.title, "owner": stored.manifest.owner,
                             "namespace": source_id.split(":", 1)[0], "etag": stored.etag,
-                            "entities": sum(1 for key in entities if key[0] != IMPORT_KIND)})
+                            "entities": sum(1 for key in entities if key[0] != IMPORT_KIND
+                                            and not is_attachment_kind(source_id, key[0]))})
             for (entity_kind, entity_id), revisions in sorted(entities.items()):
-                if entity_kind == IMPORT_KIND or (kind is not None and entity_kind != kind) or entity_kind in left_out:
+                if (entity_kind == IMPORT_KIND or is_attachment_kind(source_id, entity_kind)
+                        or (kind is not None and entity_kind != kind) or entity_kind in left_out):
                     continue
                 ref = SourceRef(source_id, entity_kind, entity_id)
                 entry = self._entry(view, ref, revisions, dropped)

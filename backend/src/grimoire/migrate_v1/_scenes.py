@@ -36,6 +36,11 @@ class Post:
     post_id: str | None
     content: str
     unknown_metadata: list[str] = field(default_factory=list)
+    marker: str = ""
+    stamp: str | None = None
+    excluded: bool = False
+    marker_span: tuple[int, int] = field(default=(0, 0), repr=False, compare=False)
+    content_start: int = field(default=0, repr=False, compare=False)
 
 
 def sid_grammar(sid: str) -> tuple[str, int | None]:
@@ -82,7 +87,8 @@ def parse_posts(body: str, players: list[str]) -> tuple[list[Post], str]:
         else:
             speaker = f"{base} ({sub})" if sub else base
             role = "user" if match_name(speaker, players) else "assistant"
-        content = body[m.end():end].strip()
+        trimmed = body[m.end():end].rstrip()
+        content = trimmed.lstrip()
         metadata: dict = {}
         unknown: list[str] = []
         found = _METADATA.match(content)
@@ -97,7 +103,8 @@ def parse_posts(body: str, players: list[str]) -> tuple[list[Post], str]:
         post_id = metadata.get("post_id")
         posts.append(Post(index, speaker, role,
                           bool(speaker) and speaker.startswith(SYNTHETIC_PREFIX),
-                          post_id if isinstance(post_id, str) else None, content, unknown))
+                          post_id if isinstance(post_id, str) else None, content, unknown, base, sub, bool(metadata.get("excluded")),
+                          m.span(), m.end() + len(trimmed) - len(content)))
     return posts, preamble
 
 

@@ -22,7 +22,7 @@ from generation_fixtures import Harness, say
 from import_fixtures import ARCHIVE, CAMPAIGN_ID, MARA_DEFAULT_REF, Env
 from ledger_helpers import fixed_clock
 from store_helpers import OWNER, owner_handle
-from v1_fixture import CAMPAIGN, sha, write
+from v1_fixture import CAMPAIGN, SID, sha, write
 
 from grimoire.adjudicationstore import AdjudicationLibrary
 from grimoire.chats import Launch
@@ -66,9 +66,12 @@ MARA_VOICE = VoiceCatalog([VoiceProfile(MARA_DEFAULT_REF, (VoiceAnchor("clipped"
                                         (VoiceExample("ledger", MARA_EXAMPLE),))])
 
 
-def v1_library(root: Path) -> Path:
+def v1_library(root: Path, *, append_scene: str = "") -> Path:
     """026's import with Seraphine's card voiced, closed: the library folder."""
     env = Env(root)
+    if append_scene:
+        path = f"{CAMPAIGN}/scenes/{SID}.md"
+        write(env.v1, path, (env.v1 / path).read_text(encoding="utf-8") + "\n\n" + append_scene)
     write(env.v1, f"{SERAPHINE_DIR}/default.json", SERAPHINE_CARD)
     write(env.v1, f"{CAMPAIGN}/characters/seraphine/default.json", SERAPHINE_CARD)
     appearances = json.loads((env.v1 / CAMPAIGN / "appearances.json").read_text(encoding="utf-8"))

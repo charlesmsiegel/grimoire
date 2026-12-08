@@ -67,6 +67,7 @@ class Scene:
     staged: SceneCast | None = None
     imported: ImportedHistory | None = None
     stage: Stage | None = None
+    future_revision: str | None = None
 
     @property
     def on_stage(self) -> tuple[InstanceRef, ...]:

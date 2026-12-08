@@ -18,8 +18,8 @@ from v1_fixture import frontmatter, write
 
 
 @contextmanager
-def serve(folder):
-    with Device(folder) as device:
+def serve(folder, *, steps=()):
+    with Device(folder, steps) as device:
         server = AppServer(device.api)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -41,6 +41,8 @@ def browser(tmp_path, monkeypatch):
     profile.mkdir()
     for key in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(key, str(profile))
+    for key in ("LOCALAPPDATA", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(key, str(profile / key.lower()))
     with playwright.sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=chromium, headless=True, args=["--no-sandbox"])
         try:

@@ -14,8 +14,10 @@ attached later heard none of it, exactly as a card attached mid-chat hears nothi
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from grimoire.core.boundaries import NarrationSegment
 from grimoire.core.identity import InstanceRef
@@ -76,6 +78,36 @@ class ImportedHistory:
     heard: tuple[HeardLine, ...]
     table: tuple[HeardLine, ...]
     posts: int
+    by_actor: Mapping[InstanceRef, tuple[HeardLine, ...]] = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True, slots=True)
+class WitnessedPage(TranscriptPage):
+    """In-memory projection of a historical page with the actors verified present for each line."""
+    witnesses: tuple[frozenset[InstanceRef], ...] = ()
+
+
+def _witnessed_history(pages, listeners, names, player, limit):
+    table = deque(maxlen=limit)
+    common = deque(maxlen=limit)
+    actors = frozenset(listeners)
+    by_actor = {actor: deque(maxlen=limit) for actor in actors}
+    for page in pages:
+        for post, witnesses in zip(page.posts, page.witnesses, strict=True):
+            found = _imported_line(post, names, player)
+            if found is None:
+                continue
+            line, spoken = found
+            # The director may see ordinary spoken/narrated story. No direction or excluded post
+            # reaches this projection, and the director cannot lend this text to an actor.
+            table.append(line)
+            if spoken:
+                if actors and actors <= witnesses:
+                    common.append(line)
+                for actor in actors & witnesses:
+                    by_actor[actor].append(line)
+    return ImportedHistory(actors, tuple(common), tuple(table), sum(len(p.posts) for p in pages),
+                           MappingProxyType({actor: tuple(lines) for actor, lines in by_actor.items()}))
 
 
 #: who an imported post's role says wrote it, and whether an NPC of the imported cast heard it
@@ -138,6 +170,8 @@ def imported_history(pages: Iterable[TranscriptPage], listeners: Iterable[Instan
     heard: list[HeardLine] = []
     table: list[HeardLine] = []
     ordered = sorted(pages, key=lambda found: found.ref.seq)
+    if ordered and all(isinstance(page, WitnessedPage) for page in ordered):
+        return _witnessed_history(ordered, listeners, names, player, limit)
     count = sum(len(page.posts) for page in ordered)
     for page in reversed(ordered):
         for post in reversed(page.posts):
@@ -165,7 +199,10 @@ def imported_table(pages: Iterable[TranscriptPage], names: Mapping[InstanceRef, 
         for post in page.posts:
             line = _imported_line(post, names, player)
             if line is not None:
-                found.append((line[0].speaker, post.variants[post.active].text))
+                label = line[0].speaker
+                if post.extras.get("v1_narrator") is True and post.speaker.label == "Grimoire" and _narrated(post):
+                    label = post.speaker.label
+                found.append((label, post.variants[post.active].text))
     return tuple(found)
 
 
@@ -187,7 +224,7 @@ def heard_for(turns: Iterable[TurnRecord], actor: InstanceRef, names: Mapping[In
     """
     heard: list[HeardLine | None] = []
     if before is not None and actor in before.listeners:
-        heard.extend(before.heard)
+        heard.extend(before.by_actor.get(actor, before.heard))
     for turn in _ordered(turns):
         posts = [post for post in turn.posts if actor in post.audience]  # a combined turn's (058), in their order
         heard.extend(_post_line(post, names) for post in posts)

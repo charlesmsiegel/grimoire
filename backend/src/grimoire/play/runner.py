@@ -49,6 +49,7 @@ from grimoire.ledgers.codec import ControlChange
 from grimoire.memory import PLAY_COLLECTION, corrected_knowledge
 from grimoire.memorystore import MemoryLibrary
 from grimoire.obstaclestore import ObstacleLibrary
+from grimoire.history_cast import CastRefused, check_controls, projection
 from grimoire.partystore import PartyLibrary
 from grimoire.play.accept import (
     approve_effect, decline_effect, effect_problems, endorse_effect, propose_effect, recover_effects,
@@ -79,7 +80,7 @@ from grimoire.providers.meter import TurnMeter
 from grimoire.runtime import GenerationRuntime, LabelRuntime, RunFence
 from grimoire.runtime.runtime import observe_npc_prompts
 from grimoire.narration_review import ExtractionRuntime
-from . import continuity
+from . import continuity, steering
 from .context_view import context_view, pack_view
 from .continuity_facts import snapshot as continuity_snapshot
 from grimoire.scene import (
@@ -213,6 +214,7 @@ class SceneRunner:
         self._agendas = by_actor  # director-authored input: played text cannot author or change one
         self.stages = stages
         self.memory = memory  # 053: the director's consolidated NPC memory, read for every NPC pack
+        self._reviewed_chats: set[ChatRef] = set()
         self._stages: dict[tuple[str, str], Stage] = {}  # the latest stage this runner played each chat with
         self.tracer = tracer
         self.clock = clock
@@ -312,13 +314,21 @@ class SceneRunner:
     def _context(self, chat: ChatRef, *, load_view: Callable[[], LibraryView] | None = None) -> _Context:
         if type(chat) is not ChatRef:
             raise _refuse("invalid_field", "chat must be a ChatRef")
-        with span("read.library"):
-            view = self.store.load() if load_view is None else load_view()
-        try:
-            with span("read.snapshot"):
-                captured = chat_snapshot(view, chat)
-        except (RecordNotFound, ChatCodecError) as error:
-            raise _refuse("no_chat", f"{chat} cannot be read ({type(error).__name__})") from None
+        reviewed_controls = None
+        with self.store.lock:
+            with span("read.library"):
+                view = self.store.load() if load_view is None else load_view()
+            try:
+                with span("read.snapshot"):
+                    captured = chat_snapshot(view, chat)
+                    if captured.future_cast is not None:
+                        reviewed_controls = tuple(self.sovereignty.load(chat.campaign_id).controls)
+                        check_controls(captured.future_cast, reviewed_controls)
+                        self._reviewed_chats.add(chat)
+            except CastRefused as error:
+                raise _refuse(error.reason, str(error)) from error
+            except (RecordNotFound, ChatCodecError) as error:
+                raise _refuse("no_chat", f"{chat} cannot be read ({type(error).__name__})") from None
         problems: list[tuple[str, str]] = [("snapshot", problem) for problem in captured.problems]
         # A bound source that is gone (a card deleted while the app was closed, its lorebook, a scenario) is
         # reported by its exact ref; the story stays, and nothing similarly named is bound in its place.
@@ -337,7 +347,8 @@ class SceneRunner:
             timed.count(posts=0 if history is None else history.posts)
         problems += history_problems
         with span("read.control"):
-            controls = tuple(self.sovereignty.load(chat.campaign_id).controls)
+            controls = (tuple(self.sovereignty.load(chat.campaign_id).controls)
+                        if reviewed_controls is None else reviewed_controls)
         with span("read.party"):
             party = PartyLibrary(self.store, self.handle, clock=_no_clock, new_id=_no_id).view(chat.campaign_id,
                                                                                                as_of=NOW)
@@ -374,7 +385,8 @@ class SceneRunner:
                 names[actor] = snap.entity(actor).name
             except Exception as error:  # 022's refusals: the actor stays nameless, and says why
                 problems.append(("unnamed_actor", f"{actor}:{type(error).__name__}"))
-        scene = Scene(chat, turns, controls, cast_t, persona, names, (), staged, history, stage)
+        revision = captured.future_cast["expected"] if captured.future_cast is not None else None
+        scene = Scene(chat, turns, controls, cast_t, persona, names, (), staged, history, stage, revision)
         with span("voices"):
             voices = imported_voices(snap, self.authored)
             for actor in scene.cast:
@@ -438,6 +450,8 @@ class SceneRunner:
             raise _refuse("invalid_field", "a player is a human principal")
         context = self._context(chat)
         scene = context.scene
+        if context.captured.future_cast is not None:
+            return scene.controls
         for binding in context.captured.chat.active_bindings():
             actor = binding.actor
             if actor is None or scene.controller(actor) is not None or _assigned(scene, actor):
@@ -468,7 +482,33 @@ class SceneRunner:
             audience, complete = frozenset({principal}), False
         check_presented(self, chat, audience, lines, complete=complete)
 
-    def _write(self, record: TurnRecord, base: StoredTurn | None, *, publish_history=None, **kwargs) -> StoredTurn:
+    def _check_reviewed_cast(self, chat: ChatRef, revision: str | None = None) -> None:
+        """Recheck all portable pins and device-local control while the publication lock is held."""
+        view = self.store.load()
+        stored = view.chats.get(chat)
+        if stored is None:
+            raise _refuse("history_cast_changed", "The reviewed chat is no longer in this library.")
+        try:
+            _, approved = projection(view, chat, stored)
+            if revision is not None and approved["expected"] != revision:
+                raise CastRefused("history_cast_changed", "Review the newly approved cast before playing this turn.")
+            check_controls(approved, self.sovereignty.load(chat.campaign_id).controls)
+        except CastRefused as error:
+            raise _refuse(error.reason, str(error)) from error
+
+    def _write(self, record: TurnRecord, base: StoredTurn | None, *, publish_history=None,
+               cast_revision: str | None = None, **kwargs) -> StoredTurn:
+        if cast_revision is not None and base is None:
+            record = replace(record, extras={**record.extras, "v1_future_cast": cast_revision})
+        if record.chat in self._reviewed_chats and not kwargs.get("landing"):
+            original_check = kwargs.get("before_commit")
+
+            def check():
+                self._check_reviewed_cast(record.chat, cast_revision or record.extras.get("v1_future_cast"))
+                if original_check is not None:
+                    original_check()
+
+            kwargs["before_commit"] = check
         with span("write.turn"):
             history = current_history(self.store)
             if history is None or (publish_history is None and not history.tracks(record.chat, record.ref)):
@@ -515,7 +555,7 @@ class SceneRunner:
         principal = self._principal(scene, by)
         self._ready(scene)
         stored = scene.turns.last
-        if stored is None and (scene.imported is not None or _has_imported(scene)):
+        if context.captured.future_cast is not None or (stored is None and (scene.imported is not None or _has_imported(scene))):
             raise _refuse("already_begun", "the chat goes on from its imported history; post or generate")
         if stored is None:
             record = TurnRecord(chat, 1, "opening", device=self.scenes.tag_for(scene.turns, 1))
@@ -603,7 +643,7 @@ class SceneRunner:
         record, saved = self._unsaved_post(scene, chat, principal, text, mode)
         if saved is not None:
             return saved  # the same post retried: it is already saved
-        self._write(record, None, after=scene.turns.last)
+        self._write(record, None, after=scene.turns.last, cast_revision=scene.future_revision)
         return record
 
     def _unsaved_post(self, scene, chat: ChatRef, principal, text: str, mode: str):  # type: ignore[no-untyped-def]
@@ -642,7 +682,7 @@ class SceneRunner:
 
     @traced("generate")
     def generate(self, chat: ChatRef, by, *, speakers: Iterable[InstanceRef] | None = None,
-                 director: bool = False) -> Take:
+                 director: bool = False, _direction=None) -> Take:
         """One new proposed take for the open turn (a turn with no post is opened when none is).
 
         Each speaker's call is briefed from its own knowledge and only what it heard; a director reply,
@@ -654,6 +694,10 @@ class SceneRunner:
         scene = context.scene
         principal = self._principal(scene, by)
         self._ready(scene)
+        if _direction is not None:
+            if (not director or speakers != () or _direction.author != principal or
+                    steering.target(self, context, by) != {"turn": _direction.turn, "expected": _direction.expected}):
+                raise _refuse("stale_direction", "The reviewed director turn has changed.")
         if self.runtime is None:
             raise _refuse("no_runtime", "no model is configured")
         # 016, before any call is billed: a held table gets no narration
@@ -696,10 +740,14 @@ class SceneRunner:
                     if self.policy.cap_for(InferenceStage.PLANNING) else [])
         try:
             with span("plan"):
+                policy = self._decision_policy(record)
+                if _direction is not None:
+                    # A lost response to this explicit one-shot request must never trigger a second transmission.
+                    policy = replace(policy, max_attempts_per_call=1)
                 plan = plan_generation_turn(chat.campaign_id, plan_turn,
                                             present=[a.instance_id for a in scene.on_stage],
                                             speakers=[a.instance_id for a, _ in chosen], controls=scene.controls,
-                                            director_reply=director, policy=self._decision_policy(record),
+                                            director_reply=director, policy=policy,
                                             decisions=deciders, planners=planners)
         except GenerationError as error:
             raise _refuse(error.reason, "the turn cannot be planned") from None
@@ -733,7 +781,10 @@ class SceneRunner:
                 assemblies = {}
                 briefs, intentions = self._briefs(context, chosen, heard_turns, number,
                                                   existing=existing, assemblies=assemblies)
-                director_view = self._director(context, heard_turns) if director else None
+                if _direction is not None:
+                    director_view = self._director_brief(context, heard_turns, direction=_direction.text)
+                else:
+                    director_view = self._director(context, heard_turns) if director else None
                 if full_plan is not plan:
                     captured = continuity_snapshot(self, context, choices=tuple(
                         brief.intention for brief in briefs if brief.intention is not None))
@@ -747,6 +798,8 @@ class SceneRunner:
         if superseded is not None:
             record = record.with_take(replace(superseded, state="superseded"))
         record = record.with_take(running).with_intentions(number, intentions)
+        if _direction is not None:
+            record = replace(record, direction=_direction)
         room = len(planned) * (LINE_BYTES + plan.policy.max_attempts_per_call * ATTEMPT_BYTES) + TAKE_BYTES
         if captured is not None:
             room += len(plan.calls) * MAX_REVIEW_BYTES  # bounded persisted evidence for each generated line
@@ -754,8 +807,15 @@ class SceneRunner:
             raise _refuse("turn_too_large", "this turn's file has no room for another take; keep a take or pass")
         claimed = []  # the fence is claimed as the running take is published, never after: an older run
         # resuming between the two would otherwise cancel the reroll that superseded it
+        def checked_direction():
+            fresh = self._context(chat)
+            if steering.target(self, fresh, by) != {"turn": _direction.turn, "expected": _direction.expected}:
+                raise _refuse("stale_direction", "The director turn changed before generation.")
+
         stored = self._write(record, stored, after=scene.turns.last if stored is None else None, unpaused=True,
-                                   on_commit=lambda: claimed.append(self.fence.claim(str(chat))))
+                             cast_revision=scene.future_revision,
+                             before_commit=checked_direction if _direction is not None else None,
+                             on_commit=lambda: claimed.append(self.fence.claim(str(chat))))
         (token,) = claimed
         meter = TurnMeter(TurnUsageLedger(plan))
         silent = tuple(voice for actor, voice in self._voices(context) if actor not in {a for a, _ in chosen})
@@ -1016,7 +1076,7 @@ class SceneRunner:
         with span("brief.director"):
             return self._director_brief(context, turns)
 
-    def _director_brief(self, context: _Context, turns: Sequence[TurnRecord]):
+    def _director_brief(self, context: _Context, turns: Sequence[TurnRecord], *, direction: str | None = None):
         scene, chat = context.scene, context.scene.chat
         scenario = _scenario_text(context)
         if not scenario:
@@ -1031,7 +1091,7 @@ class SceneRunner:
         here = [a.instance_id for a in scene.on_stage]  # 041: a cast member off stage is not in the scene's present
         brief = director_brief(scenario, campaign_id=chat.campaign_id, present=here,
                                controls=scene.controls, names=names, heard=table, secrets=self.secrets, lore=lore,
-                               snapshot=context.captured.snapshot)
+                               snapshot=context.captured.snapshot, direction=direction)
         return brief, tuple(f"{ref}#{name}" for ref, name in brief.unscreened)
 
     def _finished(self, record: TurnRecord, running: Take, plan, meter: TurnMeter, outcome, failure: str | None,
@@ -1111,6 +1171,8 @@ class SceneRunner:
                 try:
                     if principal is None:  # no requester to judge it for: shown to nobody
                         raise _refuse(HELD, "no table to present this take to")
+                    if chat in self._reviewed_chats:
+                        self._check_reviewed_cast(chat, stored.record.extras.get("v1_future_cast"))
                     self._check_now(chat, principal, take.lines)
                 except SceneRefused as refused:
                     raise _Held(refused.reason) from None

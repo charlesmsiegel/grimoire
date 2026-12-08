@@ -88,7 +88,7 @@ def test_campaign_local_version_requires_both_byte_and_v1_text_hashes(env):
     desired = desired_state(env.manifest, WITH_CAMPAIGN, normalized_copy, "human:owner")
     assert {"legacy_id": f"v1:{ARCHIVE}:{local}", "reason": "unhashed_portrayal"} in desired.unresolved
     assert not any(ref.source.startswith("cast:") for ref in desired.definitions)
-    assert not desired.campaigns[0].scenes
+    assert desired.campaigns[0].scenes[0].history.status == "cast_review_required"
 
 
 def test_world_cannot_be_mapped_to_a_selected_campaigns_cast_source(env):
@@ -209,13 +209,14 @@ def test_a_renamed_scene_keeps_its_chat(env):
     assert "v1_changed" in reasons(review)  # reported, never a second chat
 
 
-def test_a_chat_waits_for_a_cast_member_that_could_not_be_imported(env):
+def test_a_missing_cast_member_requires_review_for_future_play(env):
     path = env.v1 / "worlds/saltmarch/characters/seraphine/default.json"
     path.write_bytes(b"\xff not text")  # her portrayal cannot be read, so she cannot be imported
     env.rescan()
     review = env.plan(WITH_CAMPAIGN).review()
     assert "cast_not_imported" in reasons(review)
-    assert not any("/chats/" in path for path in review["writes"])
+    assert review["mapping"]["scenes"][0]["history_status"] == "cast_review_required"
+    assert review["mapping"]["scenes"][0]["cast"] == []
 
 
 def test_a_chat_started_without_a_declined_cast_member_keeps_its_cast(env):
@@ -270,7 +271,7 @@ def _add_second_player(env, persona: str, pid: str = "wren") -> None:
     env.rescan()
 
 
-def test_a_scene_with_two_player_characters_starts_with_the_first(env):
+def test_a_scene_with_two_player_characters_requires_a_future_cast_decision(env):
     _add_second_player(env, frontmatter([("name", "Wren"), ("pronouns", "they/them")], "A diver."))
     review = env.plan(WITH_CAMPAIGN).review()
     assert "second_persona" in reasons(review) and "cast_not_imported" not in reasons(review)
@@ -280,7 +281,7 @@ def test_a_scene_with_two_player_characters_starts_with_the_first(env):
 def test_a_second_player_that_cannot_be_imported_does_not_hold_the_scene(env):
     _add_second_player(env, frontmatter([("name", "Con")], "A diver."), "con")  # no library can store con
     review = env.plan(WITH_CAMPAIGN).review()
-    assert "unstorable_id" in reasons(review) and "cast_not_imported" not in reasons(review)
+    assert "unstorable_id" in reasons(review) and "cast_not_imported" in reasons(review)
     assert any("/chats/" in path for path in review["writes"])
 
 
@@ -364,7 +365,8 @@ def test_an_actor_re_sourced_in_v2_is_never_bound_to_its_v1_definition(env):
     actor.write_text(text.replace(old, new), encoding="utf-8")
     review = env.plan(WITH_CAMPAIGN).review()
     assert "actor_changed_in_v2" in reasons(review)
-    assert not any("/chats/" in path for path in review["writes"])
+    assert review["mapping"]["scenes"][0]["history_status"] == "cast_review_required"
+    assert review["mapping"]["scenes"][0]["cast"] == []
 
 
 def test_a_persona_saved_with_windows_line_endings_keeps_its_description(env):
@@ -426,7 +428,8 @@ def test_an_actor_whose_id_another_kind_also_uses_is_never_bound(env):
     _creature_named_mara(env)
     review = env.plan(WITH_CAMPAIGN).review()
     assert "instance_id_conflict" in reasons(review)
-    assert not any("/chats/" in path for path in review["writes"])
+    assert review["mapping"]["scenes"][0]["history_status"] == "cast_review_required"
+    assert review["mapping"]["scenes"][0]["cast"] == []
 
 
 def test_an_id_another_kind_takes_after_the_plan_stops_the_apply(env):

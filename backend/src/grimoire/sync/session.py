@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 from grimoire.core.identity import ImageRef, InstanceRef, SourceRef
+from grimoire.history_original import missing_original_dependency
 from grimoire.security import Permission
 from grimoire.store import (
     BlobCorrupt, CrossDevice, ImmutableImage, ImmutableRevision, InstanceIdConflict, InvalidEnvelope, InvalidSourceState,
@@ -526,7 +527,8 @@ def _dependencies(plan: SyncPlan, dest: str, copies: list[Copy]) -> tuple[list[C
             return by_path[path].etag if path in by_path else _etag_on(plan, dest, path)
         newly = {}
         for copy in kept:
-            semantic_need = semantic.unmet(copy.path, copy.data, final)
+            semantic_need = (missing_original_dependency(copy.path, copy.data, final)
+                             or semantic.unmet(copy.path, copy.data, final))
             if semantic_need:
                 newly[copy.path] = semantic_need
                 continue

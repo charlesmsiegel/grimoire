@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from grimoire.chats import ChatCodecError, ChatModelError, ChatRecord, Launch
 from grimoire.chatstore import ChatLibrary, InvalidBinding
 from grimoire.core.identity import ChatRef, ScopeRef, SourceRef
+from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA
 from grimoire.play import SceneRunner
 from grimoire.play.runner import Scene
 from grimoire.scene import SceneRefused
@@ -119,8 +120,14 @@ class QuickStart:
         _check_chat(chat)
         player = self._player(by)
         _check_opening(opening)
-        scene = self._scene(chat)
-        self._at_table(scene, player)
+        with self.store.lock:
+            scene = self._scene(chat)
+            self._at_table(scene, player)
+            stored = self.store.read(chat)
+            if stored.record.schema == RECOVERED_CHAT_SCHEMA:
+                if opening is not None:
+                    raise QuickStartRefused("already_begun", "A recovered scene continues after its original history.")
+                return Started(chat)
         records = scene.records
         begun = bool(records) and not (len(records) == 1 and records[0].origin == "opening" and records[0].open)
         if begun and opening is not None:
@@ -134,7 +141,7 @@ class QuickStart:
             kept = first if first.origin == "opening" else None
             unfinished = self._seat(chat, player)
             return Started(chat, kept, unfinished.unfinished if unfinished is not None else None)
-        if not records and self._imported(chat):
+        if not records and ("v1_history" in stored.record.payload or self._imported(chat)):
             if opening is not None:
                 raise QuickStartRefused("already_begun", "an imported conversation is this chat's beginning")
             # 036/026's pages are the history before turn 1: a fresh greeting would follow the conversation

@@ -616,7 +616,8 @@ def _lore_markers(line: str) -> tuple[str, ...]:
 def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
                    controls: Iterable[ControlAssignment], names: Mapping[str, str], heard: Iterable[HeardLine] = (),
                    secrets: Iterable[SecretFact], scenario_chars: int = SCENARIO_CHARS,
-                   lore: LorePack | None = None, snapshot: EffectiveSnapshot | None = None) -> DirectorBrief:
+                   lore: LorePack | None = None, snapshot: EffectiveSnapshot | None = None,
+                   direction: str | None = None) -> DirectorBrief:
     """The scene-level reply's sealed brief: authored scenario text, lore and table-visible lines only.
 
     The player characters are derived here from ``controls``, never passed in: every ``present``
@@ -680,6 +681,12 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
         parts.append(_listed("Known only to you, the narrator. Let it shape what happens, but never state it "
                              "outright:", private))
     hidden = list(secrets)
+    if direction is not None:
+        if type(direction) is not str or not direction.strip() or len(direction) > MAX_LINE_CHARS:
+            raise GenerationError("bad_direction", "A director instruction must fit one line's character budget.")
+        parts.append("Private owner direction for this narration only. Do not quote it:\n" + direction)
+        if has_words(direction):
+            hidden.append(SecretFact("current-owner-direction", (direction,)))
     unscreened = []
     for index, (item, line) in enumerate(zip(directors, private)):
         markers = _lore_markers(line)

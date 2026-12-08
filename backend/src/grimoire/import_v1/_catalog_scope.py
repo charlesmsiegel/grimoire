@@ -194,7 +194,8 @@ class Scope:
                 elif not self.whole:
                     raise ImportRefused("Choose a valid destination ID for this item.", "missing_target_id")
             selected_maps.append(result)
-        self.selection = Selection(*selected_maps, unproposed=tuple(v for v in proposed.unproposed if self.whole),
+        declined = receipts.report.get("selection_skip", receipts.report.get("skipped", ()))
+        self.selection = Selection(*selected_maps, skip=frozenset(declined), unproposed=tuple(v for v in proposed.unproposed if self.whole),
                                    standalone=self.whole)
 
     def _version_art(self, campaign, actor_root, version):

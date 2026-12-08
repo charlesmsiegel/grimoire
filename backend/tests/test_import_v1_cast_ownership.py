@@ -122,7 +122,8 @@ def test_new_detachment_cannot_bind_an_existing_world_actor_as_the_new_local_def
     assert not any(row["ref"] == str(actor) for row in plan.review()["mapping"]["actors"])
     assert any(r["reason"] == "cast_not_imported" and r["legacy_id"].endswith(f"/{second}.md")
                for r in plan.review()["unresolved"])
-    assert not any("/chats/" in p for p in plan.review()["writes"])
+    new = next(s for s in plan.review()["mapping"]["scenes"] if s["legacy_id"].endswith(f"/{second}.md"))
+    assert new["history_status"] == "cast_review_required" and new["cast"] == []
     plan.apply()
     assert env.store.read(actor).envelope.derived_from == str(MARA_DEFAULT_REF)
 

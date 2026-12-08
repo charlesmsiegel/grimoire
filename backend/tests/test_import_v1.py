@@ -294,8 +294,11 @@ def test_a_declined_portrayal_takes_its_actor_art_and_bindings_with_it(env):
     assert review["skipped"] == sorted(skip)
     assert not any("seraphine" in path for path in review["writes"])
     plan.apply()
-    chat = chat_from_payload(CHAT, *_scope(env.store, CHAT))
-    assert {binding.actor for binding in chat.active_bindings()} == {MARA, WINIFRED}
+    from grimoire.recovered_history import recovered_chat_from_payload
+    history = recovered_chat_from_payload(CHAT, *_scope(env.store, CHAT))
+    assert history.future is None
+    assert [(a.ref, a.availability) for a in history.appearances if a.ref == "characters/seraphine"] == [
+        ("characters/seraphine", "deselected")]
 
 
 def test_a_plan_is_refused_when_the_library_moved_under_it(env):
