@@ -1,38 +1,12 @@
 """Owner preview and compare-and-swap approval of one recovered scene's future cast."""
 from dataclasses import replace
 
-from grimoire.core.identity import LegacyId
 from grimoire.history_cast import (
-    DECISION_SCHEMA, CastRefused, actor_options, controllers, decision, digest, review,
+    DECISION_SCHEMA, CastRefused, actor_options, controllers, decision, digest, review, verify_identity,
 )
 from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, recovered_chat_to_payload
-from grimoire.store import StoreError
-from grimoire.store.layout import address_parts
 from .errors import ApiRefused
 from .recovered import _required
-
-
-def _verify_reconciliation(api, history, current):
-    """Only the reviewed import can clear a historical identity collision on this physical owner."""
-    from grimoire.import_v1 import ImportRefused, read_receipts, receipt_source
-
-    source = history.source
-    legacy = str(LegacyId(source.archive_id, source.path))
-    chat, original = str(history.ref), str(source.original_ref(history.ref))
-    try:
-        receipts = read_receipts(api.store, source.archive_id)
-        owned = api.store.read_source(receipt_source(source.archive_id)).manifest.owner == api.owner
-        rows = [row for row in receipts.mapping.get("scenes", ()) if row.get("legacy_id") == legacy or row.get("chat") == chat]
-        anchored = rows and all(row.get("legacy_id") == legacy and row.get("chat") == chat and
-                                row.get("sha256") == source.sha256 for row in rows)
-        cleared = any(row.get("history_status") == "scene_identity_reconciled" and row.get("original") == original
-                      for row in rows)
-        unedited = history.future is not None or receipts.written.get("/".join(address_parts(history.ref))) == current.etag
-        if owned and anchored and cleared and unedited:
-            return
-    except (ImportRefused, StoreError, ValueError, TypeError, KeyError):
-        pass
-    raise ApiRefused("history_review_required", "The archive receipt has not verified this scene's unique identity.")
 
 
 def _operation(api, args, action):
@@ -40,11 +14,10 @@ def _operation(api, args, action):
         chat, history, current = _required(api, args)
         if current.record.schema != RECOVERED_CHAT_SCHEMA:
             raise ApiRefused("history_review_required", "This chat already uses its regular native cast.")
-        if history.status == "scene_identity_reconciled":
-            _verify_reconciliation(api, history, current)
         view = api.store.load()
         controls = api.runner.sovereignty.load(chat.campaign_id).controls
         try:
+            verify_identity(view, history, current)
             approved = decision(history) if history.future is not None else None
             if action == "options":
                 return {"slots": [{"slot": a.ref, "role": a.role, "version": a.version, "availability": a.availability}

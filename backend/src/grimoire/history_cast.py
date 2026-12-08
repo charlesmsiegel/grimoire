@@ -41,6 +41,19 @@ def _eligible(history):
         raise CastRefused("history_review_required", "The original scene or its historical cast is unverified.")
 
 
+def verify_identity(view, history, stored):
+    from grimoire.import_v1 import ImportRefused
+    from grimoire.import_v1._scene_identity import verified_identity
+    from grimoire.store import StoreError
+
+    try:
+        if verified_identity(view, history, stored):
+            return
+    except (ImportRefused, StoreError, LookupError, ValueError, TypeError, AttributeError):
+        pass
+    raise CastRefused("history_review_required", "The archive receipt has not verified this scene's identity for play.")
+
+
 def _scope(view, history, owner):
     found = view.scopes.get(history.ref.scope)
     if found is None or found.record.owner != owner:
@@ -218,6 +231,7 @@ def projection(view, ref, stored):
         history = recovered_chat_from_payload(ref, stored.record.schema, stored.record.payload)
     except ValueError as error:
         raise CastRefused("history_review_required", "The historical chat cannot be decoded.") from error
+    verify_identity(view, history, stored)
     approved = decision(history)
     if approved["owner"] != stored.record.owner:
         raise CastRefused("history_scope_changed", "The approving owner has changed.")

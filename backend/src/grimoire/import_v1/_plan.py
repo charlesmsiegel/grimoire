@@ -52,7 +52,7 @@ from grimoire.store.layout import address_parts, manifest_parts
 from grimoire.store.replica import CanonicalRecord
 
 from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Selection, desired_state
-from ._scene_identity import SceneClaims
+from ._scene_identity import SceneClaims, identity_evidence
 from .authored_refs import updated_evidence
 from ._receipts import (
     PAGE_KIND, PAGE_NAME, RECEIPT_ENTITY, RECEIPT_KIND, RECEIPT_SCHEMA, logical_payload, receipt_records, unavailable,
@@ -197,7 +197,7 @@ def _current_receipt(store: LibraryStore, archive_id: str) -> Receipts:
 def _report_of(fields: Mapping) -> dict:
     """The newest run's report from its receipt payload: each ``REPORT_KEYS`` list, and when it was applied."""
     report: dict = {"run": fields.get("run")}
-    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope", "reference_evidence"):
+    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope", "reference_evidence", "scene_identities"):
         if key in fields:
             report[key] = thaw(fields[key])
     selection = fields.get("selection", {})
@@ -1110,7 +1110,10 @@ class ImportPlan:
                                     self.archive_id)
         if evidence:
             self._review["reference_evidence"] = evidence
-        coverage_changed = overlays_changed or evidence != previous
+        identities = identity_evidence(self, manifest)
+        if identities:
+            self._review["scene_identities"] = identities
+        coverage_changed = overlays_changed or evidence != previous or identities != self.receipts.report.get("scene_identities", {})
         for source, info in self.desired.sources.items():
             if "plot_sha256" not in info or not self._source_usable(source):
                 continue

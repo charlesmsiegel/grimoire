@@ -496,3 +496,147 @@ def test_future_review_of_a_file_address_requires_the_actual_unique_import_recei
         with pytest.raises(ApiRefused) as refused:
             screen("history.cast_preview", chat=str(chosen), bindings=[])
         assert refused.value.reason == "history_review_required"
+
+
+def _old_receipt(env, ref):
+    from grimoire.store.layout import address_parts
+    path = env.store.root.joinpath(*address_parts(ref))
+    doc = json.loads(path.read_bytes())
+    del doc["payload"]["scene_identities"]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.mark.parametrize("layout", ["legacy", "paged"])
+def test_eligible_history_remains_reviewable_through_existing_and_paged_receipts(env, layout, monkeypatch):
+    from grimoire.import_v1 import _receipts
+    from scene_fixtures import secure
+    from test_import_v1_mapping import WITHOUT_SERAPHINE
+    from textapi_fixtures import Device
+
+    if layout == "paged":
+        monkeypatch.setattr(_receipts, "_RECEIPT_BYTES", 6000)
+    result = env.plan(WITHOUT_SERAPHINE).apply()
+    if layout == "legacy":
+        _old_receipt(env, result.receipt)
+    else:
+        assert env.store.read(result.receipt).envelope.extra["schema"] == _receipts.INDEX_SCHEMA
+    folder = env.store.root
+    env.store.close()
+    secure(folder)
+    with Device(folder) as screen:
+        assert screen("history.cast_options", chat=str(CHAT))["slots"]
+
+
+def test_invalid_receipted_scene_proof_refuses_import(env):
+    from grimoire.import_v1 import ImportRefused
+    from grimoire.store.layout import address_parts
+
+    ref = env.plan().apply().receipt
+    path = env.store.root.joinpath(*address_parts(ref))
+    doc = json.loads(path.read_bytes())
+    doc["payload"]["scene_identities"] = {str(CHAT): {"identity": []}}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ImportRefused) as refused:
+        env.plan()
+    assert refused.value.reason == "receipt_unavailable"
+
+
+@pytest.mark.parametrize("operation", ["options", "preview", "apply"])
+def test_duplicate_at_canonical_address_cannot_claim_an_eligible_status(env, operation):
+    from dataclasses import replace
+    from grimoire.recovered_history import recovered_chat_to_payload
+    from grimoire.textapi import ApiRefused
+    from image_fixtures import handle
+    from scene_fixtures import secure
+    from textapi_fixtures import Device
+
+    env.plan().apply()
+    twin = f"{CAMPAIGN}/scenes/002--second.md"
+    write(env.v1, twin, frontmatter([("identity", IDENTITY)], "**You:** Two."))
+    env.rescan()
+    env.plan().apply()
+    saved = env.store.read(CHAT)
+    blocked = recovered(env)
+    assert blocked.status == "scene_identity_duplicate"
+    fake = replace(blocked, status="cast_review_required")
+    tx = env.store.transaction()
+    tx.put(replace(saved.record, payload=recovered_chat_to_payload(fake)), saved.etag)
+    tx.commit(handle())
+    folder = env.store.root
+    env.store.close()
+    secure(folder)
+    with Device(folder) as screen:
+        absent = [{"slot": a.ref, "actor": None, "role": None, "pin": None} for a in fake.appearances]
+        with pytest.raises(ApiRefused) as refused:
+            screen("history.cast_" + operation, chat=str(CHAT), bindings=absent, expected="x" * 64)
+        assert refused.value.reason == "history_review_required"
+
+
+@pytest.mark.parametrize("legacy_receipt", [False, True])
+def test_approved_canonical_history_loses_play_authority_when_later_review_finds_a_duplicate(env, legacy_receipt):
+    from grimoire.effective import chat_snapshot
+    from grimoire.history_cast import CastRefused
+    from grimoire.scene import SceneRefused
+    from grimoire.textapi import ApiRefused
+    from scene_fixtures import secure
+    from test_import_v1_mapping import WITHOUT_SERAPHINE
+    from textapi_fixtures import Device
+
+    env.plan(WITHOUT_SERAPHINE).apply()
+    folder = env.store.root
+    env.store.close()
+    secure(folder)
+    with Device(folder) as screen:
+        env.store = screen.table.store
+        history = recovered(env)
+        absent = [{"slot": a.ref, "actor": None, "role": None, "pin": None} for a in history.appearances]
+        review = screen("history.cast_preview", chat=str(CHAT), bindings=absent)
+        screen("history.cast_apply", chat=str(CHAT), **review)
+        previous = env.store.read(CHAT)
+        write(env.v1, f"{CAMPAIGN}/scenes/002--overlap.md", frontmatter([("identity", IDENTITY)], "**You:** Two."))
+        env.rescan()
+        result = env.plan(WITHOUT_SERAPHINE, grant=screen.table.owner).apply()
+        if legacy_receipt:
+            _old_receipt(env, result.receipt)
+        assert env.store.read(CHAT).etag == previous.etag
+        with pytest.raises(CastRefused, match="identity"):
+            chat_snapshot(screen.table.store.load(), CHAT)
+        with pytest.raises(SceneRefused) as refused:
+            screen.api.runner.post(CHAT, screen.table.owner, "A new line.")
+        assert refused.value.reason == "history_review_required"
+        assert not screen("open", chat=str(CHAT))["recovered_history"]["playable"]
+        with pytest.raises(ApiRefused) as stopped:
+            screen("continue", chat=str(CHAT))
+        assert stopped.value.reason == "history_review_required"
+
+
+@pytest.mark.parametrize("identical", [True, False])
+def test_renamed_former_survivor_never_allocates_a_third_chat(env, identical):
+    from dataclasses import replace
+    from image_fixtures import handle
+
+    twin = f"{CAMPAIGN}/scenes/002--twin.md"
+    raw = (env.v1 / SCENE).read_bytes()
+    write(env.v1, twin, raw if identical else frontmatter([("identity", IDENTITY)], "**You:** Different."))
+    env.rescan()
+    rows = env.plan().apply().review["mapping"]["scenes"]
+    survivor = ChatRef.parse(next(r["chat"] for r in rows if r["legacy_id"].endswith(SCENE)))
+    (env.v1 / twin).unlink()
+    env.rescan()
+    env.plan().apply()
+    assert recovered(env, survivor).status == "scene_identity_reconciled"
+    saved = env.store.read(survivor)
+    tx = env.store.transaction()
+    tx.put(replace(saved.record, payload={**saved.record.payload, "label": "My revised label"}), saved.etag)
+    tx.commit(handle())
+    before = {r: d.etag for r, d in env.store.campaign_chats(CAMPAIGN_ID).records.items()}
+    new = f"{CAMPAIGN}/scenes/003--renamed.md"
+    (env.v1 / SCENE).rename(env.v1 / new)
+    env.rescan()
+    for _ in range(2):
+        plan = env.plan()
+        assert not any("/chats/" in path for path in plan.review()["writes"])
+        assert any(row["reason"] in {"v1_changed", "scene_provenance_unverified"}
+                   and row["legacy_id"].endswith(new) for row in plan.review()["unresolved"])
+        plan.apply()
+        assert {r: d.etag for r, d in env.store.campaign_chats(CAMPAIGN_ID).records.items()} == before

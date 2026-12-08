@@ -8,7 +8,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import replace
 
-from grimoire.core.identity import SourceRef
+from grimoire.core.identity import ChatRef, LegacyId, SourceRef
+from grimoire.recovered_history import HistorySource
 from grimoire.store import InvalidEnvelope, LibraryStore, RecordEnvelope, StoredDefinition
 from grimoire.store.envelope import record_document
 from grimoire.store.jsonfmt import DocumentTooLarge, MAX_FILE_BYTES, etag, is_etag, parse_segments, render, thaw
@@ -103,7 +104,8 @@ def receipt_records(receipt: RecordEnvelope) -> tuple[RecordEnvelope, ...]:
     return (*pages, index)
 
 
-def _paged_payload(store: LibraryStore, ref: SourceRef, fields: Mapping, archive: str, run: int) -> Mapping:
+def _paged_payload(lookup, root: StoredDefinition, fields: Mapping, archive: str, run: int) -> Mapping:
+    ref = root.ref
     pages = fields.get("pages")
     count, length = fields.get("page_count"), fields.get("byte_length")
     if (not isinstance(pages, (tuple, list)) or type(count) is not int or count != len(pages) or count < 1
@@ -117,9 +119,9 @@ def _paged_payload(store: LibraryStore, ref: SourceRef, fields: Mapping, archive
         if (not isinstance(descriptor, Mapping) or set(descriptor) != {"ref", "etag"}
                 or descriptor["ref"] != str(address) or not is_etag(descriptor["etag"])):
             raise unavailable()
-        stored = store.check_definition(address)
+        stored = lookup(address)
         if (not isinstance(stored, StoredDefinition) or stored.etag != descriptor["etag"]
-                or stored.envelope.extra != {"schema": PAGE_SCHEMA}):
+                or stored.envelope.owner != root.envelope.owner or stored.envelope.extra != {"schema": PAGE_SCHEMA}):
             raise unavailable()
         page = stored.envelope.payload
         if (not isinstance(page, Mapping) or page.get("archive_id") != archive or type(page.get("run")) is not int
@@ -149,13 +151,18 @@ def _paged_payload(store: LibraryStore, ref: SourceRef, fields: Mapping, archive
 
 
 def logical_payload(store: LibraryStore, stored: StoredDefinition) -> Mapping:
+    return resolved_payload(store.check_definition, stored)
+
+
+def resolved_payload(lookup, stored: StoredDefinition) -> Mapping:
+    """Decode the same immutable receipt from either the active store or a captured library view."""
     archive, run = _identity(stored.ref)
     fields = stored.envelope.payload
     schema = stored.envelope.extra.get("schema")
     if not _matches(fields, archive, run):
         raise unavailable()
     if schema == INDEX_SCHEMA:
-        fields = _paged_payload(store, stored.ref, fields, archive, run)
+        fields = _paged_payload(lookup, stored, fields, archive, run)
     elif schema != RECEIPT_SCHEMA:
         raise unavailable()
     if not _matches(fields, archive, run):
@@ -165,6 +172,22 @@ def logical_payload(store: LibraryStore, stored: StoredDefinition) -> Mapping:
             or not isinstance(mapping, Mapping) or not all(isinstance(rows, (tuple, list))
             and all(isinstance(row, Mapping) for row in rows) for rows in mapping.values())):
         raise unavailable()
+    proofs = fields.get("scene_identities", {})
+    if not isinstance(proofs, Mapping):
+        raise unavailable()
+    for key, proof in proofs.items():
+        if (not isinstance(proof, Mapping) or set(proof) != {"campaign", "identity", "legacy_id", "sha256", "unique", "base"}
+                or type(proof["unique"]) is not bool or not (is_etag(proof["base"]) or
+                proof["base"] is None and not proof["unique"])):
+            raise unavailable()
+        try:
+            ChatRef.parse(key)
+            legacy = LegacyId.parse(proof["legacy_id"])
+            HistorySource(archive, proof["campaign"], legacy.path, proof["sha256"], 0, proof["identity"])
+        except (ValueError, TypeError):
+            raise unavailable() from None
+        if legacy.archive_id != archive or proof["unique"] and not proof["identity"]:
+            raise unavailable()
     return fields
 
 
