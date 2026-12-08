@@ -199,3 +199,25 @@ def test_sibling_campaign_retains_world_greeting_and_local_map_keeps_detached_ed
     gen = catalog.refresh(env.v1, ARCHIVE, expected_generation=gen)["generation"]
     preview(catalog, gen, campaigns=[CAMPAIGN_ID]).apply()
     assert not greeting_evidence(env.store, SourceRef.parse(local["ref"]), CAMPAIGN_ID)
+
+
+def test_effective_list_respects_a_removed_native_head(fixture):
+    from dataclasses import replace
+    from grimoire.core.identity import SourceRef
+    from grimoire.import_v1.authored_scope import campaign_authored_records
+    from image_fixtures import handle
+
+    env, catalog = fixture
+    write(env.v1, "worlds/saltmarch/items/buoy.md", "world buoy")
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    plan = preview(catalog, gen, campaigns=[CAMPAIGN_ID], parent_policy="whole")
+    plan.apply()
+    row = next(r for r in campaign_authored_records(env.store, CAMPAIGN_ID) if r["id"] == "buoy")
+    ref = SourceRef.parse(row["ref"])
+    previous = env.store.read_source(ref.source)
+    heads = dict(previous.manifest.heads)
+    del heads[f"{ref.kind}/{ref.entity_id}"]
+    tx = env.store.transaction()
+    tx.put(replace(previous.manifest, heads=heads), previous.etag)
+    tx.commit(handle())
+    assert all(r["id"] != "buoy" for r in campaign_authored_records(env.store, CAMPAIGN_ID))

@@ -22,14 +22,16 @@ def _owned_source(store, receipts, source, owner):
                for row in receipts.mapping.get("sources", ())):
         return False
     found = store.check_source(source)
-    return not isinstance(found, str) and found.manifest.extra.get(MARKER) == {
-        "archive_id": owner.archive_id, "legacy_id": str(owner)}
+    if not isinstance(found, str) and found.manifest.extra.get(MARKER) == {
+            "archive_id": owner.archive_id, "legacy_id": str(owner)}:
+        return found.manifest
+    return None
 
 
 def _overlay(store, receipts, source, owner):
-    if not _owned_source(store, receipts, source, owner):
+    source_manifest = _owned_source(store, receipts, source, owner)
+    if not source_manifest:
         return None
-    source_manifest = store.check_source(source).manifest
     revision = source_manifest.heads.get(f"{KIND}/{ENTITY}")
     if revision is None:
         return None
@@ -59,15 +61,21 @@ def _campaign(store, scope, receipts, archive):
     return source, data
 
 
-def _records(store, receipts, source, root):
+def _removed_heads(receipts, manifest):
+    tracked = receipts.report.get("source_components", {}).get(manifest.source, {}).get("heads", {})
+    return tracked.keys() - manifest.heads.keys()
+
+
+def _records(store, receipts, manifest, root):
     prefix = str(root) + "/"
     ids = {}
+    removed = _removed_heads(receipts, manifest)
     for mapping in receipts.mapping.get("records", ()):
         if mapping["legacy_id"].startswith(prefix):
             original = SourceRef.parse(mapping["ref"]).unpinned()
-            if original.source == source:
+            if original.source == manifest.source and f"{original.kind}/{original.entity_id}" not in removed:
                 ids[original] = mapping["legacy_id"]
-    for head in store.current_definitions(source, tuple(ids)):
+    for head in store.current_definitions(manifest.source, tuple(ids)):
         provenance = head.envelope.payload.get("v1_record", {})
         if provenance.get("legacy_id") == ids[head.ref.unpinned()]:
             yield head, provenance
@@ -98,11 +106,13 @@ def _campaign_records(store, campaign_id):
         marker = LegacyId.parse(overlay["owner"])
         owner = LegacyId(archive, marker.path.removesuffix("/campaign.md"))
         rows = []
-        roots = [(source, owner, False)] if _owned_source(store, receipts, source, owner) else []
+        cast = _owned_source(store, receipts, source, owner)
+        roots = [(cast, owner, False)] if cast else []
         if overlay["verified"] and overlay["parent"]:
             parent = LegacyId(archive, f"worlds/{overlay['v1_parent']}")
-            if _owned_source(store, receipts, overlay["parent"], LegacyId(archive, parent.path + "/world.md")):
-                roots.append((overlay["parent"], parent, True))
+            world = _owned_source(store, receipts, overlay["parent"], LegacyId(archive, parent.path + "/world.md"))
+            if world:
+                roots.append((world, parent, True))
         local = set(overlay["local"])
         hidden = local | set(overlay["detached"]) | set(overlay["deleted"])
         severed = set(overlay["detached"])
@@ -160,7 +170,8 @@ def _eligible(store, ref, campaign_id, *, plot):
                 return False
             if p["scope"] == "world":
                 owner = LegacyId(archive, f"worlds/{p['scope_id']}/world.md")
-                if not _owned_source(store, receipts, ref.source, owner):
+                world = _owned_source(store, receipts, ref.source, owner)
+                if not world or f"{ref.kind}/{ref.entity_id}" in _removed_heads(receipts, world):
                     return False
                 if plot and not _clear(_overlay(store, receipts, ref.source, owner), gid):
                     return False
@@ -181,8 +192,9 @@ def _eligible(store, ref, campaign_id, *, plot):
             key = f"{p['family']}/{gid}"
             if p["scope"] == "campaign":
                 owner = LegacyId(archive, f"campaigns/{p['scope_id']}")
-                return (ref.source == source and key in overlay["local"]
-                        and _owned_source(store, receipts, source, owner))
+                cast = _owned_source(store, receipts, source, owner)
+                return bool(ref.source == source and key in overlay["local"] and cast
+                            and f"{ref.kind}/{ref.entity_id}" not in _removed_heads(receipts, cast))
             return (overlay["parent"] == ref.source and key not in overlay["local"]
                     and key not in overlay["deleted"] and key not in overlay["detached"])
     except (KeyError, TypeError, ValueError, StoreError, OSError, ImportRefused):
