@@ -47,6 +47,22 @@ _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 class SourceChanged(RuntimeError):
     """The library changed while it was being read; the inventory would be untrue."""
 
+    def __init__(self, message: str, diagnostic: str = "source changed while reading the V1 snapshot") -> None:
+        super().__init__(message)
+        self.diagnostic = diagnostic
+
+    @classmethod
+    def during_read(cls, path: str, observation: str, message: str | None = None) -> SourceChanged:
+        subject = _display_path(path) if path else "source root"
+        message = message or f"{path or 'the source root'} changed during the scan"
+        return cls(message, f"V1 snapshot read: {subject} ({observation})")
+
+
+def _display_path(path: str) -> str:
+    # ascii() quotes the name and escapes terminal controls, bidi controls and unencodable surrogates.
+    quoted = ascii(path)
+    return quoted if len(quoted) <= 160 else quoted[:76] + " ... " + quoted[-76:]
+
 
 class TooLarge(ValueError):
     """A file over the read cap: hashed, but not parsed."""
@@ -67,6 +83,31 @@ class Entry:
     size: int | None = None
     sha256: str | None = None
     reason: str | None = None  # why refused, unreadable or excluded
+
+    def changes_from(self, before: Entry) -> list[str]:
+        changes = []
+        if self.kind != before.kind:
+            changes.append("type")
+        if self.disposition != before.disposition:
+            changes.append("disposition")
+        if self.size != before.size:
+            changes.append("size")
+        if self.sha256 != before.sha256:
+            changes.append("digest availability" if None in (self.sha256, before.sha256) else "content")
+        if self.stamp != before.stamp:
+            # A failed lstat has no stamp. A refused file can retain its observed size only in the stamp.
+            if not self.stamp or not before.stamp:
+                changes.append("stat availability")
+            else:
+                if self.stamp[0] != before.stamp[0] and "type" not in changes:
+                    changes.append("type")
+                if self.stamp[1] != before.stamp[1] and "size" not in changes:
+                    changes.append("size")
+                if self.stamp[2:4] != before.stamp[2:4]:
+                    changes.append("timestamps")
+                if self.stamp[4:] != before.stamp[4:]:
+                    changes.append("identity")
+        return changes
 
 
 @dataclass
@@ -169,7 +210,7 @@ class Snapshot:
             opened = os.fstat(fd)
             if (opened.st_dev, opened.st_ino) != self._root_identity:
                 os.close(fd)
-                raise SourceChanged("the source root changed while it was opened")
+                raise SourceChanged.during_read("", "root identity changed", "the source root changed while it was opened")
             self._root_fd = fd
 
     def verify_unchanged(self) -> None:
@@ -182,14 +223,36 @@ class Snapshot:
                                                  path_walk=self.options.path_walk, includes=self.options.includes),
                               phase_label="verifying V1 snapshot")
         try:
-            if again._root_identity != self._root_identity or again.signature() != self.signature():
-                raise SourceChanged("the source changed during the scan")
+            evidence = self._differences(again)
+            if evidence:
+                raise SourceChanged("the source changed during the scan", evidence)
         finally:
             again.close()
 
-    def signature(self) -> list[tuple]:
-        return sorted((e.path, e.kind, e.disposition, e.size, e.sha256, e.stamp)
-                      for e in self.entries.values())
+    def _differences(self, again: Snapshot) -> str:
+        root_changed = self._root_identity != again._root_identity
+        examples = []
+        total = 0
+        for path in sorted(self.entries.keys() | again.entries.keys()):
+            if path not in self.entries:
+                changes = ["added"]
+            elif path not in again.entries:
+                changes = ["removed"]
+            else:
+                changes = again.entries[path].changes_from(self.entries[path])
+            if changes:
+                total += 1
+                if len(examples) < 8:
+                    examples.append(f"{_display_path(path)} ({', '.join(changes)})")
+        if not total and not root_changed:
+            return ""
+        summary = [f"V1 snapshot verification: {total} differing {'entry' if total == 1 else 'entries'}"]
+        if root_changed:
+            summary.append("source root identity changed")
+        summary.extend(examples)
+        if total > len(examples):
+            summary.append(f"{total - len(examples)} more")
+        return "; ".join(summary)
 
     # ---- walking --------------------------------------------------------------------
 
@@ -251,7 +314,7 @@ class Snapshot:
         info = os.lstat(self._path(parts))
         expected = self._root_identity if not parts else self.entries["/".join(parts)].identity
         if _is_reparse(info) or not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != expected:
-            raise SourceChanged(f"{'/'.join(parts) or 'the source root'} changed during the scan")
+            raise SourceChanged.during_read("/".join(parts), "directory type or identity changed")
 
     def _path(self, parts: tuple[str, ...]) -> str:
         return os.path.join(self.root, *parts)
@@ -267,7 +330,7 @@ class Snapshot:
         try:
             info = self._lstat(parts, dfd)
         except FileNotFoundError:
-            raise SourceChanged(f"{rel} vanished during the scan") from None
+            raise SourceChanged.during_read(rel, "entry vanished", f"{rel} vanished during the scan") from None
         except OSError as error:
             entry = Entry(rel, "other", _layout.classify(parts, False), _layout.UNREADABLE, (0, 0), ())
             self.entries[rel] = entry
@@ -302,7 +365,7 @@ class Snapshot:
             entry.sha256 = self._hash(parts, dfd, entry)
         except OSError as error:
             if error.errno in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR):
-                raise SourceChanged(f"{rel} changed during the scan") from None
+                raise SourceChanged.during_read(rel, f"file open failed: {errno_name(error)}") from None
             self._unreadable(entry, error)
         return None
 
@@ -335,12 +398,13 @@ class Snapshot:
                 expected = self.entries.get("/".join(parts[:depth + 1]))
                 opened = os.fstat(fd)
                 if expected is None or (opened.st_dev, opened.st_ino) != expected.identity:
-                    raise SourceChanged(f"{'/'.join(parts[:depth + 1])} changed during the scan")
+                    raise SourceChanged.during_read("/".join(parts[:depth + 1]), "directory identity changed")
         except OSError as error:
             if current != self._root_fd:
                 os.close(current)
             if error.errno in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR):
-                raise SourceChanged(f"{'/'.join(parts)} changed during the scan") from None
+                raise SourceChanged.during_read("/".join(parts[:depth + 1]), f"directory open failed: {errno_name(error)}",
+                                                f"{'/'.join(parts)} changed during the scan") from None
             raise
         except SourceChanged:
             if current != self._root_fd:
@@ -357,7 +421,7 @@ class Snapshot:
         opened = os.fstat(fd)
         if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != entry.identity:
             os.close(fd)
-            raise SourceChanged(f"{entry.path} changed during the scan")
+            raise SourceChanged.during_read(entry.path, "file type or identity changed")
         return fd
 
     def _hash(self, parts: tuple[str, ...], dfd: int | None, entry: Entry) -> str:
@@ -403,8 +467,8 @@ class Snapshot:
         dfd = self._open_dir(parts[:-1]) if self.descriptor_walk else None
         try:
             fd = self._open_file(parts, dfd, entry)
-        except OSError:
-            raise SourceChanged(f"{path} changed during the scan") from None
+        except OSError as error:
+            raise SourceChanged.during_read(path, f"file open failed: {errno_name(error)}") from None
         finally:
             if dfd is not None and dfd != self._root_fd:
                 os.close(dfd)
@@ -418,7 +482,7 @@ class Snapshot:
             os.close(fd)
         data = b"".join(chunks)
         if hashlib.sha256(data).hexdigest() != entry.sha256:
-            raise SourceChanged(f"{path} changed during the scan")
+            raise SourceChanged.during_read(path, "content differs from the initial hash")
         return data
 
     def files(self, family: str) -> list[Entry]:

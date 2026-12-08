@@ -46,6 +46,13 @@ For example, during a V1 import you can see how many entries the scanner has
 visited, how many paths are staged for review, and how many the approved transaction
 wrote. A repeat import with nothing to write reports zero changes.
 
+If a V1 catalog scan detects a changing source, look for `source_changed` under
+the refresh command number. The local console shows up to eight changed filenames
+relative to the V1 folder and what differed, such as `'worlds/example/world.md' (content, timestamps)`.
+Additional changes are counted. Filenames can reveal private library names.
+Choose a stable copy of the V1 folder and click **Scan library**. If an inventory
+is already open, the button reads **Refresh full inventory**.
+
 Progress goes to standard error, including when you run the standalone
 `python -m grimoire.migrate_v1 scan` command. Redirecting its standard output
 saves the requested summary and leaves the progress visible in the terminal.

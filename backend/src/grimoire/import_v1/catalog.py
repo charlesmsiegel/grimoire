@@ -117,7 +117,11 @@ class Catalog:
             receipts = read_receipts(self.store, archive_id)
         for trusted in (False, True):
             self.files.folder(trusted=trusted, source=src)
-        manifest = scan(source, archive_id=archive_id, destination=dst, home=self.home, environ=self.environ).manifest
+        try:
+            manifest = scan(source, archive_id=archive_id, destination=dst, home=self.home, environ=self.environ).manifest
+        except SourceChanged as error:
+            phase(f"source_changed - {error.diagnostic}")
+            raise
         fingerprint = manifest["source_fingerprint"]
         if receipts.report.get("source_origin") not in (None, origin(src, source_key)):
             raise ImportRefused("Another source owns this archive ID. Choose another archive ID.", "archive_source_conflict")
@@ -145,6 +149,7 @@ class Catalog:
                 self.files.publish(folder / f"{generation}-{key}.json", data, trusted=False, source=src)
             with self.store.lock:
                 if identity(src) != source_key or identity(dst) != dest_key:
+                    phase("source_changed - catalog binding check: source or destination root identity changed")
                     raise _changed()
                 if (self.check_origin(archive_id, src, source_key) != prev
                         or read_receipts(self.store, archive_id).head_etag != receipts.head_etag):
