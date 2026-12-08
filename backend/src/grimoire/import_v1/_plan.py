@@ -573,7 +573,7 @@ class ImportPlan:
             earlier = sorted(p for p in prior_by_entity.get(entity[:-1], ()) if p != path)
             authored = "v1_record" in item.envelope_parts.get("payload", {})
             overlay = ref.kind == "v1-overlay"
-            if authored and not self.store.definition_fits(ref):
+            if (authored or overlay) and not self.store.definition_fits(ref):
                 self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
                 self._unresolve(item.legacy_id, "destination_path_limit", path)
                 continue
@@ -591,8 +591,6 @@ class ImportPlan:
                 if kinds and not (overlay and kinds == {ref.kind} and earlier):
                     self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
                     self._unresolve(item.legacy_id, "entity_id_occupied", str(ref.unpinned()))
-                    for greeting in item.envelope_parts.get("greetings", ()):
-                        self._unresolve(greeting, "greeting_overlay_unavailable", str(ref.unpinned()))
                     continue
             if path not in self.receipts.written and earlier and not self._any_present(earlier, item.legacy_id):
                 for old in earlier:  # deleted in V2 since: a new V1 revision never brings the entity back
@@ -1117,7 +1115,38 @@ class ImportPlan:
         return {"sources": sources, "definitions": definitions, "records": records, "campaigns": campaigns, "actors": actors, "scenes": scenes,
                 "images": images, "placements": placements}
 
+    def _record_overlay_reviews(self) -> bool:
+        """A reviewed replacement that could not become the head invalidates older play evidence."""
+        changed = False
+        for ref, definition in self.desired.definitions.items():
+            if ref.kind != "v1-overlay":
+                continue
+            path = _path_of(ref)
+            target = self.targets.get(path)
+            source = self.targets.get("/".join(manifest_parts(ref.source)))
+            if source is None:  # the owning campaign was never admitted
+                continue
+            prior_review = self.source_components.get(ref.source, {}).get("overlay_review")
+            if target is None and source.outcome not in _USABLE and prior_review is None:
+                continue
+            admitted = False
+            written = target is not None and not target.v1_changed and (target.outcome == WRITE or (
+                target.outcome == PRESENT and self.receipts.written.get(path) == target.etag))
+            if written and source.outcome in _USABLE:
+                manifest = source.envelope if source.outcome == WRITE else self.store.read_source(ref.source).manifest
+                admitted = manifest.heads.get(f"{ref.kind}/{ref.entity_id}") == ref.revision
+            if not admitted:
+                for greeting in definition.envelope_parts["greetings"]:
+                    self._unresolve(greeting, "greeting_overlay_unavailable", str(ref))
+            component = self.source_components.setdefault(ref.source, {"heads": {}, "links": []})
+            reviewed = {"ref": str(ref), "admitted": admitted}
+            if component.get("overlay_review") != reviewed:
+                component["overlay_review"] = reviewed
+                changed = True
+        return changed
+
     def finish(self, manifest: Mapping) -> None:
+        overlays_changed = self._record_overlay_reviews()
         writes = sorted(path for path, target in self.targets.items() if target.outcome == WRITE)
         outcomes = {path: target.outcome for path, target in sorted(self.targets.items())}
         self._review = {
@@ -1138,7 +1167,7 @@ class ImportPlan:
                                     self.archive_id)
         if evidence:
             self._review["reference_evidence"] = evidence
-        coverage_changed = evidence != previous
+        coverage_changed = overlays_changed or evidence != previous
         for source, info in self.desired.sources.items():
             if "plot_sha256" not in info or not self._source_usable(source):
                 continue

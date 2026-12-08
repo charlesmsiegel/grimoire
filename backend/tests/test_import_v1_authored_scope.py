@@ -335,3 +335,116 @@ def test_occupied_overlay_identity_keeps_sibling_applicable(fixture):
     plan.apply()
     assert env.store.read(occupied).envelope.payload["label"] == "existing owner record"
     assert any(r["legacy_id"].endswith("/bell.md") for r in plan.review()["mapping"]["records"])
+
+
+def test_overlay_path_limit_leaves_other_world_and_owner_opening_readable(fixture):
+    from grimoire.core.identity import SourceRef
+    from grimoire.import_v1.authored_scope import greeting_evidence
+    from grimoire.store.layout import address_parts
+    from v1_fixture import frontmatter
+
+    env, catalog = fixture
+    write(env.v1, "worlds/island/world.md", frontmatter([("name", "Island")]))
+    write(env.v1, "worlds/island/greetings/wharf.md", "Welcome.")
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    first = preview(catalog, gen, worlds=["island", "saltmarch"])
+    ref = next(ref for ref in first.desired.definitions if ref.source == "world:island" and ref.kind == "v1-overlay")
+    folder = env.store.root.joinpath(*address_parts(ref)[:-1])
+    folder.mkdir(parents=True)
+    guard = env.store._access.guard
+    ordinary = guard.limits
+    guard.limits = lambda directory: (len(str(folder)), 255) if directory == folder else ordinary(directory)
+    plan = preview(catalog, gen, worlds=["island", "saltmarch"])
+    issues = plan.review()["unresolved"]
+    assert any(r["reason"] == "destination_path_limit" and "v1-overlay" in r["detail"] for r in issues)
+    assert any(r["reason"] == "greeting_overlay_unavailable" and r["legacy_id"].endswith("/wharf.md") for r in issues)
+    result = plan.apply().review
+    rows = result["mapping"]["records"]
+    assert any(r["legacy_id"].endswith("/the-salt-pact.md") for r in rows)
+    wharf = SourceRef.parse(next(r["ref"] for r in rows if r["legacy_id"].endswith("/wharf.md")))
+    assert not greeting_evidence(env.store, wharf, None)
+
+
+@pytest.mark.parametrize("mode", ["world", "campaign", "inherited"])
+def test_refused_next_overlay_cannot_authorize_old_opening(fixture, mode):
+    from grimoire.core.identity import SourceRef
+    from grimoire.import_v1 import Selection, read_receipts
+    from grimoire.import_v1.authored_scope import greeting_evidence
+    from grimoire.sourceapi import SourceApi
+    from grimoire.store import RecordEnvelope
+    from image_fixtures import handle
+    from store_helpers import OWNER, authorizer
+
+    env, _ = fixture
+    world = "worlds/saltmarch"
+    source = f"overlay:{ARCHIVE}:{CAMPAIGN_ID}" if mode == "campaign" else "world:saltmarch"
+    record_root = world if mode == "world" else CAMPAIGN
+    map_root = CAMPAIGN if mode == "campaign" else world
+    write(env.v1, f"{record_root}/greetings/wharf.md", "Welcome.")
+    write(env.v1, f"{map_root}/plotmap.json", "{}")
+    env.rescan()
+    selection = Selection({"saltmarch": "world:saltmarch"}, {CAMPAIGN_ID: CAMPAIGN_ID})
+    plan = env.plan(selection)
+    wharf = SourceRef.parse(next(r["ref"] for r in plan.review()["mapping"]["records"]
+                                 if r["legacy_id"].endswith("/wharf.md")))
+    plan.apply()
+    cid = None if mode == "world" else CAMPAIGN_ID
+    assert greeting_evidence(env.store, wharf, cid)
+    write(env.v1, f"{map_root}/plotmap.json", '{"before":{"leads_to":["wharf"]}}')
+    env.rescan()
+    review = selection if mode == "campaign" else Selection(selection.worlds)
+    candidate = next(ref for ref in env.plan(review).desired.definitions if ref.source == source and ref.kind == "v1-overlay")
+    foreign = RecordEnvelope(candidate, {"purpose": "unrelated native document"})
+    tx = env.store.transaction()
+    tx.put(foreign, None)
+    tx.commit(handle())
+    refused = env.plan(review)
+    assert any(r["reason"] == "definition_exists" for r in refused.review()["unresolved"])
+    assert not refused.review()["writes"]  # only the receipt changes
+    assert refused.apply().receipt is not None
+    assert not greeting_evidence(env.store, wharf, cid)
+    stored = read_receipts(env.store, ARCHIVE).report["source_components"][source]["overlay_review"]
+    assert stored == {"ref": str(candidate), "admitted": False}
+    assert not env.plan(review).preview()
+    api = SourceApi(env.store, authorizer("sources", "campaigns"), owner=OWNER)
+    from test_sourceapi import edit
+    assert api.call("sources.read", {"ref": str(wharf)})["payload"]["openings"][0]["text"].strip() == "Welcome."
+    saved = edit(api, str(wharf), "sources.save", fields={"openings": [{"id": "wharf", "text": "Edited at the quay."}]})
+    assert api.call("sources.read", {"ref": saved["ref"]})["payload"]["openings"][0]["text"] == "Edited at the quay."
+    assert not greeting_evidence(env.store, SourceRef.parse(saved["ref"]), cid)
+
+
+def test_manually_kept_overlay_head_does_not_reactivate_prior_clear_revision(fixture):
+    from dataclasses import replace
+    from grimoire.core.identity import SourceRef
+    from grimoire.import_v1 import Selection, read_receipts
+    from grimoire.import_v1.authored_scope import greeting_evidence
+    from image_fixtures import handle
+
+    env, _ = fixture
+    write(env.v1, "worlds/saltmarch/greetings/wharf.md", "Welcome.")
+    env.rescan()
+    selection = Selection({"saltmarch": "world:saltmarch"})
+    first = env.plan(selection)
+    key = "v1-overlay/v1-authored-scope"
+    clear = next(ref for ref in first.desired.definitions if ref.kind == "v1-overlay")
+    wharf = SourceRef.parse(next(r["ref"] for r in first.review()["mapping"]["records"]
+                                 if r["legacy_id"].endswith("/wharf.md")))
+    first.apply()
+    write(env.v1, "worlds/saltmarch/plotmap.json", '{"before":{"leads_to":["wharf"]}}')
+    env.rescan()
+    gated = env.plan(selection)
+    next_ref = next(ref for ref in gated.desired.definitions if ref.kind == "v1-overlay")
+    gated.apply()
+    current = env.store.read_source(clear.source)
+    tx = env.store.transaction()
+    tx.put(replace(current.manifest, heads={**current.manifest.heads, key: clear.revision}), current.etag)
+    tx.commit(handle())
+    assert not greeting_evidence(env.store, wharf, None)
+    refused = env.plan(selection)
+    assert any(r["reason"] == "head_kept" for r in refused.review()["unresolved"])
+    refused.apply()
+    assert env.store.read_source(clear.source).manifest.heads[key] == clear.revision
+    assert read_receipts(env.store, ARCHIVE).report["source_components"][clear.source]["overlay_review"] == {
+        "ref": str(next_ref), "admitted": False}
+    assert not greeting_evidence(env.store, wharf, None)

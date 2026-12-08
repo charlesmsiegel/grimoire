@@ -36,7 +36,11 @@ def _overlay(store, receipts, source, owner):
     revision = source_manifest.heads.get(f"{KIND}/{ENTITY}")
     if revision is None:
         return None
-    found = store.check_definition(SourceRef(source, KIND, ENTITY, revision))
+    ref = SourceRef(source, KIND, ENTITY, revision)
+    review = receipts.report.get("source_components", {}).get(source, {}).get("overlay_review")
+    if not isinstance(review, Mapping) or review.get("admitted") is not True or review.get("ref") != str(ref):
+        return None
+    found = store.check_definition(ref)
     if not isinstance(found, StoredDefinition) or found.envelope.extra.get("schema") != SCHEMA:
         return None
     data = found.envelope.payload
@@ -146,7 +150,7 @@ def _current_map(store, receipts, overlay):
     components = receipts.report.get("source_components", {}).get(source, {})
     if "plot_sha256" in components and components["plot_sha256"] != overlay["plot"]["sha256"]:
         return False
-    if f"{KIND}/{ENTITY}" in components.get("heads", {}):
+    if "overlay_review" in components or f"{KIND}/{ENTITY}" in components.get("heads", {}):
         world = _overlay(store, receipts, source, owner)
         return world is not None and world["plot"] == overlay["plot"]
     # A campaign-only review may have witnessed a parent map without importing its world overlay.
