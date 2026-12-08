@@ -47,3 +47,13 @@ test("the normal chat page opens historical prose and lets the owner reveal and 
   assert.match(root.textContent, /Watch the tide/);
   assert.doesNotMatch(root.textContent, /Lower the sail/);
 });
+
+test("a physically anchored scene exposes explicit future review only after its duplicate is resolved", async () => {
+  const { castReview } = await import("../../src/grimoire/app/static/pages/chat/recovered-cast.js");
+  install("http://localhost/");
+  const ctx = { ui, has: () => true };
+  for (const [status, count] of [["scene_identity_duplicate", 0], ["scene_identity_reconciled", 1]]) {
+    const panel = castReview(ctx, { chat: "a-scene", recovered_history: { status, cast: [] } }, () => {});
+    assert.equal(byText(panel, "button", "Choose future cast").length, count);
+  }
+});

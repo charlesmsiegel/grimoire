@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from grimoire.core.identity import ChatRef
 from grimoire.migrate_v1 import decode_v1_text, parse_frontmatter, parse_posts, post_row
 from grimoire.migrate_v1._scenes import RESERVED_LABELS, match_name
-from grimoire.recovered_history import HistoricalAppearance, HistoricalPost, HistorySource, Presence, RecoveredChat
+from grimoire.recovered_history import HistoricalAppearance, HistoricalPost, HistorySource, Presence, RecoveredChat, file_chat_id
 
 from ._map import MARKER, Campaign, Scene, _Mapper, _display, _sha, chat_id_of
 
@@ -88,12 +88,15 @@ def _appearances(mapper, campaign, parent, sid, ledger):
             availability = "missing_locked_version"
         elif locked.get("malformed") or ref not in mapped:
             availability = "locked_version_unavailable"
-        if locked is not None and isinstance(locked.get("display_name"), str) and not locked.get("malformed"):
-            (players if role == "player" else others).append(locked["display_name"])
-            if role is None:
+        # V1 serializes named player posts using scene membership. Attendance intervals
+        # carry historical presence separately and cannot turn a later name match into a player.
+        if member:
+            if locked is not None and isinstance(locked.get("display_name"), str) and not locked.get("malformed"):
+                (players if role == "player" else others).append(locked["display_name"])
+                if role is None:
+                    uncertain_players = True
+            elif role in ("player", None):
                 uncertain_players = True
-        elif role in ("player", None):
-            uncertain_players = True
         historical.append(HistoricalAppearance(ref, role, version, row.get("base"), member, tuple(intervals), availability))
         if member and availability == "available":
             cast.append(mapped[ref])
@@ -193,7 +196,7 @@ def map_scene(mapper: _Mapper, campaign: Campaign, parent, row, ledger, claims):
     elif row.get("authorship") != "resolved":
         status = "scene_authorship_unresolved"
     if status in ("scene_no_identity", "scene_identity_duplicate"):
-        chat_id = "file-" + _sha(legacy)[:48]
+        chat_id = file_chat_id(legacy)
         mapper.unresolved(legacy, status, source.scene_id)
     else:
         chat_id = chat_id_of(campaign.legacy_id, source.scene_id)

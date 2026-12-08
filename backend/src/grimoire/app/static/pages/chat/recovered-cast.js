@@ -4,8 +4,9 @@ export function castReview(ctx, scene, reopen) {
   const { el } = ui;
   const box = el("div", { class: "g-stack" });
   const history = scene.recovered_history;
-  if (!ctx.has("history.cast_options") || !history.cast.length ||
-      !["cast_review_required", "scene_authorship_unresolved"].includes(history.status)) return box;
+  const reconciled = history.status === "scene_identity_reconciled";
+  if (!ctx.has("history.cast_options") || (!reconciled &&
+      (!history.cast.length || !["cast_review_required", "scene_authorship_unresolved"].includes(history.status)))) return box;
   const chat = scene.chat;
   const describe = row => row.actor ? row.actor + " / " + row.role + " / " + row.pin : "Leave absent";
   function start() {

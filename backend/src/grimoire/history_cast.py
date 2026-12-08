@@ -13,7 +13,7 @@ from grimoire.core.identity import InstanceRef, LegacyId, SourceRef
 from grimoire.core.index import MissingDefinition
 from grimoire.core.json_value import thaw
 from grimoire.core.portrayal import compose
-from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, chat_id_of, recovered_chat_from_payload, recovered_chat_to_payload
+from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, chat_id_of, file_chat_id, recovered_chat_from_payload, recovered_chat_to_payload
 from grimoire.security import is_human
 from grimoire.store import StoredDefinition
 
@@ -33,8 +33,11 @@ def digest(value) -> str:
 def _eligible(history):
     source = history.source
     campaign = str(LegacyId(source.archive_id, f"campaigns/{source.campaign}/campaign.md"))
-    if (not source.scene_id or history.status not in {"cast_review_required", "scene_authorship_unresolved"}
-            or history.ref.chat_id != chat_id_of(campaign, source.scene_id)):
+    allowed = {chat_id_of(campaign, source.scene_id)} if source.scene_id else set()
+    if source.scene_id and history.status == "scene_identity_reconciled":
+        allowed.add(file_chat_id(str(LegacyId(source.archive_id, source.path))))
+    if (history.status not in {"cast_review_required", "scene_authorship_unresolved", "scene_identity_reconciled"}
+            or history.ref.chat_id not in allowed):
         raise CastRefused("history_review_required", "The original scene or its historical cast is unverified.")
 
 
@@ -99,6 +102,7 @@ def _roles(controller, owner):
 
 
 def actor_options(view, history, owner, controls):
+    _eligible(history)
     _, _, sources = _scope(view, history, owner)
     choices = []
     for ref in sorted(view.instances, key=str):

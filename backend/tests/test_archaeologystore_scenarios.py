@@ -415,6 +415,9 @@ def legacy_chat_without_pages(plan, scene, ordinary, desired, incomplete):
         from grimoire.store import ScopeRecord
         prior = ChatRecord.start(scene.ref, Launch("premise", premise=scene.label), plan.at, (), scene.label)
         ordinary = ScopeRecord(scene.ref, CHAT_SCHEMA, chat_to_payload(replace(prior, extras=scene.extras)), plan.owner)
+    else:
+        from dataclasses import replace
+        ordinary = replace(ordinary, payload={**ordinary.payload, **scene.extras})
     target = plan._decide("/".join(address_parts(scene.ref)), "chat", scene.legacy_id, None, ordinary, desired)
     plan._put(target)
     plan.scene_mapping[scene.ref] = {"cast": [str(ref) for ref in scene.cast]}

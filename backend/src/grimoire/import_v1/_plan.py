@@ -52,6 +52,7 @@ from grimoire.store.layout import address_parts, manifest_parts
 from grimoire.store.replica import CanonicalRecord
 
 from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Selection, desired_state
+from ._scene_identity import SceneClaims
 from .authored_refs import updated_evidence
 from ._receipts import (
     PAGE_KIND, PAGE_NAME, RECEIPT_ENTITY, RECEIPT_KIND, RECEIPT_SCHEMA, logical_payload, receipt_records, unavailable,
@@ -284,6 +285,9 @@ class ImportPlan:
     bound: dict[str, set[InstanceRef]] = field(default_factory=dict)  # campaign -> actors this run's new chats bind
     history_expected: dict[str, str] = field(default_factory=dict)
     scene_mapping: dict[ChatRef, dict] = field(default_factory=dict)
+    scene_claims: SceneClaims = field(init=False)
+    direction_entities: dict[str, set] = field(default_factory=dict)
+    direction_absences: dict[str, set] = field(default_factory=dict)
     local_scene_state: dict[str, set[str] | None] = field(default_factory=dict)
     upgrading: set[ChatRef] = field(default_factory=set)
     transcripts: dict[object, int] = field(default_factory=dict)  # chat -> pages this run plans for it (036)
@@ -353,6 +357,7 @@ class ImportPlan:
 
     def plan_records(self) -> None:
         """Finish each dependency before using it in another record's identity or pin."""
+        self.scene_claims = SceneClaims(self.receipts)
         independent = {s: info for s, info in self.desired.sources.items() if "campaign_id" not in info}
         for source, info in independent.items():
             empty = info.get("empty_plot_overlay")
@@ -832,7 +837,15 @@ class ImportPlan:
         from ._history_publish import publish
         seen: set[InstanceRef] = set()
         actors = {actor.ref: actor for actor in campaign.actors}
+        admitted = []
         for scene in campaign.scenes:
+            try:
+                if not self.scene_claims.anchor(scene, self, campaign):
+                    continue
+            except (ValueError, TypeError, KeyError, UnstorableIdentifier):
+                self._unresolve(scene.legacy_id, "scene_provenance_unverified")
+                continue
+            admitted.append(scene)
             desired = _digest({"label": scene.label, "extras": scene.extras})
             if scene.history.status != "complete":
                 publish(self, scene, None, desired, True)
@@ -869,6 +882,8 @@ class ImportPlan:
             if self.scene_mapping.get(scene.ref, {}).get("history_status") == "complete":
                 seen.update(binding.actor for binding in bindings)
                 self.bound.setdefault(campaign.campaign_id, set()).update(b.actor for b in bindings)
+
+        campaign.scenes = admitted
 
     def _bindable(self, actor, legacy_id: str) -> bool:  # type: ignore[no-untyped-def]
         """Whether a chat can bind ``actor`` to its V1 definition (a V2 edit may have re-sourced it)."""
@@ -1268,6 +1283,9 @@ class ImportPlan:
                 if moved:
                     raise StaleWrite([(path, "chat changed since the plan") for path in moved])
             from ._history_publish import local_state
+            for source, keys in self.direction_absences.items():
+                if keys.intersection(store.source_entities(source)):
+                    raise StaleWrite([(source, "a historical direction changed since the plan")])
             current_scene_state = {}
             for chat in self.upgrading:
                 if local_state(store, chat, current_scene_state):

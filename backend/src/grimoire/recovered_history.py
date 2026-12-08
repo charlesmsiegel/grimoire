@@ -23,6 +23,11 @@ def chat_id_of(campaign_legacy_id: str, scene_identity: str) -> str:
     return "v1-" + hashlib.sha256(coordinate).hexdigest()[:16]
 
 
+def file_chat_id(legacy_id: str) -> str:
+    """Stable owner for a physical scene file when an identity has more than one claimant."""
+    return "file-" + hashlib.sha256(legacy_id.encode("utf-8")).hexdigest()[:48]
+
+
 def _text(value: object, name: str, *, optional: bool = False) -> None:
     if optional and value is None:
         return

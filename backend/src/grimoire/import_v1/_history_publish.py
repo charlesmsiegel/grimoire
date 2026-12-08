@@ -6,13 +6,14 @@ import json
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 
+from grimoire import history_directions
 from grimoire.chats import CHAT_SCHEMA, chat_from_payload
 from grimoire.core.identity import TranscriptRef, TurnRef
 from grimoire.scene.model import parse_turn_id
 from grimoire.history_original import original_records
 from grimoire.recovered_history import (
     HISTORY_PAGE_SCHEMA, RECOVERED_CHAT_SCHEMA, HistoryPage, history_page_to_payload,
-    recovered_chat_from_payload, recovered_chat_to_payload,
+    page_set_gap, recovered_chat_from_payload, recovered_chat_to_payload, verified_page,
 )
 from grimoire.store import InvalidEnvelope, ScopeRecord, StoreError, etag
 from grimoire.store.jsonfmt import MAX_FILE_BYTES, render
@@ -151,6 +152,90 @@ def _report_original(plan, scene, record, reason):
         plan._unresolve(scene.legacy_id, reason, str(pin))
 
 
+def _verified_native_history(plan, scene, history, existing):
+    if existing.problems or page_set_gap(history, existing.records) is not None:
+        return "scene_transcript_changed"
+    next_ordinal = 0
+    note_keys = set()
+    for ref, stored in existing.records.items():
+        key = _path(ref)
+        if stored.etag != plan.receipts.written.get(key):
+            return "scene_transcript_changed"
+        try:
+            parsed = verified_page(history, plan.owner, ref, stored.record, next_ordinal)
+        except (ValueError, KeyError, TypeError):
+            return "scene_page_provenance_unverified"
+        if parsed is not None:
+            for post in parsed.posts:
+                if next_ordinal >= len(scene.historical_posts):
+                    return "scene_page_provenance_unverified"
+                expected = scene.historical_posts[next_ordinal]
+                # Another V1 appearance selection can change inferred roles. The file's
+                # original post position, stamp, text and exclusions still have to match.
+                if replace(post, role=expected.role) != expected:
+                    return "scene_page_provenance_unverified"
+                next_ordinal += 1
+                if post.kind == "note":
+                    note = history_directions.direction_ref(history, post.ordinal)
+                    note_keys.add((note.kind, note.entity_id))
+        plan._decide(key, "transcript", scene.legacy_id, None)
+    if note_keys:
+        source = history_directions.source_for(history.source.archive_id)
+        if source not in plan.direction_entities:
+            plan.direction_entities[source] = set(plan.store.source_entities(source))
+        if note_keys & plan.direction_entities[source]:
+            return "scene_edited_in_v2"
+    if next_ordinal != len(scene.historical_posts):
+        return "scene_page_provenance_unverified"
+    for record in original_records(scene.ref, history.source, scene.original, plan.owner):
+        key = _path(record.address)
+        expected = plan.receipts.written.get(key)
+        raw = plan._rendered(key, "original", scene.legacy_id, record)
+        if not expected or raw is None or etag(raw) != expected:
+            return "scene_original_conflict"
+        target = plan._decide(key, "original", scene.legacy_id, None)
+        if target.outcome != "present" or target.etag != expected:
+            return "scene_original_conflict"
+    if note_keys:
+        plan.direction_absences.setdefault(source, set()).update(note_keys)
+    return None
+
+
+def _identity_change(plan, scene, stored, target, prior, existing, desired):
+    """Reclassify an unchanged native chat in place. Its pages, original and address stay fixed."""
+    status = scene.history.status
+    if "scene_identity_duplicate" not in (status, prior.status):
+        return False
+    if status in ("complete", "cast_review_required", "scene_authorship_unresolved"):
+        status = "scene_identity_reconciled"
+    reason = local_state(plan.store, scene.ref, plan.local_scene_state)
+    if not reason and (target.outcome != "present" or prior.future is not None or (
+            stored.schema == CHAT_SCHEMA and chat_from_payload(scene.ref, stored.schema, stored.payload).seq)):
+        reason = "scene_edited_in_v2"
+    if not reason and status == prior.status:
+        return False
+    if not reason and (plan.receipts.desired.get(target.path) != desired or
+                       not plan.scene_claims.by_file.get(scene.legacy_id)):
+        reason = "scene_provenance_unverified"
+    if not reason:
+        reason = _verified_native_history(plan, scene, prior, existing)
+    if reason:
+        plan.scene_mapping[scene.ref] = _mapping(prior, stored, reason)
+        plan._unresolve(scene.legacy_id, reason, str(scene.ref))
+        return True
+    history = replace(prior, status=status)
+    record = ScopeRecord(scene.ref, RECOVERED_CHAT_SCHEMA, recovered_chat_to_payload(history), owner=plan.owner)
+    plan.history_expected[target.path] = target.etag
+    target.outcome, target.envelope = "write", record
+    plan._put(target)
+    plan.digests[target.path] = desired
+    plan.upgrading.add(scene.ref)
+    plan.transcripts[scene.ref] = history.first_page - 1 + history.page_count
+    plan.scene_mapping[scene.ref] = _mapping(history, record, status)
+    plan.desired.flags.append({"code": "scene_identity_changed", "chat": str(scene.ref), "status": status})
+    return True
+
+
 def publish(plan, scene, ordinary, desired, incomplete):
     """Decide the chat, all pages and source attachments before adding a single write to the batch."""
     path = _path(scene.ref)
@@ -186,6 +271,8 @@ def publish(plan, scene, ordinary, desired, incomplete):
             if prior_history.source != history.source:
                 plan.scene_mapping.pop(scene.ref)
                 plan._unresolve(scene.legacy_id, "v1_changed", path)
+                return
+            if _identity_change(plan, scene, stored, target, prior_history, existing, desired):
                 return
             # A repair or authored change is local V2 state. Never reconstruct it from V1.
             if prior_history.status != "complete" and history.status == "complete" and not incomplete:

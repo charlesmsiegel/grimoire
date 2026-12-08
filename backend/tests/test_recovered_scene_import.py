@@ -274,3 +274,225 @@ def test_local_scene_opens_with_its_original_when_parent_world_is_unavailable(en
     assert history.status != "complete"
     assert read_original(env.store, CHAT, history.source, OWNER) == original
     assert plan.review()["mapping"]["scenes"][0]["chat"] == str(CHAT)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_identity_collision_after_receipt_keeps_one_history_per_source_file(env, monkeypatch, legacy):
+    from grimoire.history_cast import CastRefused, _eligible
+    from test_archaeologystore_scenarios import prior_without_pages
+
+    if legacy:
+        prior_without_pages(monkeypatch)
+    env.plan().apply()
+    monkeypatch.undo()
+    original = (env.v1 / SCENE).read_bytes()
+    other = f"{CAMPAIGN}/scenes/002--crossing.md"
+    write(env.v1, other, frontmatter([("identity", IDENTITY)], "**You:** Other crossing."))
+    env.rescan()
+    plan = env.plan()
+    rows = plan.review()["mapping"]["scenes"]
+    assert len({r["chat"] for r in rows}) == 2
+    assert next(r for r in rows if r["legacy_id"].endswith(SCENE))["chat"] == str(CHAT)
+    plan.apply()
+    refs = set(env.store.campaign_chats(CAMPAIGN_ID).records)
+    assert refs == {ChatRef.parse(r["chat"]) for r in rows}
+    for ref in refs:
+        history = recovered(env, ref)
+        assert history.status == "scene_identity_duplicate"
+        with pytest.raises(CastRefused):
+            _eligible(history)
+    assert read_original(env.store, CHAT, recovered(env).source, OWNER) == original
+    assert env.plan().preview() == {}
+    (env.v1 / other).unlink()
+    env.rescan()
+    env.plan().apply()
+    assert set(env.store.campaign_chats(CAMPAIGN_ID).records) == refs
+    assert recovered(env).status in {"cast_review_required", "scene_identity_reconciled"}
+    _eligible(recovered(env))
+    assert env.plan().preview() == {}
+
+
+def test_identity_collision_respects_local_edit(env):
+    from dataclasses import replace
+    from image_fixtures import handle
+
+    env.plan().apply()
+    prev = env.store.read(CHAT)
+    tx = env.store.transaction()
+    tx.put(replace(prev.record, payload={**prev.record.payload, "label": "Edited locally"}), prev.etag)
+    tx.commit(handle())
+    before = env.store.read(CHAT).etag
+    write(env.v1, f"{CAMPAIGN}/scenes/002--same.md", frontmatter([("identity", IDENTITY)], "**You:** Second file."))
+    env.rescan()
+    plan = env.plan()
+    row = next(r for r in plan.review()["mapping"]["scenes"] if r["legacy_id"].endswith(SCENE))
+    assert (row["chat"], row["history_status"]) == (str(CHAT), "scene_edited_in_v2")
+    plan.apply()
+    assert len(env.store.campaign_chats(CAMPAIGN_ID).records) == 2
+    assert env.store.read(CHAT).etag == before and env.plan().preview() == {}
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_departed_player_retains_presence_without_changing_an_ordinary_speaker_role(env, missing):
+    ledger = json.loads((env.v1 / CAMPAIGN / "appearances.json").read_bytes())
+    ledger["pcs/winifred"].update(scenes=[], presence={SID: [{"start": 0, "end": 1}]})
+    write(env.v1, f"{CAMPAIGN}/appearances.json", json.dumps(ledger))
+    if missing:
+        (env.v1 / CAMPAIGN / "pcs/winifred/default.md").unlink()
+    write(env.v1, SCENE, frontmatter([("identity", IDENTITY)], "**You:** Before.\n\n**Winifred:** After departure."))
+    scene = env.rescan()["scenes"][0]
+    assert [p["role"] for p in scene["posts"]] == ["user", "assistant"]
+    env.plan().apply()
+    departed = next(a for a in recovered(env).appearances if a.ref == "pcs/winifred")
+    assert not departed.member and departed.presence[0].end == 1
+    address = TranscriptRef(CAMPAIGN_ID, CHAT.chat_id, 1)
+    page = env.store.read(address).record
+    assert [(p.label, p.role) for p in history_page_from_payload(address, page.schema, page.payload).posts] == [
+        ("You", "user"), ("Winifred", "assistant")]
+
+
+def test_duplicate_first_survivor_retains_its_file_address_for_deliberate_future_review(env):
+    from grimoire.history_cast import _eligible
+    other = f"{CAMPAIGN}/scenes/002--sibling.md"
+    write(env.v1, other, frontmatter([("identity", IDENTITY)], "**You:** On the quay."))
+    env.rescan()
+    rows = env.plan().apply().review["mapping"]["scenes"]
+    survivor = ChatRef.parse(next(row["chat"] for row in rows if row["legacy_id"].endswith(SCENE)))
+    before = {ref: p.etag for ref, p in env.store.chat_transcript(survivor).records.items()}
+    (env.v1 / other).unlink()
+    env.rescan()
+    assert env.plan().apply().review["mapping"]["scenes"][0]["chat"] == str(survivor)
+    history = recovered(env, survivor)
+    _eligible(history)
+    assert history.status == "scene_identity_reconciled"
+    assert {ref: p.etag for ref, p in env.store.chat_transcript(survivor).records.items()} == before
+    assert env.plan().preview() == {}
+    from scene_fixtures import secure
+    from textapi_fixtures import Device
+    folder = env.store.root
+    env.store.close()
+    secure(folder)
+    with Device(folder) as screen:
+        options = screen("history.cast_options", chat=str(survivor))
+        assert options["slots"]
+        bindings = [{"slot": s["slot"], "actor": None, "role": None, "pin": None} for s in options["slots"]]
+        preview = screen("history.cast_preview", chat=str(survivor), bindings=bindings)
+        assert screen("history.cast_apply", chat=str(survivor), **preview)["applied"]
+
+
+def test_new_file_cannot_inherit_a_different_absent_files_previous_identity(env):
+    from grimoire.history_cast import _eligible
+
+    env.plan().apply()
+    original = env.store.read(CHAT)
+    (env.v1 / SCENE).unlink()
+    other = f"{CAMPAIGN}/scenes/002--renamed.md"
+    write(env.v1, other, frontmatter([("identity", IDENTITY)], "**You:** Separate original."))
+    env.rescan()
+    row = env.plan().apply().review["mapping"]["scenes"][0]
+    ref = ChatRef.parse(row["chat"])
+    assert ref != CHAT and ref.chat_id.startswith("file-")
+    assert env.store.read(CHAT).etag == original.etag
+    assert recovered(env, ref).source.path == other
+    _eligible(recovered(env, ref))
+    assert env.plan().preview() == {}
+
+
+@pytest.mark.parametrize("fault", ["other-campaign", "foreign-address", "two-owners", "forged-pin"])
+def test_receipt_cannot_redirect_scene_or_create_an_extra_owner(env, fault):
+    from grimoire.store.layout import address_parts
+
+    first = env.plan().apply()
+    before = env.store.read(CHAT).etag
+    receipt_file = env.store.root.joinpath(*address_parts(first.receipt))
+    document = json.loads(receipt_file.read_bytes())
+    rows = document["payload"]["mapping"]["scenes"]
+    other = str(ChatRef("elsewhere", CHAT.chat_id)) if fault == "other-campaign" else str(ChatRef(CAMPAIGN_ID, "foreign"))
+    if fault == "two-owners":
+        rows.append({**rows[0], "chat": other})
+    elif fault == "forged-pin":
+        rows[0]["original"] += "other"
+    else:
+        rows[0]["chat"] = other
+    receipt_file.write_text(json.dumps(document), encoding="utf-8")
+    write(env.v1, f"{CAMPAIGN}/scenes/002--twin.md", frontmatter([("identity", IDENTITY)], "**You:** Second."))
+    env.rescan()
+    plan = env.plan()
+    assert not any(row["legacy_id"].endswith(SCENE) for row in plan.review()["mapping"]["scenes"])
+    assert any(row["reason"] == "scene_provenance_unverified" and row["legacy_id"].endswith(SCENE)
+               for row in plan.review()["unresolved"])
+    plan.apply()
+    assert env.store.read(CHAT).etag == before
+    assert len(env.store.campaign_chats(CAMPAIGN_ID).records) == 2
+
+
+@pytest.mark.parametrize("change", ["turn", "direction", "deleted"])
+def test_identity_collision_rechecks_existing_owner_at_apply_and_preserves_new_local_state(env, change):
+    from grimoire import history_directions
+    from grimoire.core.identity import TurnRef
+    from grimoire.play.historical_pages import history_record
+    from grimoire.store import RecordEnvelope, ScopeRecord, SourceManifest, StaleWrite
+    from grimoire.store.layout import address_parts
+    from image_fixtures import handle
+
+    write(env.v1, SCENE, frontmatter([("identity", IDENTITY)], "**You:** A bell.\n\n**\u2063Note:** Wait."))
+    env.rescan()
+    env.plan().apply()
+    original = env.store.read(CHAT)
+    history = history_record(original.record, CHAT)
+    write(env.v1, f"{CAMPAIGN}/scenes/002--sibling.md", frontmatter([("identity", IDENTITY)], "**You:** Another pier."))
+    env.rescan()
+    pending = env.plan()
+    if change == "deleted":
+        env.store.root.joinpath(*address_parts(CHAT)).unlink()
+    else:
+        txn = env.store.transaction()
+        if change == "turn":
+            txn.put(ScopeRecord(TurnRef(CAMPAIGN_ID, "local-turn"), "grimoire.turn/1", {"chat": CHAT.chat_id}, OWNER), None)
+        else:
+            ref = history_directions.direction_ref(history, 1)
+            data = {"chat": str(CHAT), "ordinal": 1, "original_sha256": history.source.sha256,
+                    "previous": "original", "text": "Hold here instead."}
+            version = history_directions.revision_of(data)
+            txn.put(RecordEnvelope(ref.at(version), data, owner=OWNER, extra={"schema": history_directions.SCHEMA}), None)
+            txn.put(SourceManifest(ref.source, OWNER, "Scene directions", heads={f"{ref.kind}/{ref.entity_id}": version},
+                                   extra={"history_directions": ARCHIVE}), None)
+        txn.commit(handle())
+    with pytest.raises(StaleWrite):
+        pending.apply()
+    assert len(env.store.campaign_chats(CAMPAIGN_ID).records) == (0 if change == "deleted" else 1)
+    expected = {"deleted": "scene_deleted_in_v2", "turn": "scene_played_or_referenced", "direction": "scene_edited_in_v2"}[change]
+    for _ in range(2):
+        plan = env.plan()
+        assert any(r["reason"] == expected and r["legacy_id"].endswith(SCENE) for r in plan.review()["unresolved"])
+        plan.apply()
+    if change != "deleted":
+        assert env.store.read(CHAT).etag == original.etag
+    assert env.plan().preview() == {}
+
+
+def test_future_review_of_a_file_address_requires_the_actual_unique_import_receipt(env):
+    from dataclasses import replace
+    from grimoire.recovered_history import recovered_chat_to_payload
+    from grimoire.textapi import ApiRefused
+    from image_fixtures import handle
+    from scene_fixtures import secure
+    from textapi_fixtures import Device
+
+    different = f"{CAMPAIGN}/scenes/002--cast.md"
+    write(env.v1, different, frontmatter([("identity", IDENTITY)], "**You:** Along the beach."))
+    env.rescan()
+    rows = env.plan().apply().review["mapping"]["scenes"]
+    chosen = ChatRef.parse(next(r["chat"] for r in rows if r["legacy_id"].endswith(different)))
+    saved = env.store.read(chosen)
+    forged = replace(recovered(env, chosen), status="scene_identity_reconciled")
+    tx = env.store.transaction()
+    tx.put(replace(saved.record, payload=recovered_chat_to_payload(forged)), saved.etag)
+    tx.commit(handle())
+    folder = env.store.root
+    env.store.close()
+    secure(folder)
+    with Device(folder) as screen:
+        with pytest.raises(ApiRefused) as refused:
+            screen("history.cast_preview", chat=str(chosen), bindings=[])
+        assert refused.value.reason == "history_review_required"
