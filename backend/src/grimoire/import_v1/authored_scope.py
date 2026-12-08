@@ -5,10 +5,10 @@ from functools import cache
 from grimoire.chats import scope_from_payload
 from grimoire.core.identity import LegacyId, ScopeRef, SourceRef
 from grimoire.store import StoredDefinition, StoreError
-from grimoire.store.jsonfmt import thaw
 
 from ._authored_overlay import ENTITY, KIND, SCHEMA, plot_gate
 from ._map import ImportRefused, MARKER, revision_of
+from .authored_refs import observed_refs
 from ._plan import _path_of, read_receipts
 
 
@@ -123,7 +123,7 @@ def _campaign_records(store, campaign_id):
                 coord = f"{family}/{rid}"
                 if (inherited and coord in hidden) or (not inherited and coord not in local):
                     continue
-                refs = thaw(record.get("refs", ()))
+                refs = observed_refs(record, head.ref, receipts)
                 if inherited and family == "groups":
                     refs = [r for r in refs if r["field"] not in ("members", "leader")
                             or r["target"].replace(":", "/", 1) not in severed]

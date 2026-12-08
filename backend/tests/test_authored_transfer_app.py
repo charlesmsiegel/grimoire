@@ -47,3 +47,33 @@ def test_multiple_gates_have_one_authored_outcome_and_unmapped_files_remain_visi
     assert review["authored_play_pending"]["total"] == 1
     assert review["authored_play_pending"]["rows"][0]["gates"] == ["present", "plot exclusion"]
     assert review["not_imported"]["rows"] == rows[-1:]
+
+def test_reference_resolution_survives_reopen_and_can_change_without_rewriting_the_group(tmp_path):
+    env = Env(tmp_path)
+    path = "worlds/saltmarch/groups/bell-watch.md"
+    write(env.v1, path, "---\nname: Bell Watch\nmembers: characters:mara, characters:absent\n---\nWatch the tide.")
+    env.rescan()
+    first = env.plan().apply().review
+    ref = next(row["ref"] for row in first["mapping"]["records"] if row["legacy_id"].endswith(path))
+    root = env.store.root
+    from grimoire.import_v1.authored_scope import campaign_authored_records
+    from grimoire.sourceapi import SourceApi
+    from store_helpers import OWNER, authorizer
+    from v1_fixture import card
+
+    api = SourceApi(env.store, authorizer("sources", "campaigns"), owner=OWNER)
+    rows = api.call("sources.read", {"ref": ref})["authored_references"]
+    assert {r["target"]: r["status"] for r in rows} == {"characters:mara": "resolved", "characters:absent": "dangling"}
+    showing = campaign_authored_records(env.store, CAMPAIGN_ID)
+    assert next(r["refs"] for r in showing if r["ref"] == ref) == rows
+    write(env.v1, "worlds/saltmarch/characters/absent/character.md", "---\nname: Absent\ndefault_version: default\n---\n")
+    write(env.v1, "worlds/saltmarch/characters/absent/default.json", card("Absent"))
+    env.rescan()
+    second = env.plan().apply().review
+    assert any(row["ref"] == ref for row in second["mapping"]["records"])
+    assert not env.plan().preview()
+    env.store.close()
+    env.v1.rename(tmp_path / "offline")
+    with Device(root) as device:
+        rows = AppApi(device.api).call("sources.read", {"ref": ref})["authored_references"]
+        assert {row["status"] for row in rows} == {"resolved"}

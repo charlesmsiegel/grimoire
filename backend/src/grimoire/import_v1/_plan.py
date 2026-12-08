@@ -53,6 +53,7 @@ from grimoire.store.layout import address_parts, manifest_parts
 from grimoire.store.replica import CanonicalRecord
 
 from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Scene, Selection, desired_state
+from .authored_refs import updated_evidence
 from ._receipts import (
     PAGE_KIND, PAGE_NAME, RECEIPT_ENTITY, RECEIPT_KIND, RECEIPT_SCHEMA, logical_payload, receipt_records, unavailable,
 )
@@ -194,7 +195,7 @@ def _current_receipt(store: LibraryStore, archive_id: str) -> Receipts:
 def _report_of(fields: Mapping) -> dict:
     """The newest run's report from its receipt payload: each ``REPORT_KEYS`` list, and when it was applied."""
     report: dict = {"run": fields.get("run")}
-    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope"):
+    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope", "reference_evidence"):
         if key in fields:
             report[key] = thaw(fields[key])
     if type(fields.get("applied_at")) is str:
@@ -1132,8 +1133,6 @@ class ImportPlan:
         if self.source_components or "source_components" in self.receipts.report:
             self._review["source_components"] = self.source_components
         history = thaw(self.receipts.report.get("scope_history", {}))
-        from .authored_refs import updated_evidence
-
         previous = self.receipts.report.get("reference_evidence", {})
         evidence = updated_evidence(previous, manifest.get("records", ()), self._review["mapping"].get("records", ()),
                                     self.archive_id)

@@ -196,4 +196,3 @@ def test_unusable_authored_bodies_remain_editable_and_cannot_start_a_chat(tmp_pa
         assert qs.options(valid).default_opening == "opening-1"
         started = qs.start(valid, table.player(), persona=WINIFRED_REF)
         assert started.opening.takes[0].lines[0].text == "x" * 20000
-

@@ -249,6 +249,8 @@ function sheetTab(ctx, page) {
     if (policy.gates?.length) notes.push("Opening conditions pending in play: " + policy.gates.join(", ") + ".");
     else if (read.family === "scenario") notes.push("Play checks this opening against the reviewed plot map for the selected scope.");
     if (notes.length) main.append(ui.notice(notes.join(" ")));
+    if (read.authored_references?.length) main.append(labelled(el, "V1 references at last review",
+      el("ul", {}, read.authored_references.map(r => el("li", {}, r.field + " / " + r.target + " (" + r.status + ")")))));
   }
   main.append(...parts.top);
   const opens = opensWith(read);

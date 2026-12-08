@@ -276,6 +276,9 @@ class SourceApi:
         detail["chats"] = self._linked_chats(ref)
         detail["actions"] = _actions(ref, family, derived, stored.ref == head.ref, detail["composition_error"])
         if isinstance(payload, Mapping) and imported(payload):
+            from grimoire.import_v1.authored_refs import source_references
+
+            detail["authored_references"] = source_references(self.store, stored.ref, payload.get("v1_record"))
             detail["authored_content_issue"] = content_issue(payload)
             policy = payload.get("v1_access")
             record = payload.get("v1_record")
