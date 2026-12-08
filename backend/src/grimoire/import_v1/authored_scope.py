@@ -1,5 +1,6 @@
 """Owner projections and plot evidence for native V1 authored sources with V1 offline."""
 from collections.abc import Mapping
+from functools import cache
 
 from grimoire.chats import scope_from_payload
 from grimoire.core.identity import LegacyId, ScopeRef, SourceRef
@@ -163,22 +164,86 @@ def greeting_evidence(store, ref: SourceRef, campaign_id: str | None) -> bool:
 
 
 def _eligible(store, ref, campaign_id, *, plot):
-    try:
-        with store.read_pass():
+    with store.read_pass():
+        return _evidence_reader(store, store.check_definition)(ref, campaign_id, plot=plot)
+
+
+def batch_authored_evidence(store, view, refs, campaign_id):
+    """Validate exact played pins and their original bytes together for this one context."""
+    by_source = {}
+    expected = {}
+    for ref in refs:
+        if ref is None or not ref.pinned or ref.kind != "lorebook" or view.index.check(ref):
+            continue
+        played = view.index.resolve(ref)
+        payload = played.envelope.payload
+        origin = payload.get("v1_record") if isinstance(payload, Mapping) else None
+        if not isinstance(origin, Mapping) or not isinstance(origin.get("sha256"), str):
+            continue
+        try:
+            original = ref.unpinned().at(revision_of(origin["sha256"]))
+        except ValueError:
+            continue
+        by_source.setdefault(ref.source, set()).update((ref, original))
+        expected[ref] = played.etag
+    with store.read_pass():
+        definitions = {}
+        for source, pins in by_source.items():
+            try:
+                verified = {found.ref: found for found in store.resolve_definitions(source, tuple(pins))}
+            except (StoreError, OSError, ValueError):
+                continue
+            definitions.update(verified)
+        allows = _evidence_reader(store, definitions.get)
+        return frozenset(ref for ref, etag in expected.items() if ref in definitions
+                         and definitions[ref].etag == etag and allows(ref, campaign_id, plot=False))
+
+
+def _evidence_reader(store, definition):
+    """Caches live only within the caller's coherent store read pass."""
+    @cache
+    def archive_index(archive):
+        try:
+            receipts = read_receipts(store, archive)
+            records = {(r["legacy_id"], r["ref"]) for r in receipts.mapping.get("records", ())}
+            campaigns = {r["campaign_id"] for r in receipts.mapping.get("campaigns", ())}
+            return receipts, records, campaigns
+        except (KeyError, TypeError, ValueError, StoreError, OSError, ImportRefused):
+            return None, (), ()
+
+    @cache
+    def removed_heads(archive, source, owner):
+        receipts = archive_index(archive)[0]
+        manifest = _owned_source(store, receipts, source, owner)
+        return _removed_heads(receipts, manifest) if manifest else None
+
+    @cache
+    def current_scope(cid):
+        return _scope(store, cid)
+
+    @cache
+    def current_campaign(archive, cid):
+        found = _campaign(store, current_scope(cid), archive_index(archive)[0], archive)
+        if found is None:
+            return None
+        source, overlay = found
+        return source, {**overlay, **{k: frozenset(overlay[k]) for k in ("local", "deleted", "detached")}}
+
+    def allows(ref, campaign_id, *, plot):
+        try:
             if not ref.pinned:
                 return False
-            found = store.check_definition(ref)
+            found = definition(ref)
             if not isinstance(found, StoredDefinition):
                 return False
             p = found.envelope.payload["v1_record"]
             legacy = LegacyId.parse(p["legacy_id"])
             archive = legacy.archive_id
-            receipts = read_receipts(store, archive)
+            receipts, records, campaigns = archive_index(archive)
             pinned = ref.unpinned().at(revision_of(p["sha256"]))
-            if not any(r["legacy_id"] == str(legacy) and r["ref"] == str(pinned)
-                       for r in receipts.mapping.get("records", ())):
+            if (str(legacy), str(pinned)) not in records:
                 return False
-            original = store.check_definition(pinned)
+            original = definition(pinned)
             if (not isinstance(original, StoredDefinition) or original.etag != receipts.written.get(_path_of(pinned))
                     or original.envelope.payload.get("v1_record") != p):
                 return False
@@ -187,8 +252,8 @@ def _eligible(store, ref, campaign_id, *, plot):
                 return False
             if p["scope"] == "world":
                 owner = LegacyId(archive, f"worlds/{p['scope_id']}/world.md")
-                world = _owned_source(store, receipts, ref.source, owner)
-                if not world or f"{ref.kind}/{ref.entity_id}" in _removed_heads(receipts, world):
+                removed = removed_heads(archive, ref.source, owner)
+                if removed is None or f"{ref.kind}/{ref.entity_id}" in removed:
                     return False
                 if plot and not _clear(_overlay(store, receipts, ref.source, owner), gid):
                     return False
@@ -196,11 +261,11 @@ def _eligible(store, ref, campaign_id, *, plot):
                 return False
             if campaign_id is None:
                 return p["scope"] == "world"
-            scope = _scope(store, campaign_id)
+            scope = current_scope(campaign_id)
             if MARKER not in scope.extras:
                 return (p["scope"] == "world" and scope.world is None and
-                        not any(r["campaign_id"] == campaign_id for r in receipts.mapping.get("campaigns", ())))
-            active = _campaign(store, scope, receipts, archive)
+                        campaign_id not in campaigns)
+            active = current_campaign(archive, campaign_id)
             if not active:
                 return False
             source, overlay = active
@@ -209,10 +274,11 @@ def _eligible(store, ref, campaign_id, *, plot):
             key = f"{p['family']}/{gid}"
             if p["scope"] == "campaign":
                 owner = LegacyId(archive, f"campaigns/{p['scope_id']}")
-                cast = _owned_source(store, receipts, source, owner)
-                return bool(ref.source == source and key in overlay["local"] and cast
-                            and f"{ref.kind}/{ref.entity_id}" not in _removed_heads(receipts, cast))
+                removed = removed_heads(archive, source, owner)
+                return (ref.source == source and key in overlay["local"] and removed is not None
+                        and f"{ref.kind}/{ref.entity_id}" not in removed)
             return (overlay["parent"] == ref.source and key not in overlay["local"]
                     and key not in overlay["deleted"] and key not in overlay["detached"])
-    except (KeyError, TypeError, ValueError, StoreError, OSError, ImportRefused):
-        return False
+        except (KeyError, TypeError, ValueError, StoreError, OSError, ImportRefused):
+            return False
+    return allows

@@ -16,7 +16,7 @@ from grimoire.context import Budget
 from grimoire.contextstore import stored_record
 from grimoire.core import DIRECTOR
 from grimoire.core.authority import ControlAssignment, PlayerContribution
-from grimoire.core.identity import ChatRef, InstanceRef
+from grimoire.core.identity import ChatRef, InstanceRef, SourceRef
 from grimoire.party import PartyRefused, SceneCast, stage
 from grimoire.scene import ImportedHistory, SceneLine, SceneRefused, Take, TurnRecord
 from grimoire.scenestore import ChatTurns, StoredTurn
@@ -123,6 +123,7 @@ class _Context:
     captured: object  # 022's ChatSnapshot
     voices: object  # SnapshotVoices
     party_problems: tuple[str, ...]
+    authored_lore: frozenset[SourceRef] | None = None
 
 
 def _readable(scene: Scene, *, pausing: bool = False) -> None:

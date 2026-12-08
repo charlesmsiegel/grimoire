@@ -15,8 +15,13 @@ KINDS = {"locations": "location", "items": "item", "groups": "organization", "cr
          "lore": "lorebook", "greetings": "scenario"}
 
 
+def record_id(path):
+    return f"v1-{_sha(path)[:24]}"
+
+
 def map_records(mapper):
     campaigns = {campaign.v1_id: campaign for campaign in mapper.out.campaigns}
+    coordinates = {}
     for row in mapper.m.get("records", ()):
         if row["kind"] not in KINDS:
             continue
@@ -32,6 +37,14 @@ def map_records(mapper):
                 source = None
         else:
             continue
+        key = source, record_id(row["path"])
+        coordinates.setdefault(key, []).append((row, source, campaign))
+    for rows in coordinates.values():
+        if len({row["path"] for row, _, _ in rows}) > 1:
+            for row, _, _ in rows:
+                mapper.guarded(lambda path: mapper.unresolved(mapper.legacy(path), "record_id_collision"), row["path"])
+            continue
+        row, source, campaign = rows[0]
         mapper.guarded(_map_record, mapper, row, source, campaign)
 
 
@@ -72,7 +85,7 @@ def _map_record(mapper, row, source, campaign):
         return
     name = _display(meta.get("name"), rid)
     kind = KINDS[family]
-    ref = SourceRef(source, kind, f"v1-{_sha(path)}").at(revision_of(expected))
+    ref = SourceRef(source, kind, record_id(path)).at(revision_of(expected))
     policy = classify(family, meta)
     if kind == "scenario":
         schema = SCENARIO_SCHEMA

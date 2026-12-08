@@ -1010,14 +1010,20 @@ class LibraryStore:
 
     def current_definitions(self, source_id: str, refs: Sequence[SourceRef]) -> Iterator[StoredDefinition]:
         """Resolve a batch of current definitions against one admitted source view."""
+        if any(ref.pinned for ref in refs):
+            raise ValueError("Supply unpinned definitions of the selected source.")
+        yield from self.resolve_definitions(source_id, refs)
+
+    def resolve_definitions(self, source_id: str, refs: Sequence[SourceRef]) -> Iterator[StoredDefinition]:
+        """Read pinned revisions or current heads using one verified source manifest."""
         with self.read_pass():
             facts = self.source_facts()
             view = self._view(source_id, facts)
             if view.verdict or source_id in facts.excluded or view.index is None:
                 return
             for ref in refs:
-                if ref.source != source_id or ref.pinned:
-                    raise ValueError("Supply unpinned definitions of the selected source.")
+                if ref.source != source_id:
+                    raise ValueError("Supply definitions of the selected source.")
                 if (ref.kind, ref.entity_id) in view.dropped or view.index.check(ref) is not None:
                     continue
                 head = view.index.resolve(ref)
@@ -1101,6 +1107,17 @@ class LibraryStore:
         it (``Pending.json``; on a case-insensitive filesystem it *is* the file) is ``NameCollision``.
         """
         return self._read_state(sync_state_parts(name))
+
+    def definition_fits(self, ref: SourceRef) -> bool:
+        """Whether this pinned destination and its keep-both slot fit this library's filesystem."""
+        parts = definition_parts(ref)
+        with self.lock:
+            try:
+                self._access.guard.check_write(parts, staging_device=None)
+                self._access.guard.check_write(conflict_parts(parts, "0" * 64), staging_device=None)
+            except UnstorableIdentifier:
+                return False
+        return True
 
     def sync_state_fits(self, name: str) -> bool:
         """Whether ``.sync/<name>`` can be written here, within this system's path and name limits.

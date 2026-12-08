@@ -544,6 +544,20 @@ class ImportPlan:
         prior_by_entity = {}
         for path in self.receipts.written:
             prior_by_entity.setdefault(path.rpartition("/")[0], []).append(path)
+        # Keep full-length ids from earlier receipts when the retained pin identifies this exact file.
+        previous = self._prior("records", "ref")
+        for ref, item in tuple(self.desired.definitions.items()):
+            if ref.source not in sources or item.legacy_id not in previous:
+                continue
+            provenance = item.envelope_parts.get("payload", {}).get("v1_record")
+            if provenance is None:
+                continue
+            old = SourceRef.parse(previous[item.legacy_id])
+            long_id = "v1-" + hashlib.sha256(provenance["path"].encode()).hexdigest()
+            if old.source == ref.source and old.kind == ref.kind and old.entity_id == long_id:
+                del self.desired.definitions[ref]
+                item.ref = old.unpinned().at(ref.revision)
+                self.desired.definitions[item.ref] = item
         occupied = {}
         absent_verdict = {}
         for ref, item in sorted(self.desired.definitions.items(), key=lambda pair: str(pair[0])):
@@ -558,6 +572,10 @@ class ImportPlan:
             earlier = sorted(p for p in prior_by_entity.get(entity[:-1], ()) if p != path)
             authored = "v1_record" in item.envelope_parts.get("payload", {})
             overlay = ref.kind == "v1-overlay"
+            if authored and not self.store.definition_fits(ref):
+                self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
+                self._unresolve(item.legacy_id, "destination_path_limit", path)
+                continue
             if (authored or overlay) and path not in self.receipts.written:
                 if ref.source not in occupied:
                     coords = set(self.store.source_entities(ref.source))

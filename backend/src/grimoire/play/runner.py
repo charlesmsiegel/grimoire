@@ -882,7 +882,7 @@ class SceneRunner:
                                   budget=self.budget if budget is None else budget,
                                   present=seen, scene_text=render(heard), memory=memory,
                                   literal_seed=_literal_seed(turns, actor),
-                                  authored_evidence=self._authored_evidence(chat))
+                                  authored_evidence=self._authored_evidence(context))
             packed.count(items=len(built.pack.items), omitted=len(built.pack.omitted))
         view = snapshot_actor_view(snap.instance(actor), snap, knowledge)
         kwargs = dict(heard=heard, secrets=self.secrets, names=scene.names, context=built.pack, snapshot=snap)
@@ -1005,11 +1005,12 @@ class SceneRunner:
         except GoalError as error:
             raise _refuse(error.reason, f"the agenda of {agenda.actor} cannot be used") from None
 
-    def _authored_evidence(self, chat):
-        def check(ref):
-            from grimoire.import_v1.authored_scope import authored_evidence
-            return authored_evidence(self.store, ref, chat.campaign_id)
-        return check
+    def _authored_evidence(self, context):
+        if context.authored_lore is None:
+            from grimoire.import_v1.authored_scope import batch_authored_evidence
+            pins = (item.resolved for item in context.captured.snapshot.sources())
+            context.authored_lore = batch_authored_evidence(self.store, context.view, pins, context.scene.chat.campaign_id)
+        return context.authored_lore.__contains__
 
     def _director(self, context: _Context, turns: Sequence[TurnRecord]):
         with span("brief.director"):
@@ -1024,7 +1025,7 @@ class SceneRunner:
                             outcomes=outcome_lines(self, turns, scene.names)[0], as_heard=True)
         with span("pack") as packed:
             lore = chat_lore(context.view, chat, table_text=render(table), budget=self.budget,
-                             literal_seed=_literal_seed(turns, None), authored_evidence=self._authored_evidence(chat)).lore
+                             literal_seed=_literal_seed(turns, None), authored_evidence=self._authored_evidence(context)).lore
             packed.count(items=len(lore.items), omitted=len(lore.omitted))
         names = {actor.instance_id: name for actor, name in scene.names.items()}
         here = [a.instance_id for a in scene.on_stage]  # 041: a cast member off stage is not in the scene's present
