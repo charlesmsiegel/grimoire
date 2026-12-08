@@ -215,6 +215,8 @@ def test_preview_and_receipt_explain_deferred_scene_consumers(env):
 
 def test_comments_spanning_markers_keep_hidden_labels_and_text_in_the_original(env):
     from grimoire.play.historical_pages import history_record, story_pages
+    from grimoire.reviewapi.views import file_views
+    from grimoire.store.layout import address_parts
 
     text = ("<!-- preamble\n\n**secret speaker:** secret preamble post -->"
             "\n\n**You:** On deck.<!-- long remark\n\n**secret label:** secret dialogue --> Unattributed tail."
@@ -222,8 +224,23 @@ def test_comments_spanning_markers_keep_hidden_labels_and_text_in_the_original(e
     original = frontmatter([("identity", IDENTITY)], text)
     write(env.v1, SCENE, original)
     env.rescan()
-    env.plan().apply()
+    path = "/".join(address_parts(CHAT))
+    plan = env.plan()
+    preview = plan.preview()
+    displayed = next(row for row in file_views(preview, env.store.read_exact) if row["path"] == path)
+    assert "secret" not in str(displayed)
+    plan.apply()
     current = env.store.read(CHAT).record
+    assert "secret" not in str(current.payload)
+    assert env.plan().preview() == {}
+
+    # A reviewed upgrade may replace a chat containing the released scanner's raw speaker stamps.
+    # Its unified before/after diff must not reintroduce the hidden label.
+    old = json.loads(preview[path])
+    old["payload"].pop("v1_history")
+    old["payload"]["v1_import"]["posts"] = [{"speaker": "secret legacy speaker"}]
+    views = file_views({path: preview[path]}, lambda _: json.dumps(old).encode())
+    assert "secret" not in str(views)
     source = history_record(current, CHAT).source
     assert read_original(env.store, CHAT, source, OWNER) == original.encode("utf-8")
     address = TranscriptRef(CAMPAIGN_ID, CHAT.chat_id, 1)

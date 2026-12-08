@@ -69,6 +69,15 @@ def _history_attachment(path: str, old: bytes | None, new: bytes) -> bool:
     kind, ref = found
     if kind == "definition":
         return is_attachment_kind(ref.source, ref.kind)
+    if kind == "chat" and old is not None:
+        # A released chat may include speaker labels from comments in its scanner proof.
+        try:
+            previous = parse_strict(old)
+        except JsonError:
+            return True
+        payload = previous.get("payload") if isinstance(previous, Mapping) else None
+        proof = payload.get("v1_import") if isinstance(payload, Mapping) else None
+        return isinstance(proof, Mapping) and "posts" in proof
     if kind != "transcript":
         return False
     for data in (new, old):
