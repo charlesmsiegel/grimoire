@@ -53,6 +53,8 @@ class StoredTurn:
     etag: str
     owner: str | None = None
     extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+    # The play snapshot's authorization for this operation, never written into the stored turn.
+    cast_revision: str | None = field(default=None, compare=False, repr=False)
 
 
 #: How many chats' decoded turns one library keeps between reads (048); a chat read after it fell out decodes again.

@@ -386,6 +386,9 @@ class SceneRunner:
             except Exception as error:  # 022's refusals: the actor stays nameless, and says why
                 problems.append(("unnamed_actor", f"{actor}:{type(error).__name__}"))
         revision = captured.future_cast["expected"] if captured.future_cast is not None else None
+        if revision is not None:
+            turns = replace(turns, turns=tuple(replace(t, cast_revision=revision) for t in turns.turns),
+                            set_aside=tuple(replace(t, cast_revision=revision) for t in turns.set_aside))
         scene = Scene(chat, turns, controls, cast_t, persona, names, (), staged, history, stage, revision)
         with span("voices"):
             voices = imported_voices(snap, self.authored)
@@ -500,6 +503,8 @@ class SceneRunner:
                cast_revision: str | None = None, **kwargs) -> StoredTurn:
         if cast_revision is not None and base is None:
             record = replace(record, extras={**record.extras, "v1_future_cast": cast_revision})
+        if cast_revision is None and base is not None:
+            cast_revision = base.cast_revision
         if record.chat in self._reviewed_chats and not kwargs.get("landing"):
             original_check = kwargs.get("before_commit")
 
@@ -853,8 +858,9 @@ class SceneRunner:
                 if current_creation == creation:
                     history.publish(chat, creation, ticket, saved, prompts)
 
-            return self._land(chat, stored, take, token, intentions, principal, publish_history=publish)
-        return self._land(chat, stored, take, token, intentions, principal)
+            return self._land(chat, stored, take, token, intentions, principal, publish_history=publish,
+                              cast_revision=scene.future_revision)
+        return self._land(chat, stored, take, token, intentions, principal, cast_revision=scene.future_revision)
 
     # -- generation helpers -----------------------------------------------------------------------
 
@@ -1145,7 +1151,8 @@ class SceneRunner:
                        outcome=status, unscreened=unscreened)
 
     def _land(self, chat: ChatRef, stored: StoredTurn, take: Take, token,
-              intentions: tuple[Intention, ...] = (), principal: str | None = None, *, publish_history=None) -> Take:
+              intentions: tuple[Intention, ...] = (), principal: str | None = None, *, publish_history=None,
+              cast_revision: str | None = None) -> Take:
         """Write the finished take over its running one; a run gone stale keeps its usage and no lines. The run's
         intentions go with it, onto another version of its turn too (a sync conflict resolved meanwhile).
 
@@ -1172,7 +1179,7 @@ class SceneRunner:
                     if principal is None:  # no requester to judge it for: shown to nobody
                         raise _refuse(HELD, "no table to present this take to")
                     if chat in self._reviewed_chats:
-                        self._check_reviewed_cast(chat, stored.record.extras.get("v1_future_cast"))
+                        self._check_reviewed_cast(chat, cast_revision or stored.record.extras.get("v1_future_cast"))
                     self._check_now(chat, principal, take.lines)
                 except SceneRefused as refused:
                     raise _Held(refused.reason) from None
@@ -1520,7 +1527,9 @@ class SceneRunner:
 
     def _resume(self, scene: Scene, principal: str) -> TurnRecord:
         _readable(scene)
-        with span("write.turn"):
+        with span("write.turn"), self.store.lock:
+            if scene.future_revision is not None:
+                self._check_reviewed_cast(scene.chat, scene.future_revision)
             after = self.scenes.resume(scene.turns, principal, owner=principal in self.authority.owners)
         assert after.last is not None  # a pause needs a turn, and a set-aside one a chosen line
         return after.last.record

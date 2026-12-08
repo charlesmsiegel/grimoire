@@ -152,7 +152,7 @@ def _report_original(plan, scene, record, reason):
         plan._unresolve(scene.legacy_id, reason, str(pin))
 
 
-def _verified_native_history(plan, scene, history, existing):
+def _verified_native_history(plan, scene, history, existing, *, keep_directions=False):
     if existing.problems or page_set_gap(history, existing.records) is not None:
         return "scene_transcript_changed"
     next_ordinal = 0
@@ -179,7 +179,7 @@ def _verified_native_history(plan, scene, history, existing):
                     note = history_directions.direction_ref(history, post.ordinal)
                     note_keys.add((note.kind, note.entity_id))
         plan._decide(key, "transcript", scene.legacy_id, None)
-    if note_keys:
+    if note_keys and not keep_directions:
         source = history_directions.source_for(history.source.archive_id)
         if source not in plan.direction_entities:
             plan.direction_entities[source] = set(plan.store.source_entities(source))
@@ -196,9 +196,60 @@ def _verified_native_history(plan, scene, history, existing):
         target = plan._decide(key, "original", scene.legacy_id, None)
         if target.outcome != "present" or target.etag != expected:
             return "scene_original_conflict"
-    if note_keys:
+    if note_keys and not keep_directions:
         plan.direction_absences.setdefault(source, set()).update(note_keys)
     return None
+
+
+def _readmit_kept_history(plan, scene, record, target, prior, existing, *, keep_edits=False):
+    """An owner-edited scene needs a fresh receipt, without rewriting the chat, notes or native turns."""
+    from ._receipts import ReceiptHistory
+    from ._scene_identity import history_base, written_history
+
+    proof = plan.receipts.report.get("scene_identities", {}).get(str(scene.ref), {})
+    if (record.schema != RECOVERED_CHAT_SCHEMA or not proof or proof["unique"] and "admitted_run" not in proof or
+            scene.history.status not in ("complete", "cast_review_required", "scene_authorship_unresolved",
+                                         "scene_identity_reconciled")):
+        return False
+    state = local_state(plan.store, scene.ref, plan.local_scene_state)
+    if target.outcome == "present" and prior.status == "scene_identity_duplicate" and not (state or keep_edits or proof["unique"]):
+        return False  # the normal in-place transition can preserve the imported envelope
+    reason = None
+    if (prior.status not in {"scene_identity_duplicate", "cast_review_required", "scene_identity_reconciled",
+                             "scene_authorship_unresolved"} or proof.get("campaign") != prior.source.campaign or proof.get("legacy_id") != scene.legacy_id or
+            proof.get("sha256") != prior.source.sha256 or proof.get("identity") != prior.source.scene_id):
+        reason = "scene_provenance_unverified"
+    elif state == "scene_state_unreadable":
+        reason = state
+    else:
+        # Older native proofs include the V1 title. Once readmitted, only the title and the
+        # independently receipted future are editable without changing historical identity.
+        labels = ("",) if proof.get("admitted_run") else (prior.label, scene.label)
+        if proof.get("base") is None:
+            # A first collision on a pre-witness receipt can leave the native chat untouched.
+            # Recover its exact last write before accepting a new physical-identity admission.
+            name = f"import:{prior.source.archive_id}"
+            receipts = ReceiptHistory(prior.source.archive_id, plan.store.read_source(name).manifest,
+                                      plan.store.source_entities(name), plan.store.check_definition)
+            _, fields = receipts.read(receipts.head)
+            verified = written_history(receipts, fields, record, replace(prior, label=scene.label), for_play=False)
+        else:
+            verified = any(proof["base"] == history_base(record, prior, label) for label in labels)
+        if not verified:
+            reason = "scene_provenance_unverified"
+    if not reason:
+        reason = _verified_native_history(plan, scene, prior, existing, keep_directions=True)
+    if reason:
+        plan.scene_mapping[scene.ref] = _mapping(prior, record, reason)
+        plan._unresolve(scene.legacy_id, reason, str(scene.ref))
+        return True
+    plan.transcripts[scene.ref] = prior.first_page - 1 + prior.page_count
+    if not proof["unique"]:
+        plan.readmissions[scene.ref] = history_base(record, prior, "")
+        plan.desired.flags.append({"code": "scene_identity_changed", "chat": str(scene.ref),
+                                   "status": "scene_identity_reconciled"})
+    plan.scene_mapping[scene.ref] = _mapping(prior, record, "scene_identity_reconciled")
+    return True
 
 
 def _identity_change(plan, scene, stored, target, prior, existing, desired):
@@ -219,6 +270,9 @@ def _identity_change(plan, scene, stored, target, prior, existing, desired):
         reason = "scene_provenance_unverified"
     if not reason:
         reason = _verified_native_history(plan, scene, prior, existing)
+    if reason == "scene_edited_in_v2" and _readmit_kept_history(
+            plan, scene, stored, target, prior, existing, keep_edits=True):
+        return True
     if reason:
         plan.scene_mapping[scene.ref] = _mapping(prior, stored, reason)
         plan._unresolve(scene.legacy_id, reason, str(scene.ref))
@@ -271,6 +325,8 @@ def publish(plan, scene, ordinary, desired, incomplete):
             if prior_history.source != history.source:
                 plan.scene_mapping.pop(scene.ref)
                 plan._unresolve(scene.legacy_id, "v1_changed", path)
+                return
+            if _readmit_kept_history(plan, scene, stored, target, prior_history, existing):
                 return
             if _identity_change(plan, scene, stored, target, prior_history, existing, desired):
                 return

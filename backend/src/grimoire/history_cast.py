@@ -16,6 +16,7 @@ from grimoire.core.portrayal import compose
 from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, chat_id_of, file_chat_id, recovered_chat_from_payload, recovered_chat_to_payload
 from grimoire.security import is_human
 from grimoire.store import StoredDefinition
+from grimoire.store.jsonfmt import is_etag
 
 DECISION_SCHEMA = "grimoire.v1-future-cast/1"
 CHOICE_FIELDS = {"slot", "actor", "role", "pin"}
@@ -47,11 +48,17 @@ def verify_identity(view, history, stored):
     from grimoire.store import StoreError
 
     try:
-        if verified_identity(view, history, stored):
-            return
+        witness = verified_identity(view, history, stored)
+        if witness:
+            return witness if isinstance(witness, str) else None
     except (ImportRefused, StoreError, LookupError, ValueError, TypeError, AttributeError):
         pass
     raise CastRefused("history_review_required", "The archive receipt has not verified this scene's identity for play.")
+
+
+def witnessed_history(history, witness):
+    # A readmission receipt can restore review to a preserved, locally edited duplicate.
+    return replace(history, status="scene_identity_reconciled") if witness else history
 
 
 def _scope(view, history, owner):
@@ -154,7 +161,7 @@ def _choices(history, bindings):
     return [by_slot[slot] for slot in slots]
 
 
-def review(view, history, owner, bindings, controls=None):
+def review(view, history, owner, bindings, controls=None, *, witness=None):
     """Rebuild the portable evidence and planned V2 bindings from one library view."""
     _eligible(history)
     found, scope, sources = _scope(view, history, owner)
@@ -185,12 +192,13 @@ def review(view, history, owner, bindings, controls=None):
         evidence.append([row["actor"], actor["actor_etag"], actor["definition_basis"]])
     base = recovered_chat_to_payload(replace(history, future=None))
     basis = digest([str(history.ref), owner, base, found.etag, choices, evidence])
-    return choices, projected, basis
+    return choices, projected, digest([basis, witness]) if witness else basis
 
 
 def _receipt(history, value):
     fields = {"schema", "owner", "bindings", "controllers", "basis", "expected"}
-    if (not isinstance(value, dict) or set(value) != fields or value["schema"] != DECISION_SCHEMA
+    if (not isinstance(value, dict) or set(value) - {"admission"} != fields or value["schema"] != DECISION_SCHEMA
+            or "admission" in value and not is_etag(value["admission"])
             or not isinstance(value["owner"], str) or not isinstance(value["controllers"], dict)
             or not all(isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
                        for v in (value["basis"], value["expected"]))):
@@ -231,11 +239,14 @@ def projection(view, ref, stored):
         history = recovered_chat_from_payload(ref, stored.record.schema, stored.record.payload)
     except ValueError as error:
         raise CastRefused("history_review_required", "The historical chat cannot be decoded.") from error
-    verify_identity(view, history, stored)
+    witness = verify_identity(view, history, stored)
+    history = witnessed_history(history, witness)
     approved = decision(history)
+    if approved.get("admission") != witness:
+        raise CastRefused("history_review_required", "Identity was reconciled. Review the future cast again before playing.")
     if approved["owner"] != stored.record.owner:
         raise CastRefused("history_scope_changed", "The approving owner has changed.")
-    _, projected, basis = review(view, history, stored.record.owner, approved["bindings"])
+    _, projected, basis = review(view, history, stored.record.owner, approved["bindings"], witness=witness)
     if basis != approved["basis"]:
         raise CastRefused("history_cast_changed", "The reviewed scene, scope, actor or pinned definition has changed.")
     return projected, approved

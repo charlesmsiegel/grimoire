@@ -6,7 +6,9 @@ from collections.abc import Mapping
 from dataclasses import replace
 
 from grimoire.core.identity import ChatRef, LegacyId
-from grimoire.recovered_history import HistorySource, chat_id_of, file_chat_id
+from grimoire.recovered_history import (
+    HistorySource, chat_id_of, file_chat_id, recovered_chat_from_payload, recovered_chat_to_payload,
+)
 from grimoire.store import RecordNotFound, StoreError
 from grimoire.store.layout import address_parts
 from grimoire.store.envelope import scope_record_document
@@ -132,6 +134,12 @@ class SceneClaims:
         return True
 
 
+def history_base(record, history, label):
+    """Canonical identity-bearing contents; the owner may edit the title or explicitly approve a future."""
+    payload = recovered_chat_to_payload(replace(history, label=label, future=None))
+    return etag(render(scope_record_document(replace(record, payload=payload), None)))
+
+
 def identity_evidence(plan, inventory):
     """Retain the last importer-written native envelope and the last reviewed identity disposition."""
     previous = plan.receipts.report.get("scene_identities", {})
@@ -150,8 +158,17 @@ def identity_evidence(plan, inventory):
             path = "/".join(address_parts(scene.ref))
             target = plan.targets.get(path)
             unique = bool(source.scene_id) and counts[campaign.v1_id, source.scene_id] == 1
-            if target is not None and target.outcome == "write":
-                base = etag(render(scope_record_document(target.envelope, None)))
+            prior = previous.get(str(scene.ref), {})
+            readmitted = unique and prior.get("unique") is False
+            if scene.ref in plan.readmissions:
+                base = plan.readmissions[scene.ref]
+            elif target is not None and target.outcome == "write":
+                if readmitted:
+                    record = target.envelope
+                    actual = recovered_chat_from_payload(scene.ref, record.schema, record.payload)
+                    base = history_base(record, actual, "")
+                else:
+                    base = etag(render(scope_record_document(target.envelope, None)))
             elif not unique and str(scene.ref) not in result:
                 # A collision still forbids play when an old receipt lacks the proof and local
                 # edits prevent replacing the chat.
@@ -161,32 +178,23 @@ def identity_evidence(plan, inventory):
             result[str(scene.ref)] = {"campaign": campaign.v1_id, "legacy_id": scene.legacy_id,
                                       "identity": source.scene_id, "sha256": source.sha256,
                                       "unique": unique, "base": base}
+            if readmitted:
+                result[str(scene.ref)]["admitted_run"] = plan.receipts.run + 1
     return result
 
 
 def verified_identity(view, history, stored):
     """Verify the importer's original bytes and its independent decision for this exact scene."""
-    from grimoire.core.identity import SourceRef
-    from grimoire.recovered_history import recovered_chat_to_payload
-    from grimoire.store import StoredDefinition
     from grimoire.store.jsonfmt import is_etag
-    from ._receipts import RECEIPT_ENTITY, RECEIPT_KIND, resolved_payload
+    from ._receipts import ReceiptHistory
 
     origin = history.source
     archive = f"import:{origin.archive_id}"
     source = view.sources[archive].manifest
-    if source.owner != stored.record.owner or source.extra.get(MARKER) != {"archive_id": origin.archive_id, "receipts": True}:
+    if source.owner != stored.record.owner:
         return False
-    root = SourceRef(archive, RECEIPT_KIND, RECEIPT_ENTITY)
-
-    def load_revision(revision):
-        ref = root.at(revision)
-        found = view.index.resolve(ref)
-        if not isinstance(found, StoredDefinition) or found.ref != ref or found.envelope.owner != source.owner:
-            raise ValueError("unverified receipt owner")
-        return resolved_payload(view.index.resolve, found)
-
-    fields = load_revision(source.heads[f"{root.kind}/{root.entity_id}"])
+    receipts = ReceiptHistory(origin.archive_id, source, view.source_revisions[archive], view.index.resolve)
+    head, fields = receipts.read(receipts.head)
     legacy = str(LegacyId(origin.archive_id, origin.path))
     chat = str(history.ref)
     path = "/".join(address_parts(history.ref))
@@ -196,33 +204,55 @@ def verified_identity(view, history, stored):
             or any(r.get("legacy_id") != legacy or r.get("chat") != chat or r.get("sha256") != origin.sha256 or
                    "original" in r and r["original"] != original for r in rows)):
         return False
-    base = replace(stored.record, payload=recovered_chat_to_payload(replace(history, future=None)))
+    proof = fields.get("scene_identities", {}).get(chat)
+    if proof is not None:
+        run = proof.get("admitted_run")
+        label = "" if run else history.label
+        expected = {"campaign": origin.campaign, "identity": origin.scene_id, "legacy_id": legacy,
+                    "sha256": origin.sha256, "unique": True, "base": history_base(stored.record, history, label)}
+        if run:
+            expected["admitted_run"] = run
+        if proof != expected:
+            return False
+        if not run:
+            return True
+        # The decision names the immutable admission, even after unrelated imports advance the head.
+        admission, witness = (head, fields) if run == receipts.run else receipts.read(f"r{run}")
+        return admission.etag if witness.get("scene_identities", {}).get(chat) == proof else False
+
+    return written_history(receipts, fields, stored.record, history, for_play=True)
+
+
+def written_history(receipts, fields, record, history, *, for_play):
+    """Match the last actual native write. Play also requires every later disposition to allow it."""
+    legacy = str(LegacyId(history.source.archive_id, history.source.path))
+    path = "/".join(address_parts(history.ref))
+    chat = str(history.ref)
+    original = str(history.source.original_ref(history.ref))
+    base = replace(record, payload=recovered_chat_to_payload(replace(history, future=None)))
 
     def version(previous=None):
         return etag(render(scope_record_document(base, previous)))
 
-    proof = fields.get("scene_identities", {}).get(chat)
-    if proof is not None:
-        return proof == {"campaign": origin.campaign, "identity": origin.scene_id, "legacy_id": legacy,
-                         "sha256": origin.sha256, "unique": True, "base": version()}
-
     # Older receipts stored exact written bytes (including their native previous etag) and
     # per-run mappings. A cumulative mapping can contain several contradictory past states.
     for run in range(fields["run"], 0, -1):
-        if any(row.get("legacy_id") == legacy and row.get("reason") == "scene_identity_duplicate"
+        if for_play and any(row.get("legacy_id") == legacy and row.get("reason") == "scene_identity_duplicate"
                for row in fields.get("unresolved", ())):
             return False
         recorded = [r for r in fields.get("run_mapping", {}).get("scenes", ()) if r.get("chat") == chat]
-        if recorded and (len(recorded) != 1 or recorded[0].get("original") != original or
-                         recorded[0].get("history_status") != history.status):
+        wrote = path in fields.get("writes", ())
+        if recorded and (for_play or wrote) and (len(recorded) != 1 or recorded[0].get("original") != original or
+                recorded[0].get("legacy_id") != legacy or recorded[0].get("sha256") != history.source.sha256 or
+                recorded[0].get("history_status") != history.status):
             return False
-        if path in fields.get("writes", ()):
+        if wrote:
             if not recorded:
                 return False
             expected = fields["written"][path]
             if expected == version():
                 return True
-            return run > 1 and expected == version(load_revision(f"r{run - 1}")["written"].get(path))
+            return run > 1 and expected == version(receipts.read(f"r{run - 1}")[1]["written"].get(path))
         if run > 1:
-            fields = load_revision(f"r{run - 1}")
+            fields = receipts.read(f"r{run - 1}")[1]
     return False

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -55,7 +54,7 @@ from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Selectio
 from ._scene_identity import SceneClaims, identity_evidence
 from .authored_refs import updated_evidence
 from ._receipts import (
-    PAGE_KIND, PAGE_NAME, RECEIPT_ENTITY, RECEIPT_KIND, RECEIPT_SCHEMA, logical_payload, receipt_records, unavailable,
+    RECEIPT_ENTITY, RECEIPT_KIND, RECEIPT_SCHEMA, ReceiptHistory, receipt_records, unavailable,
 )
 
 #: the ``format`` a V0.2.1 scene's transcript pages name in their origin (036)
@@ -171,26 +170,9 @@ def _current_receipt(store: LibraryStore, archive_id: str) -> Receipts:
         return Receipts(0, {}, None, None)
     if isinstance(found, str):
         raise ImportRefused(f"the receipts of {archive_id} cannot be read ({found})", "receipt_unavailable")
-    if found.manifest.extra.get(MARKER) != {"archive_id": archive_id, "receipts": True}:
-        raise ImportRefused(f"{source} exists but holds no import receipts", "receipt_unavailable")
-    declared = found.manifest.heads.get(f"{RECEIPT_KIND}/{RECEIPT_ENTITY}", "")
-    if not re.fullmatch(r"r[1-9][0-9]*", declared):
-        raise unavailable()
-    run = int(declared[1:])
-    entities = store.source_entities(source)
-    for revision in entities.get((RECEIPT_KIND, RECEIPT_ENTITY), ()):
-        if not re.fullmatch(r"r[1-9][0-9]*", revision) or int(revision[1:]) > run:
-            raise unavailable()
-    for kind, entity in entities:
-        if kind == PAGE_KIND:
-            match = PAGE_NAME.fullmatch(entity)
-            if not match or int(match[1]) > run:
-                raise unavailable()
-    head = store.check_definition(SourceRef(source, RECEIPT_KIND, RECEIPT_ENTITY, declared))
-    if not isinstance(head, StoredDefinition):
-        raise ImportRefused(f"the receipts of {archive_id} cannot be read ({head})", "receipt_unavailable")
-    fields = logical_payload(store, head)
-    return Receipts(run, dict(fields["written"]), found.etag, head.etag, thaw(fields["mapping"]),
+    receipts = ReceiptHistory(archive_id, found.manifest, store.source_entities(source), store.check_definition)
+    head, fields = receipts.read(receipts.head)
+    return Receipts(receipts.run, dict(fields["written"]), found.etag, head.etag, thaw(fields["mapping"]),
                     dict(fields.get("desired", {})), _report_of(fields))
 
 
@@ -283,6 +265,7 @@ class ImportPlan:
     digests: dict[str, str] = field(default_factory=dict)  # this run's writes: path -> desired digest
     relied_scopes: dict[str, str] = field(default_factory=dict)  # existing campaign -> scope its writes need
     bound: dict[str, set[InstanceRef]] = field(default_factory=dict)  # campaign -> actors this run's new chats bind
+    readmissions: dict[ChatRef, str] = field(default_factory=dict)
     history_expected: dict[str, str] = field(default_factory=dict)
     scene_mapping: dict[ChatRef, dict] = field(default_factory=dict)
     scene_claims: SceneClaims = field(init=False)

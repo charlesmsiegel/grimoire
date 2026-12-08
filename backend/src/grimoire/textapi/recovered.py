@@ -80,10 +80,24 @@ def summary(history, etag, *, playable=False):
                       "availability": entry.availability} for entry in history.appearances]}
 
 
-def pending_scene(history, etag):
+def presented_history(store, history, current):
+    from grimoire.history_cast import CastRefused, verify_identity, witnessed_history
+
+    try:
+        witness = verify_identity(store.load(), history, current)
+        history = witnessed_history(history, witness)
+        if history.future and history.future.get("admission") != witness:
+            history = replace(history, future=None)
+    except CastRefused as error:
+        return history, {"code": error.reason, "detail": str(error)}
+    return history, None
+
+
+def pending_scene(history, etag, problem=None):
+    problems = [problem] if problem else []
     return {"chat": str(history.ref), "label": history.label, "scope": {"campaign": history.ref.campaign_id},
             "launch": None, "persona": None, "cast": [], "history": [], "turns": [], "drafts": [], "set_aside": [],
-            "fork": None, "problems": [{"code": history.status, "detail": ""}],
+            "fork": None, "problems": [{"code": history.status, "detail": ""}, *problems],
             "state": {"waiting": "history", "seated": False, "open_turn": None, "keepable": [], "unscreened": [],
                       "conflicted_turns": [], "conflicts": []}, "recovered_history": summary(history, etag)}
 

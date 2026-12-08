@@ -374,8 +374,11 @@ class TextApi:
             history, current = found
             if current.record.owner != self.owner:
                 raise ApiRefused("not_owner", "This history belongs to another owner.")
-            if current.record.schema == recovered.RECOVERED_CHAT_SCHEMA and history.future is None:
-                return recovered.pending_scene(history, current.etag)
+            if current.record.schema == recovered.RECOVERED_CHAT_SCHEMA:
+                history, identity_problem = recovered.presented_history(self.store, history, current)
+                found = history, current
+                if history.future is None or identity_problem:
+                    return recovered.pending_scene(history, current.etag, identity_problem)
         try:
             scene = self.runner.open(chat)
         except SceneRefused as error:
