@@ -86,7 +86,7 @@ def _map_record(mapper, row, source, campaign):
     else:
         schema = ENTITY_SCHEMA
         description = body
-        if policy["audience"] != "common" or policy["activation"] != "none":
+        if campaign or policy["audience"] != "common" or policy["activation"] != "none":
             policy["authored_description"] = body
             description = ""
         traits = FacetSet((Spatial(),)) if kind == "location" else FacetSet(())
@@ -98,12 +98,16 @@ def _map_record(mapper, row, source, campaign):
                                      for ref in row.get("refs", ())], "legacy_id": legacy}
     if campaign:
         mapper.out.sources.setdefault(source, {"title": _display(f"{campaign.title} cast", campaign.v1_id),
-                                               "legacy_id": campaign.legacy_id, "campaign_id": campaign.campaign_id,
+                                               "legacy_id": mapper.legacy(f"campaigns/{campaign.v1_id}"),
+                                               "campaign_id": campaign.campaign_id,
                                                "links": []})
     mapper.out.definitions[ref] = Definition(ref, legacy, {"name": name, "payload": payload, "schema": schema})
     if policy["audience"] != "common" or policy["activation"] == "pending" or policy["gates"]:
         mapper.out.not_imported.append({"legacy_id": legacy, "family": family, "reason": "authored_runtime_pending",
                                         "audience": policy["audience"], "activation": policy["activation"],
                                         "gates": policy["gates"]})
+    if campaign and kind != "scenario":
+        mapper.out.not_imported.append({"legacy_id": legacy, "family": family,
+                                        "reason": "campaign_authored_context_pending"})
     if "![" in body or meta.get("sd_prompt"):
         mapper.out.not_imported.append({"legacy_id": legacy, "family": family, "reason": "authored_art_pending"})

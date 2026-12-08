@@ -525,6 +525,7 @@ class ImportPlan:
         for path in self.receipts.written:
             prior_by_entity.setdefault(path.rpartition("/")[0], []).append(path)
         occupied = {}
+        absent_verdict = {}
         for ref, item in sorted(self.desired.definitions.items(), key=lambda pair: str(pair[0])):
             if ref.source not in sources:
                 continue
@@ -535,9 +536,14 @@ class ImportPlan:
             path = _path_of(ref)
             entity = path.rsplit("/", 1)[0] + "/"
             earlier = sorted(p for p in prior_by_entity.get(entity[:-1], ()) if p != path)
-            if "v1_record" in item.envelope_parts.get("payload", {}) and path not in self.receipts.written:
+            authored = "v1_record" in item.envelope_parts.get("payload", {})
+            if authored and path not in self.receipts.written:
                 if ref.source not in occupied:
-                    occupied[ref.source] = {eid for _, eid in self.store.source_entities(ref.source)}
+                    ids = {eid for _, eid in self.store.source_entities(ref.source)}
+                    source = self.store.check_source(ref.source)
+                    if not isinstance(source, str):
+                        ids.update(key.partition("/")[2] for key in source.manifest.heads)
+                    occupied[ref.source] = ids
                 if ref.entity_id in occupied[ref.source]:
                     self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
                     self._unresolve(item.legacy_id, "entity_id_occupied", str(ref.unpinned()))
@@ -548,7 +554,14 @@ class ImportPlan:
                 self._unresolve(item.legacy_id, "entity_removed", earlier[-1])
                 continue
             if path not in self.receipts.written:
-                existing = self.store.check_definition(ref.unpinned())
+                # For an unused id, resolution depends only on admission of the source. Verify
+                # it once under the enclosing read pass; the transaction rechecks id uniqueness.
+                if authored:
+                    if ref.source not in absent_verdict:
+                        absent_verdict[ref.source] = self.store.check_definition(ref.unpinned())
+                    existing = absent_verdict[ref.source]
+                else:
+                    existing = self.store.check_definition(ref.unpinned())
                 if isinstance(existing, StoredDefinition) and existing.ref != ref:
                     # another revision would leave the entity with two and no head: load() drops it
                     self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")

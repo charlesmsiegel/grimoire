@@ -6,6 +6,8 @@ from grimoire.store import LibraryStore, RecordEnvelope
 from store_helpers import OWNER, authorizer
 from grimoire.import_v1 import Selection
 from grimoire.import_v1 import _authored_records
+from grimoire.import_v1._plan import ImportPlan
+from v1_fixture import CAMPAIGN, card, frontmatter, write
 from import_fixtures import Env
 from image_fixtures import handle
 
@@ -63,7 +65,17 @@ def test_upgrade_keeps_actor_pins_and_refuses_foreign_cross_kind_and_skips(tmp_p
     selection = Selection({"saltmarch": "custom:coast"})
     with monkeypatch.context() as patch:
         patch.setattr(_authored_records, "map_records", lambda mapper: None)
-        before = env.plan(selection).apply().review["mapping"]["definitions"]
+        mapping = ImportPlan._mapping
+
+        def previous_format(plan):
+            result = mapping(plan)
+            del result["records"]
+            return result
+
+        patch.setattr(ImportPlan, "_mapping", previous_format)
+        first = env.plan(selection).apply()
+        assert "records" not in env.store.read(first.receipt).envelope.payload["mapping"]
+        before = first.review["mapping"]["definitions"]
     previous = {row["ref"]: env.store.read(SourceRef.parse(row["ref"])).etag for row in before}
     migrated = env.plan(selection).review()["mapping"]["records"]
     claimed, declined = migrated[:2]
@@ -79,6 +91,30 @@ def test_upgrade_keeps_actor_pins_and_refuses_foreign_cross_kind_and_skips(tmp_p
         r["legacy_id"] for r in reviewed["mapping"]["records"])
     assert all(SourceRef.parse(r["ref"]).source == "custom:coast" for r in reviewed["mapping"]["records"])
     assert all(env.store.read(SourceRef.parse(ref)).etag == digest for ref, digest in previous.items())
+    env.store.close()
+
+
+def test_flat_campaign_keeps_its_cast_source_identity_when_a_local_actor_arrives(tmp_path):
+    env = Env(tmp_path)
+    path = f"{CAMPAIGN}/locations/stone-harbour.md"
+    write(env.v1, path, "Owner's harbour.\n")
+    env.rescan()
+    first = env.plan().apply().review
+    row = next(r for r in first["mapping"]["records"] if r["legacy_id"].endswith(path))
+    ref = SourceRef.parse(row["ref"])
+    source = next(r for r in first["mapping"]["sources"] if r["source"] == ref.source)
+    assert source["legacy_id"] == f"v1:fixture:{CAMPAIGN}"
+    payload = env.store.read(ref).envelope.payload
+    assert not payload.get("description")
+    assert payload["v1_access"]["authored_description"] == "Owner's harbour.\n"
+    write(env.v1, f"{CAMPAIGN}/characters/clerk/character.md",
+          frontmatter([("name", "Clerk"), ("default_version", "default")]))
+    write(env.v1, f"{CAMPAIGN}/characters/clerk/default.json", card("Clerk"))
+    env.rescan()
+    again = env.plan().apply().review
+    assert any(r["legacy_id"].endswith("/clerk/default.json") and SourceRef.parse(r["ref"]).source == ref.source
+               for r in again["mapping"]["definitions"])
+    assert row in again["mapping"]["records"]
     env.store.close()
 
 
