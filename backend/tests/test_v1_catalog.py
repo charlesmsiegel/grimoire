@@ -45,6 +45,25 @@ def test_campaign_preview_rechecks_parent_header_for_an_unplayed_local_version(f
     assert caught.value.reason == "source_changed"
 
 
+def test_catalog_refresh_and_whole_library_preview_tolerate_git_updates(fixture, monkeypatch):
+    env, catalog = fixture
+    admin = env.v1 / ".git"
+    admin.mkdir()
+    fetch_head = admin / "FETCH_HEAD"
+    fetch_head.write_bytes(b"first revision")
+    verify = Snapshot.verify_unchanged
+
+    def update_git_and_verify(snapshot):
+        with fetch_head.open("ab") as stream:
+            stream.write(b"another revision")
+        verify(snapshot)
+
+    monkeypatch.setattr(Snapshot, "verify_unchanged", update_git_and_verify)
+    view = catalog.refresh(env.v1, ARCHIVE)
+    assert view["status"] == "ready_for_review"
+    assert preview(catalog, view["generation"], whole_library=True).preview()
+
+
 def test_catalog_reopens_offline_and_detects_forgery(fixture, monkeypatch):
     env, catalog = fixture
     view = catalog.refresh(env.v1, ARCHIVE)
