@@ -136,6 +136,12 @@ def _has_archive_evidence(store: LibraryStore, archive_id: str) -> bool:
             return isinstance(marker, Mapping) and marker.get("archive_id") == archive_id
         schema, slot = slots[kind]
         actual = envelope.extra.get("schema") if isinstance(envelope, RecordEnvelope) else envelope.schema
+        if kind == "definition" and isinstance(envelope.payload, Mapping) and "v1_record" in envelope.payload:
+            origin = envelope.payload["v1_record"]
+            try:
+                return isinstance(origin, Mapping) and LegacyId.parse(origin.get("legacy_id")).archive_id == archive_id
+            except ValueError:
+                return False
         if actual != schema or not isinstance(envelope.payload, Mapping):
             return False
         marker = envelope.payload.get(slot)
@@ -515,6 +521,10 @@ class ImportPlan:
         return self._usable("/".join(manifest_parts(source)))
 
     def plan_definitions(self, sources: Mapping[str, dict]) -> None:
+        prior_by_entity = {}
+        for path in self.receipts.written:
+            prior_by_entity.setdefault(path.rpartition("/")[0], []).append(path)
+        occupied = {}
         for ref, item in sorted(self.desired.definitions.items(), key=lambda pair: str(pair[0])):
             if ref.source not in sources:
                 continue
@@ -524,7 +534,14 @@ class ImportPlan:
             envelope = self._definition_envelope(item)
             path = _path_of(ref)
             entity = path.rsplit("/", 1)[0] + "/"
-            earlier = sorted(p for p in self.receipts.written if p.startswith(entity) and p != path)
+            earlier = sorted(p for p in prior_by_entity.get(entity[:-1], ()) if p != path)
+            if "v1_record" in item.envelope_parts.get("payload", {}) and path not in self.receipts.written:
+                if ref.source not in occupied:
+                    occupied[ref.source] = {eid for _, eid in self.store.source_entities(ref.source)}
+                if ref.entity_id in occupied[ref.source]:
+                    self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
+                    self._unresolve(item.legacy_id, "entity_id_occupied", str(ref.unpinned()))
+                    continue
             if path not in self.receipts.written and earlier and not self._any_present(earlier, item.legacy_id):
                 for old in earlier:  # deleted in V2 since: a new V1 revision never brings the entity back
                     self.targets.setdefault(old, _Target(old, "definition", item.legacy_id, REMOVED))
@@ -558,6 +575,9 @@ class ImportPlan:
         return False
 
     def _definition_envelope(self, item: Definition) -> RecordEnvelope:
+        if "payload" in item.envelope_parts:
+            return RecordEnvelope(item.ref, item.envelope_parts["payload"], name=item.envelope_parts["name"],
+                                  owner=self.owner, extra={"schema": item.envelope_parts["schema"]})
         definition = item.envelope_parts["definition"]
         return RecordEnvelope(item.ref, definition_to_payload(definition), name=item.envelope_parts["name"],
                               owner=self.owner, extra={"schema": ENTITY_SCHEMA})
@@ -999,7 +1019,9 @@ class ImportPlan:
         usable = self._usable
         desired = self.desired
         definitions = [{"legacy_id": d.legacy_id, "ref": str(ref)} for ref, d in desired.definitions.items()
-                       if usable(_path_of(ref))]
+                       if "definition" in d.envelope_parts and usable(_path_of(ref))]
+        records = [{"legacy_id": d.legacy_id, "ref": str(ref)} for ref, d in desired.definitions.items()
+                   if "v1_record" in d.envelope_parts.get("payload", {}) and usable(_path_of(ref))]
         sources = [{"legacy_id": info["legacy_id"], "source": source} for source, info in desired.sources.items()
                    if self._source_usable(source)]
         campaigns, actors, scenes = [], [], []
@@ -1023,7 +1045,7 @@ class ImportPlan:
         placements = [{"legacy_id": p.legacy_id, "ref": str(PlacementRef(p.subject, p.slot)),
                        "mode": p.placement.mode} for p in desired.placings
                       if usable(_path_of(PlacementRef(p.subject, p.slot))) and id(p) in self._placed]
-        return {"sources": sources, "definitions": definitions, "campaigns": campaigns, "actors": actors, "scenes": scenes,
+        return {"sources": sources, "definitions": definitions, "records": records, "campaigns": campaigns, "actors": actors, "scenes": scenes,
                 "images": images, "placements": placements}
 
     def finish(self, manifest: Mapping) -> None:

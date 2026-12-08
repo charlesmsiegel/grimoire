@@ -508,7 +508,11 @@ class _Mapper:
         return sorted(links, key=lambda link: (link["subject"], link["object"]))
 
     def not_imported(self) -> None:
+        from ._authored_records import KINDS
+
         for row in self.m["identity_candidates"]["definitions"]:
+            if row["family"] in KINDS:
+                continue
             if "reviewed_definition_paths" in self.m and row["path"] not in self.m["reviewed_definition_paths"]:
                 continue
             if row["family"] in (*ACTOR_FAMILIES, "world") or row.get("status") == "campaign_copy":
@@ -1142,6 +1146,8 @@ def desired_state(manifest: Mapping, selection: Selection, read: Callable[[str],
     mapper.links()
     mapper.not_imported()
     mapper.campaigns()
+    from ._authored_records import map_records
+    map_records(mapper)
     if selection.standalone:
         from ._standalone import map_standalone
         map_standalone(mapper)
