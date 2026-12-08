@@ -203,6 +203,9 @@ def test_the_version_which_a_world_backed_appearance_actually_played(env, parent
         assert [b.ref for b in captured.chat.active_bindings() if b.actor == MARA_ACTOR] == [ref]
     else:
         assert blockers == {(f"{CAMPAIGN}/scenes/{SID}.md", "characters/mara")}
-        assert MARA_ACTOR not in view.instances and not plan.review()["mapping"]["scenes"]
+        assert MARA_ACTOR not in view.instances
+        recovered, = plan.review()["mapping"]["scenes"]
+        assert recovered["history_status"] == "cast_review_required" and not recovered["cast"]
+        assert view.chats[ChatRef.parse(recovered["chat"])].record.schema == "grimoire.v1-recovered-chat/1"
         if parent == "malformed":
             assert local in refs  # usable authored text survives its failed binding

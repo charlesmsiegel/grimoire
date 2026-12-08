@@ -187,7 +187,7 @@ def publish(plan, scene, ordinary, desired, incomplete):
                 plan._unresolve(scene.legacy_id, "v1_changed", path)
                 return
             # A repair or authored change is local V2 state. Never reconstruct it from V1.
-            if (prior_history.status != "complete" and history.status == "complete"):
+            if prior_history.status != "complete" and history.status == "complete" and not incomplete:
                 plan._unresolve(scene.legacy_id, "cast_not_bound", str(scene.ref))
             if stored.schema == CHAT_SCHEMA:
                 plan._cast_bound(scene.ref, scene.legacy_id, scene.cast)
