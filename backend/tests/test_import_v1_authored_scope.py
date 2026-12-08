@@ -448,3 +448,40 @@ def test_manually_kept_overlay_head_does_not_reactivate_prior_clear_revision(fix
     assert read_receipts(env.store, ARCHIVE).report["source_components"][clear.source]["overlay_review"] == {
         "ref": str(next_ref), "admitted": False}
     assert not greeting_evidence(env.store, wharf, None)
+
+
+def test_inherited_group_selects_leader_before_alias_severance(fixture):
+    from grimoire.core.identity import SourceRef
+    from grimoire.import_v1.authored_scope import campaign_authored_records
+    from v1_fixture import frontmatter
+
+    env, catalog = fixture
+    leader = "items:rope, characters:MARA, pcs:winifred"
+    group = frontmatter([("leader", leader), ("members", "characters:MARA, pcs:winifred, pcs:winifred, items:rope")],
+                        "Harbor watch.")
+    write(env.v1, "worlds/saltmarch/groups/watch.md", group)
+    write(env.v1, f"{CAMPAIGN}/groups/local-watch.md", group)
+    write(env.v1, f"{CAMPAIGN}/detached.json", '["characters/mara"]')
+    write(env.v1, "campaigns/other-watch/campaign.md",
+          frontmatter([("world", "saltmarch"), ("world_copy", "overlay")]))
+    actor_dir = env.v1 / "worlds/saltmarch/characters"
+    if (actor_dir / "MARA").exists():
+        assert (actor_dir / "MARA").samefile(actor_dir / "mara")
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    preview(catalog, gen, campaigns=[CAMPAIGN_ID, "other-watch"], parent_policy="whole").apply()
+    env.v1.rename(env.v1.with_name("offline"))
+
+    def actor_slots(cid, rid):
+        row = next(r for r in campaign_authored_records(env.store, cid) if r["family"] == "groups" and r["id"] == rid)
+        return row, [(r["field"], r["target"]) for r in row["refs"] if r["field"] in ("leader", "members")]
+
+    inherited, detached = actor_slots(CAMPAIGN_ID, "watch")
+    assert inherited["inherited"] and detached == [("members", "pcs:winifred")]
+    _, ordinary = actor_slots("other-watch", "watch")
+    assert ordinary == [("leader", "characters:MARA"), ("members", "characters:MARA"), ("members", "pcs:winifred")]
+    local, local_refs = actor_slots(CAMPAIGN_ID, "local-watch")
+    assert not local["inherited"] and ("members", "characters:MARA") in local_refs
+    for row in [inherited, local]:
+        stored = env.store.read(SourceRef.parse(row["ref"])).envelope.payload["v1_record"]
+        assert stored["frontmatter"]["leader"] == leader
+        assert stored["text"] == group

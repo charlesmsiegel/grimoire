@@ -4,7 +4,9 @@ from functools import cache
 
 from grimoire.chats import scope_from_payload
 from grimoire.core.identity import LegacyId, ScopeRef, SourceRef
+from grimoire.migrate_v1._text import safe_id, split_list
 from grimoire.store import StoredDefinition, StoreError
+from grimoire.store.layout import name_key
 
 from ._authored_overlay import ENTITY, KIND, SCHEMA, plot_gate
 from ._map import ImportRefused, MARKER, revision_of
@@ -96,6 +98,30 @@ def campaign_authored_records(store, campaign_id):
         raise ImportRefused("The campaign scope or its import evidence is unreadable.", "campaign_unavailable") from error
 
 
+def _inherited_group_refs(refs, severed):
+    """Choose the V1 display slots before removing detached actor identities."""
+    seen = set()
+    for ref in refs:
+        field = ref["field"]
+        if field not in ("members", "leader"):
+            yield ref
+            continue
+        for token in split_list(ref["target"]):
+            kind, _, aid = token.partition(":")
+            if kind not in ("characters", "pcs") or not safe_id(aid) or aid.splitlines() != [aid]:
+                continue
+            # V1 keeps members in first-seen order and has a single active Leader slot.
+            slot = (field, token if field == "members" else None)
+            if slot in seen:
+                continue
+            seen.add(slot)
+            # A portable snapshot cannot prove that two native case aliases are distinct.
+            if name_key(f"{kind}/{aid}") in severed:
+                continue
+            # An older inventory may attest only the original comma-separated Leader line.
+            yield ref if token == ref["target"] else {**ref, "target": token, "status": "unverified"}
+
+
 def _campaign_records(store, campaign_id):
     with store.read_pass():
         scope = _scope(store, campaign_id)
@@ -120,7 +146,7 @@ def _campaign_records(store, campaign_id):
                 roots.append((world, parent, True))
         local = set(overlay["local"])
         hidden = local | set(overlay["detached"]) | set(overlay["deleted"])
-        severed = set(overlay["detached"])
+        severed = {name_key(coord) for coord in overlay["detached"]}
         for target, root, inherited in roots:
             for head, record in _records(store, receipts, target, root):
                 family, rid = record["family"], record["id"]
@@ -129,8 +155,7 @@ def _campaign_records(store, campaign_id):
                     continue
                 refs = observed_refs(record, head.ref, receipts)
                 if inherited and family == "groups":
-                    refs = [r for r in refs if r["field"] not in ("members", "leader")
-                            or r["target"].replace(":", "/", 1) not in severed]
+                    refs = list(_inherited_group_refs(refs, severed))
                 rows.append({"family": family, "id": rid, "name": head.name, "ref": str(head.ref),
                              "inherited": inherited, "refs": refs})
         return sorted(rows, key=lambda r: (r["inherited"], r["family"], r["id"]))
