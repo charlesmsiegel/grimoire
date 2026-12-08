@@ -1,14 +1,16 @@
 """Units of the V0.2.1 inventory: V1 text rules, transcript roles, the walker and purity."""
 
+import errno
 import hashlib
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 import purity
 from grimoire.migrate_v1 import _scenes, _text
-from grimoire.migrate_v1._fs import Snapshot, SourceChanged
+from grimoire.migrate_v1._fs import Entry, Snapshot, SourceChanged
 from grimoire.migrate_v1._layout import classify
 
 # ---- V1 text rules ---------------------------------------------------------------------------
@@ -153,10 +155,47 @@ def test_a_file_replaced_after_the_walk_is_never_returned(tmp_path, path_walk):
         target = root / "worlds" / "w" / "world.md"
         target.unlink()
         target.write_text("---\nname: Swapped\n---\n", encoding="utf-8")
-        with pytest.raises(SourceChanged):
+        with pytest.raises(SourceChanged) as changed:
             snap.read("worlds/w/world.md")
+        assert "worlds/w/world.md" in changed.value.diagnostic
+        assert "read" in changed.value.diagnostic
     finally:
         snap.close()
+
+
+def test_snapshot_change_evidence_is_bounded_and_preserves_the_comparison(monkeypatch):
+    layout = classify(("config.md",), False)
+    entry = Entry("config.md", "file", layout, "interpreted", (1, 2), ("file", 10, 3, 4, 2, 1),
+                  size=10, sha256="synthetic-digest")
+    before = Snapshot("hidden-root")
+    after = Snapshot("hidden-root")
+    for name in ("b-time", "c-type", "d-stamp-size", "e-identity", "f-digest", "g-removed"):
+        before.entries[name] = replace(entry, path=name)
+    before.entries["d-stamp-size"].size = None
+    after.entries = {name: replace(old) for name, old in before.entries.items()}
+    after.entries["b-time"].stamp = ("file", 10, 5, 4, 2, 1)
+    after.entries["c-type"] = replace(before.entries["c-type"], kind="other", disposition="unreadable", stamp=())
+    after.entries["d-stamp-size"].stamp = ("file", 11, 3, 4, 2, 1)
+    after.entries["e-identity"].stamp = ("file", 10, 3, 4, 12, 1)
+    after.entries["f-digest"].sha256 = None
+    del after.entries["g-removed"]
+    unusual = "a-new\n\x1b\u202e\udcff" + "z" * 500 + ".md"
+    for name in ("z-third", unusual, "z-second", "z-first"):
+        after.entries[name] = replace(entry, path=name)
+    after._root_identity = (1, 99)
+    monkeypatch.setattr(Snapshot, "take", lambda *args, **kwargs: after)
+    with pytest.raises(SourceChanged, match="the source changed during the scan") as changed:
+        before.verify_unchanged()
+    evidence = changed.value.diagnostic
+    assert "root identity" in evidence and "10 differing entries" in evidence and "2 more" in evidence
+    assert len(evidence.splitlines()) == 1 and "\x1b" not in evidence and "\u202e" not in evidence
+    assert "synthetic-digest" not in evidence and "hidden-root" not in evidence and "z" * 200 not in evidence
+    assert "z-first" in evidence and "z-second" not in evidence and "z-third" not in evidence
+    for name, kind in (("a-new", "added"), ("b-time", "timestamp"), ("c-type", "type"),
+                       ("c-type", "disposition"), ("d-stamp-size", "size"), ("e-identity", "identity"),
+                       ("f-digest", "digest availability"), ("g-removed", "removed")):
+        sample = next(sample for sample in evidence.split("; ") if name in sample)
+        assert kind in sample
 
 
 def test_a_directory_swapped_for_a_link_is_never_entered(tmp_path):
@@ -173,6 +212,21 @@ def test_a_directory_swapped_for_a_link_is_never_entered(tmp_path):
             snap.read("worlds/w/world.md")
     finally:
         snap.close()
+
+
+def test_parent_open_failure_identifies_the_component_it_tried_to_open(monkeypatch):
+    snap = Snapshot("private-root", _root_fd=123)
+
+    def missing(component, *args, **kwargs):
+        assert component == "worlds"
+        raise FileNotFoundError(errno.ENOENT, "private OS detail")
+
+    monkeypatch.setattr(os, "open", missing)
+    with pytest.raises(SourceChanged) as changed:
+        snap._open_dir(("worlds", "example", "characters"))
+    assert str(changed.value) == "worlds/example/characters changed during the scan"
+    assert "'worlds'" in changed.value.diagnostic and "ENOENT" in changed.value.diagnostic
+    assert "characters" not in changed.value.diagnostic and "private" not in changed.value.diagnostic
 
 
 # ---- purity of the pure modules --------------------------------------------------------------

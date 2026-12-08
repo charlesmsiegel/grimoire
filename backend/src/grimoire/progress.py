@@ -1,4 +1,4 @@
-"""Ephemeral terminal activity. Callers supply fixed labels and counts, never request or library data."""
+"""Ephemeral terminal activity. V1 catalog changes can include bounded, escaped source-relative filenames."""
 
 from __future__ import annotations
 

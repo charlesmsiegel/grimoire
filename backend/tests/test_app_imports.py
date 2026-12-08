@@ -27,6 +27,7 @@ from grimoire.app.pages import load_pages
 from grimoire.app.server import STATIC
 from grimoire.changesets import encode as encode_changeset
 from grimoire.changesetstore import ChangeSetLibrary
+from grimoire.migrate_v1._fs import Snapshot
 from grimoire.textapi import ApiRefused
 from png_fixtures import png, png_card
 from import_fixtures import ARCHIVE, build_two_npc_library
@@ -105,6 +106,57 @@ def import_request(tmp_path, capsys):
             return body, capsys.readouterr().err
 
         yield call
+
+
+def test_catalog_refresh_logs_the_changed_filename_and_reason(import_request, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    source = tmp_path / "private-source-root"
+    (source / "worlds").mkdir(parents=True)
+    record = source / "config.md"
+    record.write_text("before", encoding="utf-8")
+    verify = Snapshot.verify_unchanged
+
+    def change_then_verify(snapshot):
+        record.write_text("private changed contents", encoding="utf-8")
+        verify(snapshot)
+
+    args = {"source": str(source), "archive_id": "private-archive"}
+    with monkeypatch.context() as patch:
+        patch.setattr(Snapshot, "verify_unchanged", change_then_verify)
+        body, console = import_request("v1_catalog_refresh", status=409, **args)
+    assert body["error"] == "source_changed" and "config.md" not in body["message"]
+    evidence, = (line for line in console.splitlines() if "source_changed" in line)
+    assert all(value in evidence for value in ("imports.v1_catalog_refresh", "verification", "1 differing entry",
+                                              "config.md", "content", "size"))
+    assert console.rstrip().endswith("] refused") and len({line.split()[0] for line in console.splitlines()}) == 1
+    assert "private" not in console and str(tmp_path) not in console
+    _, console = import_request("v1_catalog_refresh", **args)
+    assert "config.md" not in console and "source_changed" not in console
+
+
+def test_catalog_refresh_reports_a_binding_change_without_guessing_a_file(import_request, tmp_path, monkeypatch):
+    from grimoire.import_v1 import catalog
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    source = tmp_path / "private-root"
+    (source / "worlds").mkdir(parents=True)
+    original_identity = catalog.identity
+    source_reads = 0
+
+    def changed_identity(path):
+        nonlocal source_reads
+        device, inode = original_identity(path)
+        if path == source:
+            source_reads += 1
+            if source_reads > 1:
+                return device, inode + 1
+        return device, inode
+
+    monkeypatch.setattr(catalog, "identity", changed_identity)
+    body, console = import_request("v1_catalog_refresh", status=409, source=str(source), archive_id="private-archive")
+    assert body["error"] == "source_changed"
+    assert "source_changed" in console and "catalog" in console and "binding" in console
+    assert "private" not in console and console.rstrip().endswith("] refused")
 
 
 def test_v1_terminal_progress_reports_only_the_paths_actually_committed(import_request, tmp_path):
