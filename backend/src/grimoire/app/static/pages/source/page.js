@@ -240,10 +240,12 @@ function sheetTab(ctx, page) {
   const parts = read.effective ? composed(ctx, read) : { top: written(ctx, read), rest: [] };
   const policy = read.payload?.v1_access;
   if (policy) {
-    const notes = [];
+    const notes = read.authored_content_issue ? [read.authored_content_issue] : [];
     if (policy.audience === "owner") notes.push("Only the library owner can read this imported content.");
     if (policy.activation === "pending") notes.push("Its V1 activation conditions await support in play.");
-    if (policy.activation === "literal_keys") notes.push("Play checks literal keys in the current visible post. Earlier-post and recursive activation are pending.");
+    if (!read.authored_content_issue && read.authored_literal_limits?.length) {
+      notes.push("Play checks literal keys in the current visible post. Pending in play: " + read.authored_literal_limits.join(", ") + ".");
+    }
     if (policy.gates?.length) notes.push("Opening conditions pending in play: " + policy.gates.join(", ") + ".");
     else if (read.family === "scenario") notes.push("Play checks this opening against the reviewed plot map for the selected scope.");
     if (notes.length) main.append(ui.notice(notes.join(" ")));

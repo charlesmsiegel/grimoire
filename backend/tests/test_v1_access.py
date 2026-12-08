@@ -92,7 +92,12 @@ def test_secondary_opening_uses_active_campaign_even_with_a_forged_choice(tmp_pa
     write(env.v1, "worlds/saltmarch/greetings/locked.md", "---\nrequires_tags: diver\n---\nA locked gate.")
     write(env.v1, f"{CAMPAIGN}/plotmap.json", '{"earlier":{"leads_to":["dock"]}}')
     env.rescan()
-    rows = env.plan().apply().review["mapping"]["records"]
+    review = env.plan().apply().review
+    rows = review["mapping"]["records"]
+    for scope in ("worlds/saltmarch", CAMPAIGN):
+        omissions = [row for row in review["not_imported"] if row.get("legacy_id", "").endswith(f"{scope}/lore/atoll.md")]
+        assert [row["reason"] for row in omissions] == ["authored_runtime_pending"]
+        assert set(omissions[0]["gates"]) == {"earlier-post key matching", "recursive lore activation"}
     refs = {row["legacy_id"].rsplit("/", 1)[-1]: SourceRef.parse(row["ref"]) for row in rows}
     world_lore = next(SourceRef.parse(row["ref"]) for row in rows
                       if row["legacy_id"].endswith("worlds/saltmarch/lore/atoll.md"))
@@ -141,4 +146,54 @@ def test_secondary_opening_uses_active_campaign_even_with_a_forged_choice(tmp_pa
         prompt = table.harness.prompts()[-1]
         assert "LOCAL-TOKEN" in prompt and "ATOLL-TOKEN" not in prompt
 
+
+def test_unusable_authored_bodies_remain_editable_and_cannot_start_a_chat(tmp_path):
+    from import_fixtures import WINIFRED_REF
+    from scene_fixtures import Table, secure
+    from test_quickstart import quick
+    from v1_fixture import write
+    from grimoire.quickstart import QuickStartRefused, Selection
+
+    env = Env(tmp_path)
+    for path, body in {"lore/long": "x" * 8001, "lore/blank": "", "greetings/spaces": "  \n ",
+                       "greetings/empty": "", "greetings/long": "x" * 20001}.items():
+        write(env.v1, f"worlds/saltmarch/{path}.md", "---\nkeys: chalk\n---\n" + body)
+    env.rescan()
+    review = env.plan().apply().review
+    refs = {row["legacy_id"].split("worlds/saltmarch/")[-1]: SourceRef.parse(row["ref"])
+            for row in review["mapping"]["records"]}
+    pending = {row["legacy_id"].split("worlds/saltmarch/")[-1] for row in review["not_imported"]
+               if row.get("reason") == "authored_runtime_pending" and any("nonblank" in condition for condition in row["gates"])}
+    assert {"lore/long.md", "lore/blank.md", "greetings/long.md", "greetings/spaces.md", "greetings/empty.md"} <= pending
+    api = SourceApi(env.store, authorizer("sources", "campaigns"), owner=OWNER, clock=Clock(), new_id=Ids())
+    lore = refs["lore/long.md"]
+    assert "8000" in api.call("sources.read", {"ref": str(lore)})["authored_content_issue"]
+    assert not read_lorebook(env.store.check_definition(lore).envelope.payload)
+    edited = edit(api, str(lore), "sources.save", fields={"entries": [{"keys": ["chalk"], "content": "x" * 8000}]})
+    assert read_lorebook(env.store.check_definition(SourceRef.parse(edited["ref"])).envelope.payload)
+    assert api.call("sources.read", {"ref": edited["ref"]})["authored_content_issue"] is None
+    short = edit(api, str(refs["greetings/long.md"]), "sources.save",
+                 fields={"openings": [{"id": "opening-1", "text": "x" * 20000}]})
+    assert api.call("sources.read", {"ref": short["ref"]})["authored_content_issue"] is None
+    enlarged = edit(api, short["ref"], "sources.save", fields={"openings": [{"id": "opening-1", "text": "x" * 20001}]})
+    assert "20000" in api.call("sources.read", {"ref": enlarged["ref"]})["authored_content_issue"]
+    refs["edited-long"] = SourceRef.parse(enlarged["ref"])
+    root = env.store.root
+    env.store.close()
+    secure(root)
+    with Table(root) as table:
+        qs = quick(table)
+        before = set(table.store.load().scopes)
+        for name in ("greetings/empty.md", "greetings/spaces.md", "greetings/long.md", "edited-long"):
+            selection = Selection.scenario(refs[name])
+            with pytest.raises(QuickStartRefused):
+                qs.options(selection)
+            for choice in (None, "opening-1"):
+                with pytest.raises(QuickStartRefused):
+                    qs.start(selection, table.player(), persona=WINIFRED_REF, opening=choice)
+        assert set(table.store.load().scopes) == before
+        valid = Selection.scenario(SourceRef.parse(short["ref"]))
+        assert qs.options(valid).default_opening == "opening-1"
+        started = qs.start(valid, table.player(), persona=WINIFRED_REF)
+        assert started.opening.takes[0].lines[0].text == "x" * 20000
 

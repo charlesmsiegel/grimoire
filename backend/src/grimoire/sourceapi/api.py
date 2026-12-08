@@ -9,7 +9,7 @@ Every ref is written in its own string form, so a client hands it back unchanged
 
 from __future__ import annotations
 
-from grimoire.cards.v1_access import imported, owner_projection
+from grimoire.cards.v1_access import content_issue, imported, literal_limits, owner_projection
 
 import re
 import threading
@@ -276,6 +276,12 @@ class SourceApi:
         detail["chats"] = self._linked_chats(ref)
         detail["actions"] = _actions(ref, family, derived, stored.ref == head.ref, detail["composition_error"])
         if isinstance(payload, Mapping) and imported(payload):
+            detail["authored_content_issue"] = content_issue(payload)
+            policy = payload.get("v1_access")
+            record = payload.get("v1_record")
+            meta = record.get("frontmatter") if isinstance(record, Mapping) else None
+            if isinstance(policy, Mapping) and policy.get("activation") == "literal_keys" and isinstance(meta, Mapping):
+                detail["authored_literal_limits"] = literal_limits(meta)
             detail["actions"]["save_raw"] = "Use the structured fields to preserve the imported access policy."
         detail["unavailable"] = UNAVAILABLE
         return detail

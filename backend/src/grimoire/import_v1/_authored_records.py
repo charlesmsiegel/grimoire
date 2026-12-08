@@ -1,7 +1,7 @@
 """Lossless V1 flat authored files in their reviewed native source scopes."""
 
 from grimoire.cards import ENTITY_SCHEMA, LOREBOOK_SCHEMA, SCENARIO_SCHEMA
-from grimoire.cards.v1_access import classify
+from grimoire.cards.v1_access import classify, content_issue, literal_limits
 from grimoire.core.entity import EntityDefinition
 from grimoire.core.entity_codec import definition_to_payload
 from grimoire.core.facets import FacetSet, Spatial
@@ -102,11 +102,17 @@ def _map_record(mapper, row, source, campaign):
                                                "campaign_id": campaign.campaign_id,
                                                "links": []})
     mapper.out.definitions[ref] = Definition(ref, legacy, {"name": name, "payload": payload, "schema": schema})
-    if policy["audience"] != "common" or policy["activation"] == "pending" or policy["gates"]:
+    pending_gates = list(policy["gates"])
+    if policy["activation"] == "literal_keys":
+        pending_gates.extend(literal_limits(meta))
+    issue = content_issue(payload)
+    if issue:
+        pending_gates.append(issue)
+    if policy["audience"] != "common" or policy["activation"] == "pending" or pending_gates:
         mapper.out.not_imported.append({"legacy_id": legacy, "family": family, "reason": "authored_runtime_pending",
                                         "audience": policy["audience"], "activation": policy["activation"],
-                                        "gates": policy["gates"]})
-    if campaign and kind != "scenario":
+                                        "gates": pending_gates})
+    if campaign and schema == ENTITY_SCHEMA:
         mapper.out.not_imported.append({"legacy_id": legacy, "family": family,
                                         "reason": "campaign_authored_context_pending"})
     if "![" in body or meta.get("sd_prompt"):

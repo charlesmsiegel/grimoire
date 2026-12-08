@@ -12,7 +12,7 @@ See docs/QUICKSTART.md.
 
 from __future__ import annotations
 
-from grimoire.cards.v1_access import imported, scenario_openings
+from grimoire.cards.v1_access import content_issue, imported, scenario_openings
 
 from collections.abc import Mapping
 
@@ -338,7 +338,8 @@ class QuickStart:
             from grimoire.import_v1.authored_scope import greeting_evidence
             openings = scenario_openings(payload, lambda: greeting_evidence(self.store, launch, None))
             if not openings:
-                raise QuickStartRefused("opening_pending", "The imported opening needs reviewed map, cast or gate evidence")
+                raise QuickStartRefused("opening_pending", content_issue(payload) or
+                                        "The imported opening needs reviewed map, cast or gate evidence")
             payload = {"openings": openings}
         if selection.kind != "bundle":
             return (launch,), payload

@@ -1,7 +1,8 @@
 """Access policy shared by the V1 mapper and native record readers."""
 from collections.abc import Mapping
 
-from grimoire.context import MAX_KEYS, valid_key
+from grimoire.context import MAX_ENTRIES, MAX_ENTRY_TEXT, MAX_KEYS, safe_text, valid_key
+from grimoire.scene.model import MAX_TEXT as MAX_SCENE_LINE_TEXT
 
 
 def classify(family, frontmatter):
@@ -66,12 +67,44 @@ def policy_matches(payload):
                and list(policy[key]) == value) for key, value in expected.items())
 
 
+def literal_limits(meta):
+    """Only a positively matched current seed is available to V2's native V1 lore reader."""
+    limits = ["earlier-post key matching"]
+    if meta.get("recursion") != "none":
+        limits.append("recursive lore activation")
+    return limits
+
+
+def content_issue(payload):
+    """Explain why the current owner-editable body cannot be used by its native play reader."""
+    policy = payload.get("v1_access")
+    if not isinstance(policy, Mapping):
+        return None
+    if "authored_entries" in policy:
+        entries = policy["authored_entries"]
+        if not isinstance(entries, (list, tuple)) or not 0 < len(entries) <= MAX_ENTRIES:
+            return "The lorebook needs between 1 and " + str(MAX_ENTRIES) + " entries."
+        for entry in entries:
+            text = entry.get("content") if isinstance(entry, Mapping) else None
+            if not safe_text(text, MAX_ENTRY_TEXT):
+                return f"Lore needs nonblank, safe text of at most {MAX_ENTRY_TEXT} characters per entry."
+    if "authored_openings" in policy:
+        openings = policy["authored_openings"]
+        if not isinstance(openings, (list, tuple)) or not openings:
+            return "The scenario needs an opening."
+        for opening in openings:
+            if not isinstance(opening, Mapping) or not isinstance(opening.get("id"), str) or not opening["id"]:
+                return "Each opening needs an id."
+            if not safe_text(opening.get("text"), MAX_SCENE_LINE_TEXT):
+                return f"Openings need nonblank, safe text of at most {MAX_SCENE_LINE_TEXT} characters."
+    return None
+
+
 def scenario_openings(payload, evidence):
     if not imported(payload):
         return payload.get("openings")
     policy = payload.get("v1_access")
     if (policy_matches(payload) and payload["v1_record"].get("family") == "greetings"
-            and policy["audience"] == "common" and not policy["gates"] and evidence()):
+            and policy["audience"] == "common" and not policy["gates"] and not content_issue(payload) and evidence()):
         return policy.get("authored_openings")
     return ()
-
