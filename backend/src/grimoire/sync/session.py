@@ -17,7 +17,6 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 from grimoire.core.identity import ImageRef, InstanceRef, SourceRef
-from grimoire.history_original import missing_original_dependency
 from grimoire.security import Permission
 from grimoire.store import (
     BlobCorrupt, CrossDevice, ImmutableImage, ImmutableRevision, InstanceIdConflict, InvalidEnvelope, InvalidSourceState,
@@ -33,6 +32,7 @@ from grimoire.store.replica import (
 )
 
 from . import bookkeeping, deletion, keeps as kept_record, knowledge as merge, units as ledger_units, semantic
+from . import history as scene_history
 from .art import art_needs, art_unmet
 from .decide import archive_candidate, decide, derive_base
 from .documents import ArchiveView, KeepsView, PendingView, parse_keeps, syncable
@@ -296,6 +296,7 @@ def _plan(left: LibraryStore, right: LibraryStore, handles: Mapping[str, object]
     _group_knowledge(plan)
     for device in pair:
         _admit_deletes(plan, device, [p for p in doomed[device] if p not in plan.held])
+    _check_agreed_history(plan)
     for device in pair:
         _plan_keeps(plan, device)
     for device in pair:  # the whole planned commit, once: interactions between units are caught here
@@ -309,6 +310,23 @@ def _plan(left: LibraryStore, right: LibraryStore, handles: Mapping[str, object]
             if error is not None:
                 raise SyncInterrupted(f"the planned writes for {device} conflict with each other: {error}")
     return plan
+
+
+def _check_agreed_history(plan: SyncPlan) -> None:
+    """Matching chat or original-index bytes cannot certify missing or corrupt children."""
+    anchors = {path for path in plan.agreed if "/chats/" in path or "/scene-file/" in path}
+    if not anchors:
+        return
+    for device in plan.devices:
+        updates = {copy.path: copy.data for copy in plan.copies[device] if copy.data is not None}
+        removed = {d.path for d in plan.deletes[device]}
+        errors = scene_history.invalid_changes(plan.scans[device].files, updates, removed, inspect=anchors)
+        for path in anchors.intersection(errors):
+            plan.conflicts.setdefault(path, Conflict(path, "head_dependency", errors[path]))
+            plan.agreed.discard(path)
+            plan.held.add(path)
+        if len(plan.agreed) == len(plan.paths):
+            break  # Every path agrees, so the other device has the same inputs.
 
 
 def _check_archive_size(pair: tuple[str, str], paths: tuple[str, ...]) -> None:
@@ -525,10 +543,11 @@ def _dependencies(plan: SyncPlan, dest: str, copies: list[Copy]) -> tuple[list[C
 
         def final_etag(path: str) -> str | None:
             return by_path[path].etag if path in by_path else _etag_on(plan, dest, path)
-        newly = {}
+        newly = scene_history.invalid_changes(dest_files, {c.path: c.data for c in kept if c.data is not None})
         for copy in kept:
-            semantic_need = (missing_original_dependency(copy.path, copy.data, final)
-                             or semantic.unmet(copy.path, copy.data, final))
+            if copy.path in newly:
+                continue
+            semantic_need = semantic.unmet(copy.path, copy.data, final)
             if semantic_need:
                 newly[copy.path] = semantic_need
                 continue
@@ -1157,6 +1176,12 @@ def _commit_data(plan: SyncPlan, device: str, handle: object, approvals: Mapping
                  or semantic.changed(plan, copies, applied.published, deletes, applied.deleted))  # both locked
         if stale is not None:
             raise SyncInterrupted(stale, _report(plan, applied))
+        written = {c.path: c.data for c in copies if c.data is not None}
+        removed = [d.path for d in deletes]
+        if scene_history.needs_check(written, removed):
+            problems = scene_history.invalid_changes(plan.stores[device].scan().files, written, removed)
+            if problems:
+                raise SyncInterrupted(next(iter(problems.values())), _report(plan, applied))
         _recheck_deletes(plan, device, copies, deletes)
         if deletes:
             deletion.confirm_with_peer(plan.stores[plan.other(device)], [delete.path for delete in deletes])

@@ -860,8 +860,7 @@ class ImportPlan:
             launch = (Launch("character", npc.ref) if npc is not None
                       else Launch("premise", premise=scene.label or scene.extras[MARKER]["sid"]))
             try:
-                record = replace(ChatRecord.start(scene.ref, launch, self.at, tuple(bindings), scene.label),
-                                 extras=scene.extras)
+                record = ChatRecord.start(scene.ref, launch, self.at, tuple(bindings), scene.label)
             except ChatModelError as error:
                 self._unresolve(scene.legacy_id, "scene_unmapped", getattr(error, "reason", str(error)))
                 continue

@@ -3,18 +3,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import asdict
 
-from grimoire.chats import CHAT_SCHEMA
-from grimoire.core.identity import ChatRef, SourceRef, TranscriptRef
-from grimoire.recovered_history import (
-    RECOVERED_CHAT_SCHEMA, HistorySource, history_page_from_payload, recovered_chat_from_payload,
-)
+from grimoire.core.identity import ChatRef, SourceRef
+from grimoire.recovered_history import HistorySource
 from grimoire.store import LibraryStore, RecordEnvelope, StoredDefinition, StoredSource
-from grimoire.store.envelope import parse_record, parse_scope_record, record_document
-from grimoire.store.jsonfmt import etag, is_etag, parse_strict, render
-from grimoire.store.layout import address_parts, classify
+from grimoire.store.envelope import record_document
+from grimoire.store.jsonfmt import etag, is_etag, render
 
 ORIGINAL_SCHEMA = "grimoire.v1-scene-original/1"
 CHUNK_SCHEMA = "grimoire.v1-scene-original-chunk/1"
@@ -71,10 +67,10 @@ def _index(store: LibraryStore, ref: ChatRef, source: HistorySource, owner: str)
     if not isinstance(admitted, StoredSource) or admitted.manifest.owner != owner:
         raise OriginalUnavailable("the original-file archive has another owner or is unavailable")
     payload = _load(store, index, owner, ORIGINAL_SCHEMA).envelope.payload
-    return _descriptors(index, payload, ref, source)
+    return descriptors(index, payload, ref, source)
 
 
-def _descriptors(index: SourceRef, payload: Mapping, ref: ChatRef, source: HistorySource) -> tuple:
+def descriptors(index: SourceRef, payload: Mapping, ref: ChatRef, source: HistorySource) -> tuple:
     if (set(payload) != {"chat", "source", "chunks"} or payload["chat"] != str(ref)
             or not isinstance(payload["source"], Mapping)):
         raise OriginalUnavailable("the source attachment names a different chat")
@@ -103,8 +99,14 @@ def _descriptors(index: SourceRef, payload: Mapping, ref: ChatRef, source: Histo
 
 def _part(store: LibraryStore, item: Mapping, owner: str, seq: int) -> bytes:
     stored = _load(store, SourceRef.parse(item["ref"]), owner, CHUNK_SCHEMA)
-    payload = stored.envelope.payload
-    if (stored.etag != item["etag"] or set(payload) != {"ordinal", "data"} or type(payload["ordinal"]) is not int
+    return decode_part(item, seq, stored.envelope, stored.etag, owner)
+
+
+def decode_part(item: Mapping, seq: int, envelope: RecordEnvelope, version: str, owner: str) -> bytes:
+    payload = envelope.payload
+    if (envelope.owner != owner or envelope.extra.get("schema") != CHUNK_SCHEMA
+            or str(envelope.address) != item["ref"] or not isinstance(payload, Mapping)
+            or version != item["etag"] or set(payload) != {"ordinal", "data"} or type(payload["ordinal"]) is not int
             or payload["ordinal"] != seq or type(payload["data"]) is not str
             or len(payload["data"]) != 4 * ((item["size"] + 2) // 3)):
         raise OriginalUnavailable("the original chunk differs from its pinned version")
@@ -134,60 +136,3 @@ def read_original(store: LibraryStore, ref: ChatRef, source: HistorySource, owne
         if hashlib.sha256(data).hexdigest() != source.sha256:
             raise OriginalUnavailable("the complete file differs from the reviewed source digest")
         return data
-
-
-
-def missing_original_dependency(path: str, data: bytes | None, final: Callable[[str], bytes | None]) -> str | None:
-    """Require exact archive pages on the receiver, including when missing on both sides."""
-    parts = tuple(path.split("/"))
-    # Only these two record families can own an original or its chunks.
-    if data is None or ("scene-file" not in parts and "chats" not in parts):
-        return None
-    found = classify(parts)
-    if found is None:
-        return None
-    kind, ref = found
-    try:
-        if kind == "definition" and isinstance(ref, SourceRef) and is_attachment_kind(ref.source, ref.kind):
-            envelope, _ = parse_record(parse_strict(data))
-            if ref.kind != "scene-file":
-                return None
-            if envelope.extra.get("schema") != ORIGINAL_SCHEMA:
-                raise OriginalUnavailable("invalid original-file index")
-            payload = envelope.payload
-            scene = ChatRef.parse(payload["chat"])
-            source = HistorySource(**payload["source"])
-            if source.original_ref(scene) != ref:
-                raise OriginalUnavailable("invalid original-file pin")
-            for item in _descriptors(ref, payload, scene, source):
-                target = "/".join(address_parts(SourceRef.parse(item["ref"])))
-                raw = final(target)
-                if raw is None or etag(raw) != item["etag"]:
-                    return f"original chunk missing or changed: {target}"
-        elif kind == "chat" and isinstance(ref, ChatRef):
-            envelope, _ = parse_scope_record(parse_strict(data))
-            if envelope.schema == RECOVERED_CHAT_SCHEMA:
-                historical = envelope.payload
-            elif (envelope.schema == CHAT_SCHEMA and isinstance(envelope.payload, Mapping)
-                  and "v1_history" in envelope.payload):
-                historical = envelope.payload["v1_history"]
-            else:
-                return None
-            chat = recovered_chat_from_payload(ref, RECOVERED_CHAT_SCHEMA, historical)
-            target = "/".join(address_parts(chat.source.original_ref(ref)))
-            if final(target) is None:
-                return f"original-file index missing: {target}"
-            for seq in range(chat.first_page, chat.first_page + chat.page_count):
-                page_ref = TranscriptRef(ref.campaign_id, ref.chat_id, seq)
-                target = "/".join(address_parts(page_ref))
-                raw = final(target)
-                if raw is None:
-                    return f"historical transcript page missing: {target}"
-                page, _ = parse_scope_record(parse_strict(raw))
-                if page.owner != envelope.owner or page.address != page_ref:
-                    return f"historical transcript page belongs to another chat: {target}"
-                if history_page_from_payload(page_ref, page.schema, page.payload).source_sha256 != chat.source.sha256:
-                    return f"historical transcript page belongs to another source: {target}"
-    except (ValueError, TypeError, KeyError, AttributeError):
-        return "historical file or transcript dependency is malformed"
-    return None

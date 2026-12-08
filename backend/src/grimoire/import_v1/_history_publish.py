@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 
@@ -240,7 +241,14 @@ def publish(plan, scene, ordinary, desired, incomplete):
     history = replace(history, page_count=len(groups), first_page=first_page)
     fields = recovered_chat_to_payload(history)
     if history.status == "complete":
-        record = replace(ordinary, payload={**ordinary.payload, "v1_history": fields})
+        # The released marker repeated every post on the chat. Keep small legacy proofs readable.
+        # Large scenes carry their stamps and complete bytes in native pages and the verified original.
+        marker = scene.extras[MARKER]
+        proofs = marker["posts"]
+        if len(proofs) > 64 or len(json.dumps(proofs, ensure_ascii=True)) > 8192:
+            marker = {k: v for k, v in marker.items() if k != "posts"}
+            marker.update(post_count=len(proofs), proof_digest=desired)
+        record = replace(ordinary, payload={**ordinary.payload, MARKER: marker, "v1_history": fields})
     else:
         record = ScopeRecord(scene.ref, RECOVERED_CHAT_SCHEMA, fields, owner=plan.owner)
     if plan._rendered(path, "chat", scene.legacy_id, record) is None:

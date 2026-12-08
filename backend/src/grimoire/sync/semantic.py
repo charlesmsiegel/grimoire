@@ -19,6 +19,7 @@ from grimoire.store.layout import address_parts, classify
 from .documents import syncable
 from .identity import device_of
 from .model import Base, Conflict
+from .history import invalid_changes
 from . import bookkeeping, units
 
 
@@ -275,6 +276,9 @@ def step_listings(plan, device, copies, published=(), deletes=()):
 def validate_transition(store, replacements, removals=()):
     """Serving-side independent check: a peer cannot combine fiction with incompatible pins."""
     scan = store.scan()
+    problems = invalid_changes(scan.files, replacements, removals)
+    if problems:
+        return problems
     files = dict(scan.files)
     files.update(replacements)
     for path in removals:
