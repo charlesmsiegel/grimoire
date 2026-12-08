@@ -135,6 +135,23 @@ def _clear(overlay, gid):
     return overlay is not None and plot_gate(overlay, gid) is None
 
 
+def _current_map(store, receipts, overlay):
+    if not overlay.get("inherited_map"):
+        return True
+    source = overlay["parent"]
+    owner = LegacyId(overlay["archive"], f"worlds/{overlay['v1_parent']}/world.md")
+    if not _owned_source(store, receipts, source, owner):
+        return False
+    components = receipts.report.get("source_components", {}).get(source, {})
+    if "plot_sha256" in components and components["plot_sha256"] != overlay["plot"]["sha256"]:
+        return False
+    if f"{KIND}/{ENTITY}" in components.get("heads", {}):
+        world = _overlay(store, receipts, source, owner)
+        return world is not None and world["plot"] == overlay["plot"]
+    # A campaign-only review may have witnessed a parent map without importing its world overlay.
+    return components.get("plot_sha256") is None
+
+
 def authored_evidence(store, ref: SourceRef, campaign_id: str | None) -> bool:
     """Whether a verified native record is effective in this authored play scope."""
     return _eligible(store, ref, campaign_id, plot=False)
@@ -187,7 +204,7 @@ def _eligible(store, ref, campaign_id, *, plot):
             if not active:
                 return False
             source, overlay = active
-            if not overlay["verified"] or (plot and not _clear(overlay, gid)):
+            if not overlay["verified"] or (plot and (not _clear(overlay, gid) or not _current_map(store, receipts, overlay))):
                 return False
             key = f"{p['family']}/{gid}"
             if p["scope"] == "campaign":

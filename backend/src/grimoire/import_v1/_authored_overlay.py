@@ -36,6 +36,9 @@ def plot_gate(overlay, gid):
     """Return the V1 gate still requiring play state, or None for a verified clear map."""
     if not overlay.get("verified", True):
         return "unverified campaign overlay"
+    if (overlay.get("v1_parent") and not overlay.get("parent") and not overlay["plot"]["sha256"]
+            and "plotmap" not in overlay["deleted"]):
+        return "missing parent plot map"
     edges = overlay["plot"]["edges"]
     if edges is None:
         return "unverified plot map"
@@ -51,18 +54,27 @@ def plot_gate(overlay, gid):
     return None
 
 
-def _store(mapper, source, owner, payload, records):
+def _store(mapper, source, owner, payload, records, *, prior_only=False):
+    greetings = []
     for r in records:
         if r["kind"] == "greetings":
+            legacy = mapper.guarded(mapper.legacy, r["path"])
+            if not legacy or legacy in mapper.sel.skip:
+                continue
+            greetings.append(legacy)
             gate = plot_gate(payload, r["id"])
             if gate:
-                mapper.out.not_imported.append({"legacy_id": mapper.legacy(r["path"]), "family": "greetings",
+                mapper.out.not_imported.append({"legacy_id": legacy, "family": "greetings",
                                                 "reason": "authored_runtime_pending", "gates": [gate]})
     payload.update(owner=owner, archive=mapper.archive)
     digest = hashlib.sha256(json.dumps(payload, ensure_ascii=True, sort_keys=True).encode()).hexdigest()
     ref = SourceRef(source, KIND, ENTITY, revision_of(digest))
-    mapper.out.definitions[ref] = Definition(ref, owner, {"schema": SCHEMA, "name": "V1 authored scope",
-                                                         "payload": payload})
+    definition = Definition(ref, owner, {"schema": SCHEMA, "name": "V1 authored scope",
+                                         "payload": payload, "greetings": greetings})
+    if prior_only:
+        mapper.out.sources[source]["empty_plot_overlay"] = definition
+    else:
+        mapper.out.definitions[ref] = definition
 
 
 def map_overlays(mapper):
@@ -72,10 +84,14 @@ def map_overlays(mapper):
     full = mapper.m.get("reviewed_full_worlds", mapper.sel.worlds)
     for wid in full:
         source = mapper.sel.worlds.get(wid)
-        if source not in mapper.out.sources or not any(r["kind"] == "greetings" for r in local.get(("world", wid), ())):
+        if source not in mapper.out.sources:
             continue
         path = f"worlds/{wid}/plotmap.json"
-        _store(mapper, source, mapper.out.sources[source]["legacy_id"], {"plot": _plot(mapper, path)}, local["world", wid])
+        records = local.get(("world", wid), ())
+        mapper.out.sources[source]["plot_sha256"] = mapper.entries.get(path, {}).get("sha256")
+        empty = path not in mapper.entries and not any(r["kind"] == "greetings" for r in records)
+        _store(mapper, source, mapper.out.sources[source]["legacy_id"], {"plot": _plot(mapper, path)},
+               records, prior_only=empty)
     rows = {r["id"]: r for r in mapper.m["campaigns"]}
     for campaign in mapper.out.campaigns:
         row = rows[campaign.v1_id]

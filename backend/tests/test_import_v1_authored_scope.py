@@ -221,3 +221,117 @@ def test_effective_list_respects_a_removed_native_head(fixture):
     tx.put(replace(previous.manifest, heads=heads), previous.etag)
     tx.commit(handle())
     assert all(r["id"] != "buoy" for r in campaign_authored_records(env.store, CAMPAIGN_ID))
+
+
+@pytest.mark.parametrize("parent, local, deleted, eligible", [
+    ("missing-world", False, False, False),
+    ("missing-world", True, False, True),
+    ("missing-world", False, True, True),
+    (None, False, False, True),
+])
+def test_unavailable_named_parent_greeting_map(fixture, parent, local, deleted, eligible):
+    from grimoire.core.identity import SourceRef
+    from grimoire.import_v1 import read_receipts
+    from grimoire.import_v1.authored_scope import greeting_evidence
+    from v1_fixture import frontmatter
+
+    env, catalog = fixture
+    fields = [("world_copy", "overlay")]
+    if parent:
+        fields.append(("world", parent))
+    write(env.v1, f"{CAMPAIGN}/campaign.md", frontmatter(fields))
+    write(env.v1, f"{CAMPAIGN}/greetings/wharf.md", "Welcome.")
+    if local:
+        write(env.v1, f"{CAMPAIGN}/plotmap.json", "{}")
+    if deleted:
+        write(env.v1, f"{CAMPAIGN}/deleted.json", '["plotmap"]')
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    plan = preview(catalog, gen, campaigns=[CAMPAIGN_ID])
+    review = plan.review()
+    record = next(r for r in review["mapping"]["records"] if r["legacy_id"].endswith("/wharf.md"))
+    plan.apply()
+    env.v1.rename(env.v1.with_name("offline"))
+    assert greeting_evidence(env.store, SourceRef.parse(record["ref"]), CAMPAIGN_ID) is eligible
+    for report in (review, read_receipts(env.store, ARCHIVE).report):
+        blocked = any(r["legacy_id"] == record["legacy_id"] and r.get("reason") == "authored_runtime_pending"
+                      and "missing parent plot map" in r.get("gates", ()) for r in report["not_imported"])
+        assert blocked is (not eligible)
+
+
+
+def test_invalid_gated_greeting_coordinate_leaves_siblings_importable(fixture):
+    import json
+
+    env, catalog = fixture
+    invalid = "hidden\u200bname"
+    write(env.v1, f"worlds/saltmarch/greetings/{invalid}.md", "Invalid destination coordinate.")
+    write(env.v1, "worlds/saltmarch/greetings/valid.md", "Valid opening.")
+    write(env.v1, "worlds/saltmarch/plotmap.json", json.dumps({"before": {"leads_to": [invalid]}}))
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    plan = preview(catalog, gen, whole_library=True)
+    assert any(r.get("reason") == "legacy_id_refused" and invalid in r.get("path", "")
+               for r in plan.review()["unresolved"])
+    assert any(r["legacy_id"].endswith("/valid.md") for r in plan.review()["mapping"]["records"])
+    plan.apply()
+
+
+def test_new_world_map_review_invalidates_inherited_but_not_owned_campaign_map(fixture):
+    from grimoire.core.identity import SourceRef
+    from grimoire.import_v1.authored_scope import greeting_evidence
+    from v1_fixture import frontmatter
+
+    env, catalog = fixture
+    world = "island"
+    write(env.v1, f"worlds/{world}/world.md", frontmatter([("name", "Island")]))
+    campaigns = ["inherit", "own", "deleted"]
+    for cid in campaigns:
+        root = f"campaigns/{cid}"
+        write(env.v1, root + "/campaign.md", frontmatter([("world", world), ("world_copy", "overlay")]))
+        write(env.v1, root + "/greetings/tide.md", "Tide.")
+    write(env.v1, "campaigns/own/plotmap.json", "{}")
+    write(env.v1, "campaigns/deleted/deleted.json", '["plotmap"]')
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    plan = preview(catalog, gen, campaigns=campaigns)
+    refs = {cid: SourceRef.parse(next(r["ref"] for r in plan.review()["mapping"]["records"]
+                                     if r["legacy_id"].endswith(f"/{cid}/greetings/tide.md"))) for cid in campaigns}
+    plan.apply()
+    assert all(greeting_evidence(env.store, ref, cid) for cid, ref in refs.items())
+    write(env.v1, f"worlds/{world}/plotmap.json", '{"before":{"leads_to":["tide"]}}')
+    gen = catalog.refresh(env.v1, ARCHIVE, expected_generation=gen)["generation"]
+    preview(catalog, gen, worlds=[world]).apply()
+    assert not greeting_evidence(env.store, refs["inherit"], "inherit")
+    assert all(greeting_evidence(env.store, refs[cid], cid) for cid in ("own", "deleted"))
+    preview(catalog, gen, campaigns=["inherit"]).apply()
+    assert not greeting_evidence(env.store, refs["inherit"], "inherit")
+    (env.v1 / f"worlds/{world}/plotmap.json").unlink()
+    gen = catalog.refresh(env.v1, ARCHIVE, expected_generation=gen)["generation"]
+    preview(catalog, gen, worlds=[world]).apply()
+    assert not greeting_evidence(env.store, refs["inherit"], "inherit")
+    preview(catalog, gen, campaigns=["inherit"]).apply()
+    assert greeting_evidence(env.store, refs["inherit"], "inherit")
+
+
+def test_occupied_overlay_identity_keeps_sibling_applicable(fixture):
+    from grimoire.core.identity import SourceRef
+    from grimoire.store import RecordEnvelope
+    from image_fixtures import handle
+    from v1_fixture import frontmatter
+
+    env, catalog = fixture
+    write(env.v1, "worlds/island/world.md", frontmatter([("name", "Island")]))
+    gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    preview(catalog, gen, worlds=["island"]).apply()
+    occupied = SourceRef("world:island", "item", "v1-authored-scope", "r1")
+    tx = env.store.transaction()
+    tx.put(RecordEnvelope(occupied, {"label": "existing owner record"}), None)
+    tx.commit(handle())
+    write(env.v1, "worlds/island/greetings/arrive.md", "Welcome.")
+    write(env.v1, "worlds/island/items/bell.md", "Bell.")
+    gen = catalog.refresh(env.v1, ARCHIVE, expected_generation=gen)["generation"]
+    plan = preview(catalog, gen, worlds=["island"])
+    issues = plan.review()["unresolved"]
+    assert any(r["reason"] == "entity_id_occupied" and "v1-authored-scope" in r["detail"] for r in issues)
+    assert any(r["reason"] == "greeting_overlay_unavailable" and r["legacy_id"].endswith("/arrive.md") for r in issues)
+    plan.apply()
+    assert env.store.read(occupied).envelope.payload["label"] == "existing owner record"
+    assert any(r["legacy_id"].endswith("/bell.md") for r in plan.review()["mapping"]["records"])
