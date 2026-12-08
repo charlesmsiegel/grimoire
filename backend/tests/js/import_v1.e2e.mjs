@@ -64,7 +64,9 @@ test("a V1 import's report of what it left behind is shown after the write and r
   whole.dispatchEvent({ type: "change" });
   byText(main, "button", "Preview import")[0].click();
   const review = await until(() => main.querySelector("section.import-review"), 30000, "the preview");
-  const warned = byText(review, "summary", "Unresolved").map((node) => node.textContent);
+  assert.ok(byText(review, "summary", "Mapped authored records").length, "the preview lists native records");
+  const warned = ["Unresolved", "Mapped authored records"].flatMap(label =>
+    byText(review, "summary", label).map(node => node.textContent));
   assert.ok(warned.length, "the preview warns of what it cannot resolve");
 
   const firstPath = review.querySelector(".import-path").textContent;

@@ -12,7 +12,7 @@
 // Every value shown comes from a library, card or export and is only ever set as text, never as markup.
 
 import { cardForm } from "./card.js";
-import { catalogForm } from "./v1.js";
+import { catalogForm, pendingPlay } from "./v1.js";
 
 const MAX_FILE = 34 * 1024 * 1024;  // the app takes a request of 48 MiB, base64 included
 const HISTORY_ACCEPT = ".jsonl,application/jsonl,text/plain";
@@ -345,9 +345,12 @@ export async function mount(root, ctx) {
     if (!r) return null;
     const warnings = present(rows("Not carried over", r.losses), rows("Not imported", r.not_imported),
       rows("Unresolved", r.unresolved), rows("Unresolved in the V1 manifest", r.manifest_unresolved),
+      rows("Authored records with pending play behavior", r.authored_play_pending, pendingPlay),
+      rows("Authored records with pending artwork", r.authored_art_pending, row => row.legacy_id),
       rows("Flagged", r.flags), rows("Skipped", r.skipped));
     return step("Import report: " + receipts.archive_id + ", run " + r.run,
       facts([["Applied", r.applied_at], ["Files written so far", receipts.written]]),
+      rows("Mapped authored records", r.authored_records, row => row.legacy_id + " → " + row.ref),
       warnings.length ? warnings : el("p", { class: "g-muted" }, "This run reported nothing left behind."),
       r.unreadable && r.unreadable.length
         ? el("p", { class: "g-notice g-bad", role: "alert" }, "The receipt holds parts of this report in a form this app cannot read: "

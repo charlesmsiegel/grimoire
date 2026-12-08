@@ -200,6 +200,13 @@ def _report_of(fields: Mapping) -> dict:
     if type(fields.get("applied_at")) is str:
         report["applied_at"] = fields["applied_at"]
     unreadable = []
+    run_mapping = fields.get("run_mapping", {})
+    records = run_mapping.get("records", ()) if isinstance(run_mapping, Mapping) else None
+    if isinstance(records, (tuple, list)) and all(isinstance(r, Mapping) and
+            isinstance(r.get("legacy_id"), str) and isinstance(r.get("ref"), str) for r in records):
+        report["authored_records"] = thaw(records)
+    else:
+        unreadable.append("run_mapping.records")
     for key in REPORT_KEYS:
         value = fields.get(key, [])
         if isinstance(value, (list, tuple)):

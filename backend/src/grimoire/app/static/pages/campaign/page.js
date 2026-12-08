@@ -35,11 +35,11 @@ async function showCampaigns(root, ctx) {
   const { el } = ui;
   ctx.setTitle("Campaigns");
   ctx.setCrumb("Table");
-  const answer = await ctx.api("campaign.chats", {});
+  const answer = await ctx.api("campaign.chats", { include_empty: true });
   const rows = answer.campaigns.map(summarize);
   ctx.setCount("campaign", rows.length ? { value: rows.length, label: count(rows.length, "campaign") } : null);
   if (!rows.length) {
-    root.append(ui.empty("No campaign has a chat in this library yet."));
+    root.append(ui.empty("No campaigns in this library yet."));
     if (!answer.complete) root.append(ui.notice("Only the campaigns of the most recent chats are listed."));
     return;
   }

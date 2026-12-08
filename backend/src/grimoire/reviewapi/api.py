@@ -910,11 +910,35 @@ def _selection(value: object, manifest: Mapping) -> Selection:
     return Selection(dict(worlds), dict(campaigns), frozenset(skip), standalone=standalone)
 
 
+def _authored_report(records: list, omissions: list) -> dict:
+    mapped = {row["legacy_id"] for row in records}
+    pending: dict[str, dict] = {}
+    artwork, omitted = [], []
+    for row in omissions:
+        if not isinstance(row, Mapping):
+            omitted.append(row)
+            continue
+        reason = row.get("reason")
+        if reason in ("authored_runtime_pending", "campaign_authored_context_pending") and row.get("legacy_id") in mapped:
+            key = row["legacy_id"]
+            previous = pending.get(key, {})
+            added = ("campaign context",) if reason == "campaign_authored_context_pending" else row.get("gates", ())
+            gates = dict.fromkeys([*previous.get("gates", ()), *added])
+            pending[key] = {**previous, **row, "gates": list(gates)}
+        elif row.get("reason") == "authored_art_pending" and row.get("legacy_id") in mapped:
+            artwork.append(row)
+        else:
+            omitted.append(row)
+    return {"authored_records": bounded(records, MAX_ROWS), "authored_play_pending": bounded(list(pending.values()), MAX_ROWS),
+            "authored_art_pending": bounded(artwork, MAX_ROWS), "not_imported": bounded(omitted, MAX_ROWS)}
+
+
 def _receipt_report_view(report: Mapping) -> dict:
     """The newest applied run's report, kept with its receipt: what it did not carry over, bounded like a preview."""
     view: dict = {"run": report.get("run"), "applied_at": report.get("applied_at"),
                   "unreadable": list(report.get("unreadable", []))}
-    for key in ("losses", "not_imported", "unresolved", "manifest_unresolved", "flags", "skipped"):
+    view.update(_authored_report(report.get("authored_records", []), report.get("not_imported", [])))
+    for key in ("losses", "unresolved", "manifest_unresolved", "flags", "skipped"):
         view[key] = bounded(list(report.get(key, [])), MAX_ROWS)
     return view
 
@@ -930,7 +954,7 @@ def _v1_review_view(review: Mapping) -> dict:
             "outcomes": bounded([{"path": path, "outcome": outcome} for path, outcome in outcomes.items()], MAX_ROWS),
             "mapping": {key: bounded(list(rows), MAX_ROWS) for key, rows in review.get("mapping", {}).items()},
             "unresolved": bounded(list(review.get("unresolved", [])), MAX_ROWS),
-            "not_imported": bounded(list(review.get("not_imported", [])), MAX_ROWS),
+            **_authored_report(list(review.get("mapping", {}).get("records", [])), list(review.get("not_imported", []))),
             "skipped": review.get("skipped", []), "flags": bounded(list(review.get("flags", [])), MAX_ROWS),
             "manifest_unresolved": bounded(list(review.get("manifest_unresolved", [])), MAX_ROWS),
             "losses": bounded(list(review.get("losses", [])), MAX_ROWS)}
