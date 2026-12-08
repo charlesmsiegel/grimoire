@@ -298,6 +298,9 @@ class Snapshot:
         try:
             children = []
             for name in names:
+                # Git can replace its directory or worktree pointer between either walk.
+                if not parts and name.casefold() == ".git":
+                    continue
                 if self.options.includes is not None and not self.options.includes(parts + (name,)):
                     continue
                 child = self._visit(parts + (name,), dfd)

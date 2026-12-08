@@ -4,6 +4,8 @@
 
 ## Command
 
+A source library can be a Git working tree. Both scan passes skip the root `.git` entry in any letter case, including a worktree pointer file. Git can fetch or repack during a scan. The scanner still inventories the working files using its normal rules, regardless of their Git tracking status. Refresh an older full inventory that recorded `.git` before using it for full verification.
+
 The Import page can save the inventory of an explicitly selected archive on this device. A full scan publishes a dated generation and preserves the previous generation if reading or publication fails. Opening the inventory by archive name works offline. The standalone scanner below continues to create a report only when requested.
 
 V2 keeps the private catalog under the user's profile in `.grimoire-v2-catalog-cache` and its independent archive binding in `.grimoire-v2-catalog-state`, separated by destination. An archive ID belongs to one resolved source and destination. Use another ID for an independent copy. Each published binding covers the scanner version, source/destination identities, full fingerprint, readiness, summary and membership evidence. Removing the cache leaves imports and receipts in place and requires a new inventory. Keep both directories private.

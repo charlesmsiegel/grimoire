@@ -1,6 +1,7 @@
 """Sprint 011 failure scenarios: the scanner fails closed and never silently skips."""
 
 import errno
+import hashlib
 import json
 import os
 import socket
@@ -8,8 +9,10 @@ import sys
 
 import pytest
 
-from grimoire.migrate_v1 import NotAV1Library, Options, SourceChanged, render_json, render_summary, scan
-from grimoire.migrate_v1._report import BLOCKING_SHOWN
+from grimoire.migrate_v1 import (
+    ManifestMismatch, NotAV1Library, Options, SourceChanged, open_verified, render_json, render_summary, scan,
+)
+from grimoire.migrate_v1._report import BLOCKING_SHOWN, fingerprint
 from v1_fixture import CAMPAIGN, MARA, SID, build_library, card, frontmatter, tree_digest
 
 POSIX = os.name == "posix"
@@ -212,11 +215,57 @@ def test_a_mount_point_blocks_and_is_not_descended(library, home):
     assert manifest["status"] == "blocked"
 
 
+@pytest.mark.parametrize(("git_name", "path_walk"), [(".git", False), (".GiT", True)])
+def test_git_administration_is_outside_both_snapshot_walks(tmp_path, home, git_name, path_walk):
+    source = tmp_path / "v1"
+    (source / "worlds").mkdir(parents=True)
+    working_files = (".gitignore", ".gitattributes", ".draft", "worlds/example/.git/notes")
+    for name in working_files:
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("working file", encoding="utf-8")
+    baseline = run(source, home)
+    assert set(working_files) <= {row["path"] for row in baseline["entries"]}
+    admin = source / git_name
+    admin.mkdir()
+    (admin / "FETCH_HEAD").write_bytes(b"private administrative data")
+
+    def switch_to_pointer():
+        admin.rename(tmp_path / "detached-admin")
+        admin.write_bytes(b"gitdir: ../detached-admin")
+
+    def guard(path, operation):
+        assert path.split("/")[0].casefold() != ".git", (path, operation)
+
+    result = run(source, home, _options=Options(after_first_pass=switch_to_pointer, fail=guard, path_walk=path_walk))
+    assert result == baseline
+    assert admin.is_file()
+
+
+def test_full_review_that_used_to_include_git_requires_a_refresh(tmp_path, home):
+    source = tmp_path / "v1"
+    (source / "worlds").mkdir(parents=True)
+    manifest = run(source, home)
+    pointer = b"gitdir: ../private"
+    (source / ".git").write_bytes(pointer)
+    with open_verified(source, manifest, destination=tmp_path / "v2", home=home, environ={}):
+        pass
+    old_row = {"path": ".git", "disposition": "unknown", "size": len(pointer),
+               "sha256": hashlib.sha256(pointer).hexdigest()}
+    old_entries = [old_row, *manifest["entries"]]
+    old = {**manifest, "entries": old_entries, "source_fingerprint": fingerprint(old_entries)}
+    with pytest.raises(ManifestMismatch) as caught:
+        open_verified(source, old, destination=tmp_path / "v2", home=home, environ={})
+    assert caught.value.reason == "source_changed"
+
+
 def test_f7_a_change_during_the_scan_is_fatal(library, home):
     def edit():
+        (library / ".git").write_text("gitdir: ../admin", encoding="utf-8")
         (library / "worlds" / "saltmarch" / "world.md").write_text("---\nname: Edited\n---\n", encoding="utf-8")
-    with pytest.raises(SourceChanged):
+    with pytest.raises(SourceChanged) as caught:
         run(library, home, _options=Options(after_first_pass=edit))
+    assert "worlds/saltmarch/world.md" in caught.value.diagnostic and ".git" not in caught.value.diagnostic
 
 
 def test_f8_a_directory_without_worlds_or_campaigns_is_not_a_library(tmp_path, home):
