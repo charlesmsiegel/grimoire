@@ -88,6 +88,8 @@ def test_released_continue_refuses_fresh_future_and_upgraded_envelopes(tmp_path)
     repo = Path(__file__).resolve().parents[2]
     if subprocess.run(["git", "cat-file", "-e", BASE + "^{commit}"], cwd=repo,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        if os.environ.get("GRIMOIRE_REQUIRE_RELEASED_READER") == "1":
+            pytest.fail(f"required released-reader Git object {BASE} is missing")
         pytest.skip("the previous V2 Git object is unavailable in this shallow checkout")
     zipped = tmp_path / "baseline.zip"
     subprocess.run(["git", "archive", "--format=zip", "-o", str(zipped), BASE, "backend/src", "backend/tests"],

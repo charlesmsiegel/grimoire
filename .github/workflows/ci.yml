@@ -24,6 +24,9 @@ jobs:
         shard: [store-explorations, deletion-explorations, explorations, sync, peersync, stores, scenes, app, app-late, rest, rest-late]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # The released-reader probe runs the previous implementation from its pinned Git object.
+          fetch-depth: ${{ matrix.shard == 'rest' && '0' || '1' }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.11"
@@ -31,6 +34,7 @@ jobs:
       - run: python -m pytest backend/tests -q
         env:
           GRIMOIRE_TEST_SHARD: ${{ matrix.shard }}
+          GRIMOIRE_REQUIRE_RELEASED_READER: ${{ matrix.shard == 'rest' && '1' || '0' }}
 
   # 061's local recognizer and 083's performances: the acoustic tests run only where pocketsphinx and an ffmpeg
   # with Flite are installed (docs/SPEECH.md, docs/VOICE_CASTING.md), so this job installs both and fails if they
