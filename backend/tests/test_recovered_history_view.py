@@ -16,7 +16,7 @@ from store_helpers import OWNER
 from textapi_fixtures import Device as Screen
 
 
-def stored_history(desk):
+def stored_history(desk, *, second_note=False):
     ref = ChatRef("shore", "late-tide")
     raw = b"**You:** A bell.\n"
     source = h.HistorySource("fixture", "shore", "campaigns/shore/scenes/01--shore.md",
@@ -26,6 +26,8 @@ def stored_history(desk):
              h.HistoricalPost(1, "repeat", "Rowan", "unresolved", "text", "Faded.", excluded=True),
              h.HistoricalPost(2, "repeat", "Roll", "system", "roll", "A six."),
              h.HistoricalPost(3, None, "Note", "system", "note", "Let the bell echo."))
+    if second_note:
+        posts += (h.HistoricalPost(4, None, "Note", "system", "note", "Keep the light steady."),)
     address = TranscriptRef(ref.campaign_id, ref.chat_id, 2)
     first = h.HistoryPage(address, source.sha256, posts)
     txn = desk.store.transaction()
@@ -33,6 +35,12 @@ def stored_history(desk):
     for record in original_records(ref, source, raw, OWNER):
         txn.put(record, None)
     txn.put(ScopeRecord(ref, h.RECOVERED_CHAT_SCHEMA, h.recovered_chat_to_payload(history), owner=OWNER), None)
+    from grimoire.transcripts import TRANSCRIPT_SCHEMA, Post, Speaker, TranscriptPage, Variant, page_to_payload
+    from grimoire.core.identity import LegacyId
+    prefix = TranscriptRef(ref.campaign_id, ref.chat_id, 1)
+    old = TranscriptPage(prefix, (Post("p1", Speaker("user", None, "You"), (Variant("A bell."),), 0),),
+                         {"legacy_id": str(LegacyId(source.archive_id, source.path)), "sha256": source.sha256})
+    txn.put(ScopeRecord(prefix, TRANSCRIPT_SCHEMA, page_to_payload(old), owner=OWNER), None)
     txn.put(ScopeRecord(address, h.HISTORY_PAGE_SCHEMA, h.history_page_to_payload(first), owner=OWNER), None)
     txn.commit(desk.handle)
     return ref, raw

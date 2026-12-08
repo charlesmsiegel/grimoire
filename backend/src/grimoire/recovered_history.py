@@ -230,3 +230,32 @@ def history_page_from_payload(ref: TranscriptRef, schema: object, payload: objec
         raise ValueError("a V1 source cannot establish an actor audience")
     posts = tuple(HistoricalPost(**_object(p, _fields(HistoricalPost))) for p in _array(row["posts"], "posts"))
     return HistoryPage(ref, row["source_sha256"], posts)
+
+
+def page_set_gap(history, refs):
+    """Identify the first missing or surplus physical page without expanding a claimed page range."""
+    limit = history.first_page - 1 + history.page_count
+    seq = 0
+    for seq, ref in enumerate(sorted(refs, key=lambda r: r.seq), 1):
+        if ref.seq != seq or seq > limit:
+            return TranscriptRef(history.ref.campaign_id, history.ref.chat_id, seq)
+    if seq != limit:
+        return TranscriptRef(history.ref.campaign_id, history.ref.chat_id, seq + 1)
+    return None
+
+
+def verified_page(history, owner, ref, page, next_ordinal):
+    """Check the immutable legacy prefix or return a native page in the verified post sequence."""
+    if page.address != ref or page.owner != owner:
+        raise ValueError("historical page owner or address differs")
+    if ref.seq < history.first_page:
+        from grimoire.transcripts import page_from_payload
+        old = page_from_payload(ref, page.schema, page.payload)
+        if (old.origin.get("sha256") != history.source.sha256 or
+                old.origin.get("legacy_id") != str(LegacyId(history.source.archive_id, history.source.path))):
+            raise ValueError("legacy transcript page provenance differs")
+        return None
+    posts = history_page_from_payload(ref, page.schema, page.payload)
+    if posts.source_sha256 != history.source.sha256 or posts.posts[0].ordinal != next_ordinal:
+        raise ValueError("historical page provenance or ordering differs")
+    return posts

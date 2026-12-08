@@ -4,8 +4,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from grimoire.chats import CHAT_SCHEMA, chat_from_payload
-from grimoire.core.identity import LegacyId, TranscriptRef
-from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, history_page_from_payload, recovered_chat_from_payload
+from grimoire.core.identity import LegacyId
+from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, page_set_gap, recovered_chat_from_payload, verified_page
 from grimoire.scene.transcript import WitnessedPage
 from grimoire.store import RecordNotFound
 from grimoire.transcripts import MAX_LABEL, Post, Speaker, Variant
@@ -57,19 +57,14 @@ def story_pages(store, chat):
         return None
     audience = _original_cast(store, stored, history)
     physical = store.chat_transcript(chat)
-    if physical.problems or len(physical.records) != history.first_page - 1 + history.page_count:
+    if physical.problems or page_set_gap(history, physical.records) is not None:
         raise ValueError("historical page_gap or unreadable directory")
     result = []
     next_ordinal = 0
-    for seq in range(history.first_page, history.first_page + history.page_count):
-        address = TranscriptRef(chat.campaign_id, chat.chat_id, seq)
-        if address not in physical.records:
-            raise ValueError("historical page_gap")
-        page = physical.records[address].record
-        parsed = history_page_from_payload(address, page.schema, page.payload)
-        if (page.owner != stored.owner or parsed.source_sha256 != history.source.sha256
-                or parsed.posts[0].ordinal != next_ordinal):
-            raise ValueError("historical page provenance or ordering differs")
+    for address, entry in sorted(physical.records.items(), key=lambda item: item[0].seq):
+        parsed = verified_page(history, stored.owner, address, entry.record, next_ordinal)
+        if parsed is None:
+            continue
         posts, witnesses = [], []
         for row in parsed.posts:
             next_ordinal += 1

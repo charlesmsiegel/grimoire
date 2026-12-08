@@ -5,15 +5,16 @@ import hashlib
 from collections import defaultdict
 from collections.abc import Mapping
 
+from grimoire import history_directions as directions
 from grimoire.chats import CHAT_SCHEMA, chat_from_payload
 from grimoire.core.identity import ChatRef, SourceRef, TranscriptRef
 from grimoire.history_original import ORIGINAL_SCHEMA, OriginalUnavailable, decode_part, descriptors
 from grimoire.recovered_history import (
-    RECOVERED_CHAT_SCHEMA, HistorySource, history_page_from_payload, recovered_chat_from_payload,
+    RECOVERED_CHAT_SCHEMA, HistorySource, page_set_gap, recovered_chat_from_payload, verified_page,
 )
 from grimoire.store.envelope import parse_record, parse_scope_record, parse_source
 from grimoire.store.jsonfmt import etag, parse_strict
-from grimoire.store.layout import address_parts, classify, manifest_parts
+from grimoire.store.layout import address_parts, classify, manifest_parts, name_key
 
 
 class _Missing(ValueError):
@@ -83,32 +84,129 @@ def _original(files, pin, manifests):
     return ref, source, root.owner
 
 
-def _pages(files, chat, owner):
+def _pages(files, chat, owner, physical):
+    gap = page_set_gap(chat, physical)
+    if gap is not None:
+        raise _Missing(_path(gap), "historical transcript page set differs")
     next_ordinal = 0
-    for seq in range(chat.first_page, chat.first_page + chat.page_count):
-        ref = TranscriptRef(chat.ref.campaign_id, chat.ref.chat_id, seq)
+    notes = set()
+    for ref in sorted(physical, key=lambda r: r.seq):
         path = _path(ref)
         page = _document(files, path, parse_scope_record, "historical transcript page missing or malformed")
         try:
-            posts = history_page_from_payload(ref, page.schema, page.payload)
-            if (page.address != ref or page.owner != owner or posts.source_sha256 != chat.source.sha256
-                    or posts.posts[0].ordinal != next_ordinal):
-                raise ValueError("historical page provenance or ordinal does not match")
+            parsed = verified_page(chat, owner, ref, page, next_ordinal)
         except (TypeError, ValueError, KeyError, AttributeError) as error:
             raise _Missing(path, "historical transcript page owner, source, address or ordinals differ") from error
-        next_ordinal += len(posts.posts)
+        if parsed is not None:
+            next_ordinal += len(parsed.posts)
+            notes.update(post.ordinal for post in parsed.posts if post.kind == "note")
+    return notes
+
+
+def _history(data, ref):
+    try:
+        document = parse_strict(data)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(document, Mapping):
+        return None
+    schema, payload = document.get("schema"), document.get("payload")
+    if schema == CHAT_SCHEMA and isinstance(payload, Mapping) and "v1_history" in payload:
+        payload = payload["v1_history"]
+    elif schema != RECOVERED_CHAT_SCHEMA:
+        return None
+    env, _ = parse_scope_record(document)
+    if env.address != ref or not env.owner:
+        raise _Missing(_path(ref), "historical chat address or owner differs")
+    if schema == CHAT_SCHEMA:
+        chat_from_payload(ref, env.schema, env.payload)
+    return recovered_chat_from_payload(ref, RECOVERED_CHAT_SCHEMA, payload), env.owner
+
+
+def _direction_source(source):
+    return source.startswith("import:") and source.endswith(":history") and source.count(":") == 2
+
+
+def _directions(files, source, revisions, scenes, read_notes, prior_manifest):
+    """Check active and offline revisions against this archive and the actual note in its scene."""
+    archive = source.split(":")[1]
+    manifest_path = "/".join(manifest_parts(source))
+    if manifest_path not in files and not revisions:
+        return  # An unedited archive needs no direction source.
+    original_source = f"import:{archive}"
+    original_path = "/".join(manifest_parts(original_source))
+    original = _document(files, original_path, parse_source, "direction archive has no original source")
+    manifest = _document(files, manifest_path, parse_source, "direction source is missing")
+    try:
+        if original.source != original_source or not original.owner:
+            raise ValueError("original archive differs")
+        directions.check_manifest(archive, original.owner, manifest)
+        heads = manifest.head_refs()
+    except ValueError as error:
+        raise _Missing(manifest_path, "direction source address, owner, origin or heads differ") from error
+    if revisions and not heads:
+        raise _Missing(manifest_path, "edited directions have no active heads")
+    if prior_manifest is not None:
+        # Normal edit operations add or advance a head. Only an explicit keep-both choice may
+        # drop an unrelated offline edit's head; its immutable version remains in the archive.
+        try:
+            previous, _ = parse_source(parse_strict(prior_manifest))
+            directions.check_manifest(archive, original.owner, previous)
+        except (TypeError, ValueError, KeyError, AttributeError):
+            pass  # A valid native manifest can repair one that never had verified ownership.
+        else:
+            if previous.heads.keys() - manifest.heads.keys():
+                raise _Missing(manifest_path, "an existing direction head disappeared without explicit resolution")
+    for ref, head in heads.items():
+        if ref.kind != "v1-direction" or ref.at(head) not in revisions:
+            raise _Missing(manifest_path, "direction source head is missing or invalid")
+    for ref in sorted(revisions, key=str):
+        path = _path(ref)
+        env = _document(files, path, parse_record, "direction revision is missing or malformed")
+        try:
+            data = env.payload
+            scene = ChatRef.parse(data["chat"])
+            history, owner = scenes[scene]
+            ordinal = data["ordinal"]
+            if (owner != manifest.owner or history.source.archive_id != archive
+                    or type(ordinal) is not int or ordinal not in read_notes(history, owner)):
+                raise ValueError("revision does not identify a note owned by this archive")
+            directions.verified_text(history, ordinal, owner, ref, env)
+            if data["previous"] != "original" and ref.at(data["previous"]) not in revisions:
+                raise _Missing(_path(ref.at(data["previous"])), "direction's earlier revision is missing")
+        except _Missing:
+            raise
+        except (TypeError, ValueError, KeyError, AttributeError) as error:
+            raise _Missing(path, "direction revision does not match its scene, owner, ordinal or content") from error
+
+
+def is_direction_manifest(path):
+    if not path.endswith("/manifest.json"):
+        return False
+    kind, ref = _kind(path)
+    return kind == "manifest" and _direction_source(ref)
+
+
+def uncertain_pages(scan):
+    """Folders whose chat_transcript() listing would report an unreadable or unrecognized entry."""
+    found = set()
+    for path in (*scan.blocked, *scan.skipped):
+        parts = tuple(name_key(p) for p in path.split("/")) if path else ()
+        if not parts or (parts[0] == "campaigns" and (len(parts) < 3 or parts[2] == "transcripts")):
+            found.add(parts[:4])
+    return found
 
 
 def needs_check(writes, removals):
     for path in (*writes, *removals):
         kind, ref = _kind(path)
         if kind in ("chat", "transcript", "manifest") or (kind == "definition" and
-                ref.kind in ("scene-file", "scene-file-chunk")):
+                ref.kind in ("scene-file", "scene-file-chunk", "v1-direction")):
             return True
     return False
 
 
-def invalid_changes(current, writes, removals=(), *, inspect=()):
+def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), resolving=None):
     """Return conflicts only for proposed participants. Unrelated scenes can still sync.
 
     Chunk addresses identify their index; transcript addresses identify their chat. A changed
@@ -118,9 +216,14 @@ def invalid_changes(current, writes, removals=(), *, inspect=()):
     """
     changed = set(writes) | set(removals) | set(inspect)
     indexes, chats, archives = defaultdict(set), defaultdict(set), set()
+    direction_changes = defaultdict(set)
     for path in changed:
         kind, ref = _kind(path)
-        if kind == "manifest" and ref.count(":") == 1:
+        if kind == "manifest" and _direction_source(ref):
+            direction_changes[ref].add(path)
+        elif kind == "definition" and _direction_source(ref.source) and ref.kind == "v1-direction":
+            direction_changes[ref.source].add(path)
+        elif kind == "manifest" and ref.count(":") == 1:
             archives.add(ref)
         elif kind == "definition" and ref.kind == "scene-file":
             indexes[ref].add(path)
@@ -132,13 +235,24 @@ def invalid_changes(current, writes, removals=(), *, inspect=()):
             chats[ref].add(path)
         elif kind == "transcript":
             chats[ChatRef(ref.campaign_id, ref.chat_id)].add(path)
-    if not (indexes or chats or archives):
+    if not (indexes or chats or archives or direction_changes):
         return {}
     files = current
     if writes or removals:
         files = {**current, **writes}
         for path in removals:
             files.pop(path, None)
+    physical = defaultdict(list)
+    revisions = defaultdict(set)
+    for path in files:
+        if "/v1-direction/" in path:
+            kind, ref = _kind(path)
+            if kind == "definition" and _direction_source(ref.source) and ref.kind == "v1-direction":
+                revisions[ref.source].add(ref)
+        elif "/transcripts/" in path:
+            kind, ref = _kind(path)
+            if kind == "transcript":
+                physical[ChatRef(ref.campaign_id, ref.chat_id)].append(ref)
     problems = {}
     checked = {}
     manifests = {}
@@ -171,45 +285,67 @@ def invalid_changes(current, writes, removals=(), *, inspect=()):
             except _Missing:
                 pass
 
+    scenes = {}
+    notes = {}
+    # A changed transcript can invalidate an offline revision even if its head did not change.
+    dependent_paths = defaultdict(set)
+    for root in archives:
+        dependent_paths[root + ":history"].add("/".join(manifest_parts(root)))
+
+    def read_notes(history, owner):
+        directory = ("campaigns", history.ref.campaign_id, "transcripts", history.ref.chat_id)
+        if any(directory[:n] in uncertain for n in range(5)):
+            raise _Missing("/".join(directory), "historical transcript directory contains unreadable entries")
+        if history.ref not in notes:
+            notes[history.ref] = _pages(files, history, owner, physical[history.ref])
+        return notes[history.ref]
+
     for path in files:
         if "/chats/" not in path:
             continue
         kind, ref = _kind(path)
-        if kind != "chat" or (ref not in chats and not (indexes or archives)):
+        if kind != "chat":
             continue
         try:
-            document = parse_strict(files[path])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(document, Mapping):
-            continue
-        schema = document.get("schema")
-        payload = document.get("payload")
-        if schema == CHAT_SCHEMA and isinstance(payload, Mapping) and "v1_history" in payload:
-            payload = payload["v1_history"]
-        elif schema != RECOVERED_CHAT_SCHEMA:
-            continue
-        try:
-            env, _ = parse_scope_record(document)
-            history = recovered_chat_from_payload(ref, RECOVERED_CHAT_SCHEMA, payload)
+            entry = _history(files[path], ref)
+            if entry is None:
+                continue
+            scenes[ref] = entry
+            history, chat_owner = entry
+            if ref in chats:
+                dependent_paths[directions.source_for(history.source.archive_id)].update(chats[ref])
             pin = history.source.original_ref(ref)
             if ref not in chats and pin not in indexes and pin.source not in archives:
                 continue
-            if env.address != ref or not env.owner:
-                raise _Missing(path, "historical chat address or owner differs")
-            if env.schema == CHAT_SCHEMA:
-                chat_from_payload(ref, env.schema, env.payload)
             try:
                 linked, source, owner = read_original(pin)
             except _Missing as error:
                 raise _Missing(_path(pin), f"original-file index missing or invalid ({error})") from error
-            if linked != ref or source != history.source or owner != env.owner:
+            if linked != ref or source != history.source or owner != chat_owner:
                 failure = _Missing(_path(pin), "original-file index and historical chat differ in owner or provenance")
                 block(indexes.get(pin, ()), failure)
                 raise failure
-            _pages(files, history, env.owner)
+            read_notes(history, chat_owner)
         except _Missing as failure:
             block((*chats.get(ref, ()), failure.path), failure)
         except (ValueError, TypeError, KeyError, AttributeError):
             block(chats.get(ref, ()), _Missing(path, "historical chat metadata is malformed"))
+    # Removing a chat or its history marker must also preserve its existing direction revisions.
+    for ref in chats.keys() - scenes.keys():
+        chat_path = _path(ref)
+        if chat_path not in current:
+            continue
+        try:
+            prior = _history(current[chat_path], ref)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+        if prior is not None:
+            dependent_paths[directions.source_for(prior[0].source.archive_id)].update(chats[ref])
+    for source in direction_changes.keys() | dependent_paths.keys():
+        try:
+            manifest_path = "/".join(manifest_parts(source))
+            prior = current.get(manifest_path) if manifest_path in writes and manifest_path != resolving else None
+            _directions(files, source, revisions.get(source, set()), scenes, read_notes, prior)
+        except _Missing as failure:
+            block((*direction_changes[source], *dependent_paths[source], failure.path), failure)
     return problems

@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import base64
-import hashlib
-import json
 from collections.abc import Mapping
 from dataclasses import replace
 
+from grimoire import history_directions as directions
 from grimoire.chats import CHAT_SCHEMA
-from grimoire.core.identity import LegacyId, SourceRef, TranscriptRef
+from grimoire.core.identity import LegacyId, TranscriptRef
 from grimoire.play.historical_pages import history_record
 from grimoire.recovered_history import (
     RECOVERED_CHAT_SCHEMA, HistorySource, RecoveredChat, history_page_from_payload,
@@ -117,33 +116,32 @@ def _page(api, args):
 
 
 def _note_source(api, history):
-    source = f"import:{history.source.archive_id}:history"
+    source = directions.source_for(history.source.archive_id)
     marker = {"history_directions": history.source.archive_id}
     try:
         stored = api.store.read_source(source)
     except RecordNotFound:
         return SourceManifest(source, api.owner, "Scene directions", extra=marker), None
     manifest = stored.manifest
-    if manifest.owner != api.owner or manifest.extra.get("history_directions") != history.source.archive_id:
-        raise ApiRefused("source_exists", "This scene's direction source has a different owner or origin.")
+    try:
+        directions.check_manifest(history.source.archive_id, api.owner, manifest)
+    except ValueError as error:
+        raise ApiRefused("source_exists", "This scene's direction source has a different owner or origin.") from error
     return manifest, stored.etag
 
 
 def _note(api, history, post, manifest):
-    coordinate = [str(history.ref), history.source.sha256, post.ordinal]
-    entity = hashlib.sha256(json.dumps(coordinate).encode()).hexdigest()[:24]
-    ref = SourceRef(manifest.source, "v1-direction", "d-" + entity)
+    ref = directions.direction_ref(history, post.ordinal)
     revision = manifest.heads.get(f"{ref.kind}/{ref.entity_id}")
     if revision is None:
         return ref, "original", post.text
     found = api.store.check_definition(ref.at(revision))
     if isinstance(found, StoredDefinition):
-        env = found.envelope
-        data = env.payload
-        if (env.extra.get("schema") == "grimoire.v1-history-direction/1" and env.owner == api.owner and
-                data.get("chat") == str(history.ref) and data.get("ordinal") == post.ordinal and
-                data.get("original_sha256") == history.source.sha256 and isinstance(data.get("text"), str)):
-            return ref, revision, data["text"]
+        try:
+            text = directions.verified_text(history, post.ordinal, api.owner, ref.at(revision), found.envelope)
+        except ValueError as error:
+            raise ApiRefused("history_unreadable", "The current stage direction has different provenance.") from error
+        return ref, revision, text
     raise ApiRefused("history_unreadable", "The current version of this stage direction could not be verified.")
 
 
@@ -184,10 +182,9 @@ def edit_direction(api, args):
         if text != current:
             data = {"chat": str(history.ref), "ordinal": ordinal, "original_sha256": history.source.sha256,
                     "previous": revision, "text": text}
-            new = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:32]
-            target = ref.at("r-" + new)
+            target = ref.at(directions.revision_of(data))
             txn = api.store.transaction()
-            txn.put(RecordEnvelope(target, data, owner=api.owner, extra={"schema": "grimoire.v1-history-direction/1"}), None)
+            txn.put(RecordEnvelope(target, data, owner=api.owner, extra={"schema": directions.SCHEMA}), None)
             txn.put(replace(manifest, heads={**manifest.heads, f"{ref.kind}/{ref.entity_id}": target.revision}), etag)
             try:
                 txn.commit(api.owner_handle)
