@@ -2,7 +2,7 @@
 from collections.abc import Mapping
 
 from grimoire.context import MAX_ENTRIES, MAX_ENTRY_TEXT, MAX_KEYS, safe_text, valid_key
-from grimoire.scene.model import MAX_TEXT as MAX_SCENE_LINE_TEXT
+from grimoire.core.scene_text import MAX_SCENE_TEXT
 
 
 def classify(family, frontmatter):
@@ -111,8 +111,8 @@ def content_issue(payload):
         for opening in openings:
             if not isinstance(opening, Mapping) or not isinstance(opening.get("id"), str) or not opening["id"]:
                 return "Each opening needs an id."
-            if not safe_text(opening.get("text"), MAX_SCENE_LINE_TEXT):
-                return f"Openings need nonblank, safe text of at most {MAX_SCENE_LINE_TEXT} characters."
+            if not safe_text(opening.get("text"), MAX_SCENE_TEXT):
+                return f"Openings need nonblank, safe text of at most {MAX_SCENE_TEXT} characters."
     return None
 
 
