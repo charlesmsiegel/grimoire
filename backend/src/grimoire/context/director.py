@@ -23,7 +23,7 @@ from .pack import pack
 from .trigger import SceneWords
 
 
-def director_lore(snapshot: EffectiveSnapshot, *, campaign_id: str, table_text: str, budget: Budget,
+def director_lore(snapshot: EffectiveSnapshot, *, campaign_id: str, table_text: str, budget: Budget, literal_seed: str | None = None,
                   readers: Mapping[str, EntryReader] | None = None, unpack: Unpack | None = None,
                   count: TokenCounter = estimate_tokens, measurement: str = "estimated") -> LorePack:
     """The director's bounded lore from ``snapshot``'s bound ``lorebook`` and ``scenario`` sources.
@@ -53,7 +53,7 @@ def director_lore(snapshot: EffectiveSnapshot, *, campaign_id: str, table_text: 
     if type(measurement) is not str or measurement not in MEASUREMENTS:
         raise ContextError(f"measurement must be one of {sorted(MEASUREMENTS)}", "invalid_measurement")
     basis = selection_basis(snapshot, campaign_id)
-    found, untriggered, problems = lore(snapshot, SceneWords([table_text]), readers, unpack, AUDIENCES)
+    found, untriggered, problems = lore(snapshot, SceneWords([table_text], literal_text=literal_seed), readers, unpack, AUDIENCES)
     items, omitted = pack(found, budget, count)
     problems += lore_problems(snapshot)
     return LorePack(budget, measurement, items, omitted, tuple(sorted(untriggered, key=lambda pair: str(pair[0]))),

@@ -139,7 +139,7 @@ def lore(snapshot: EffectiveSnapshot, scene: SceneWords, readers: Mapping[str, E
             continue
         problems += [SourceProblem("skipped_entry", pinned, f"{entry.entry_id}:{entry.reason}")
                      for entry in skipped if entry.audience in audiences]  # another audience's skip is withheld
-        scene.prime(sequence for entry in entries if entry.audience in audiences and not entry.constant
+        scene.prime(sequence for entry in entries if entry.audience in audiences and not entry.constant and not entry.literal_keys
                     for sequence in (*entry.key_sequences, *entry.secondary_sequences))  # a pass per key length
         quiet = 0
         for entry in entries:
@@ -148,7 +148,7 @@ def lore(snapshot: EffectiveSnapshot, scene: SceneWords, readers: Mapping[str, E
             if entry.constant:
                 rank: tuple[object, ...] = (0, 0, entry.order, str(pinned), entry.entry_id)
             else:
-                hits = scene.count(entry.key_sequences)
+                hits = scene.literal_hits(entry.keys) if entry.literal_keys else scene.count(entry.key_sequences)
                 if not hits or not _secondary_holds(scene, entry):
                     quiet += 1
                     continue

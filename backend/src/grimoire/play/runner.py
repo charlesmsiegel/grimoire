@@ -15,6 +15,8 @@ belief, a ruling or a disclosure.
 
 from __future__ import annotations
 
+from grimoire.cards.v1_access import imported, scenario_openings
+
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
@@ -540,6 +542,16 @@ class SceneRunner:
         line_id = f"{record.turn_id}.{take}.1"
         for binding in chat.active_bindings("scenario"):
             payload = _payload(context.captured.snapshot, binding.ref, "scenario")
+            if imported(payload):
+                from grimoire.import_v1.authored_scope import greeting_evidence
+                openings = scenario_openings(payload, lambda: greeting_evidence(
+                    self.store, binding.ref, chat.ref.campaign_id))
+                if not openings:
+                    continue
+                text = _first_text(openings, wanted=chosen, chosen=chosen is not None)
+                if text:
+                    return SceneLine(line_id, None, NARRATOR, text, scene.players)
+                continue
             text = _first_text(payload.get("openings"), wanted=chosen, chosen=chosen is not None)
             if text:
                 return SceneLine(line_id, None, NARRATOR, _macros(text, None, user), scene.players)
@@ -868,7 +880,9 @@ class SceneRunner:
         with span("pack") as packed:
             built = actor_context(context.view, chat, ledger, actor, as_of=as_of,
                                   budget=self.budget if budget is None else budget,
-                                  present=seen, scene_text=render(heard), memory=memory)
+                                  present=seen, scene_text=render(heard), memory=memory,
+                                  literal_seed=_literal_seed(turns, actor),
+                                  authored_evidence=self._authored_evidence(chat))
             packed.count(items=len(built.pack.items), omitted=len(built.pack.omitted))
         view = snapshot_actor_view(snap.instance(actor), snap, knowledge)
         kwargs = dict(heard=heard, secrets=self.secrets, names=scene.names, context=built.pack, snapshot=snap)
@@ -991,6 +1005,12 @@ class SceneRunner:
         except GoalError as error:
             raise _refuse(error.reason, f"the agenda of {agenda.actor} cannot be used") from None
 
+    def _authored_evidence(self, chat):
+        def check(ref):
+            from grimoire.import_v1.authored_scope import authored_evidence
+            return authored_evidence(self.store, ref, chat.campaign_id)
+        return check
+
     def _director(self, context: _Context, turns: Sequence[TurnRecord]):
         with span("brief.director"):
             return self._director_brief(context, turns)
@@ -1003,7 +1023,8 @@ class SceneRunner:
         table = table_lines(turns, scene.names, before=scene.imported,  # 041: on a stage, what a PC heard then
                             outcomes=outcome_lines(self, turns, scene.names)[0], as_heard=True)
         with span("pack") as packed:
-            lore = chat_lore(context.view, chat, table_text=render(table), budget=self.budget).lore
+            lore = chat_lore(context.view, chat, table_text=render(table), budget=self.budget,
+                             literal_seed=_literal_seed(turns, None), authored_evidence=self._authored_evidence(chat)).lore
             packed.count(items=len(lore.items), omitted=len(lore.omitted))
         names = {actor.instance_id: name for actor, name in scene.names.items()}
         here = [a.instance_id for a in scene.on_stage]  # 041: a cast member off stage is not in the scene's present
@@ -1521,6 +1542,15 @@ def _on_show(scene: Scene, principal: str, owner: bool) -> tuple[str, ...]:
     if take is None:
         return ()
     return tuple(line.line_id for line in take.shown() if owner or _heard(scene, take, line, principal))
+
+
+def _literal_seed(turns, actor):
+    """The current turn's original visible player input, without synthesized speaker labels or memory."""
+    if not turns or not turns[-1].open:
+        return None
+    posts = [post.text for post in turns[-1].posts
+             if (actor in post.audience if actor is not None else not post.private)]
+    return "\n".join(posts)
 
 
 def _heard(scene: Scene, take: Take, line: SceneLine, principal: str) -> bool:

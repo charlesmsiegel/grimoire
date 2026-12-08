@@ -1,0 +1,77 @@
+"""Access policy shared by the V1 mapper and native record readers."""
+from collections.abc import Mapping
+
+from grimoire.context import MAX_KEYS, valid_key
+
+
+def classify(family, frontmatter):
+    meta = frontmatter
+    public = (meta.get("secrecy", "") in ("", "public")
+              and not meta.get("owners") and not meta.get("known_by"))
+    gates = []
+    activation = "none"
+    if family == "greetings":
+        gates = [key for key in ("requires_tags", "present", "character", "location", "version",
+                                 "phase", "sequence", "conditions") if meta.get(key)]
+        if meta.get("predecessor_join", "all") not in ("", "all"):
+            gates.append("predecessor_join")
+        if meta.get("pcless") not in (None, "", "false"):
+            gates.append("pcless")
+    if family in ("items", "groups", "locations", "creatures") and any(
+            meta.get(key) for key in ("keys", "secondary_keys", "scan_depth", "sticky", "cooldown",
+                                      "priority", "keep", "recursion", "key_logic")):
+        activation = "pending"
+    if family == "lore":
+        value = meta.get("keys")
+        keys = [key.strip() for key in value.split(",") if key.strip()] if isinstance(value, str) else []
+        defaults = {"secondary_keys": "", "key_logic": "and_any", "scan_depth": "", "sticky": "0",
+                    "cooldown": "0", "priority": "100", "keep": "false", "recursion": "none"}
+        simple = all(meta.get(key, "") in ("", default) for key, default in defaults.items())
+        activation = ("literal_keys" if public and simple and 0 < len(keys) <= MAX_KEYS
+                      and all(valid_key(key) for key in keys) else "pending")
+    return {"audience": "common" if public else "owner", "activation": activation, "gates": gates}
+
+
+def imported(payload):
+    return "v1_access" in payload or "v1_record" in payload
+
+
+def owner_projection(payload):
+    policy = payload.get("v1_access")
+    if not isinstance(policy, Mapping):
+        return payload
+    projected = dict(payload)
+    for field in ("description", "entries", "openings"):
+        if "authored_" + field in policy:
+            projected[field] = policy["authored_" + field]
+    return projected
+
+
+def policy_matches(payload):
+    record = payload.get("v1_record")
+    policy = payload.get("v1_access")
+    if not isinstance(record, Mapping) or not isinstance(policy, Mapping):
+        return False
+    meta = record.get("frontmatter")
+    if not isinstance(meta, Mapping):
+        return False
+    family = record.get("family")
+    slots = {"greetings": "authored_openings", "lore": "authored_entries",
+             "items": "authored_description", "locations": "authored_description",
+             "groups": "authored_description", "creatures": "authored_description"}
+    if not isinstance(family, str) or family not in slots or set(policy) - {"audience", "activation", "gates", slots[family]}:
+        return False
+    expected = classify(family, meta)
+    return all(policy.get(key) == value or (key == "gates" and isinstance(policy.get(key), tuple)
+               and list(policy[key]) == value) for key, value in expected.items())
+
+
+def scenario_openings(payload, evidence):
+    if not imported(payload):
+        return payload.get("openings")
+    policy = payload.get("v1_access")
+    if (policy_matches(payload) and payload["v1_record"].get("family") == "greetings"
+            and policy["audience"] == "common" and not policy["gates"] and evidence()):
+        return policy.get("authored_openings")
+    return ()
+

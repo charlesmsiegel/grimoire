@@ -238,6 +238,16 @@ function sheetTab(ctx, page) {
   const { read } = page;
   const main = el("div", { class: "source-main g-stack g-loose" });
   const parts = read.effective ? composed(ctx, read) : { top: written(ctx, read), rest: [] };
+  const policy = read.payload?.v1_access;
+  if (policy) {
+    const notes = [];
+    if (policy.audience === "owner") notes.push("Only the library owner can read this imported content.");
+    if (policy.activation === "pending") notes.push("Its V1 activation conditions await support in play.");
+    if (policy.activation === "literal_keys") notes.push("Play checks literal keys in the current visible post. Earlier-post and recursive activation are pending.");
+    if (policy.gates?.length) notes.push("Opening conditions pending in play: " + policy.gates.join(", ") + ".");
+    else if (read.family === "scenario") notes.push("Play checks this opening against the reviewed plot map for the selected scope.");
+    if (notes.length) main.append(ui.notice(notes.join(" ")));
+  }
   main.append(...parts.top);
   const opens = opensWith(read);
   if (opens.length) {
@@ -293,7 +303,9 @@ function composed(ctx, read) {
   const fields = view.fields;
   const nodes = [];
   const description = fields.find((item) => item.field === "description");
-  if (description) nodes.push(fieldBlock(ctx, read, description, { lede: true, editable }));
+  if (typeof read.payload?.v1_access?.authored_description === "string") {
+    nodes.push(labelled(el, "Authored description", el("p", { class: "source-lede" }, read.payload.description)));
+  } else if (description) nodes.push(fieldBlock(ctx, read, description, { lede: true, editable }));
   else if (!read.derived) nodes.push(el("p", { class: "g-muted" }, "No description yet."));
   const sections = fields.filter((item) => item.field.startsWith("section:"));
   if (sections.length) nodes.push(el("div", { class: "source-sections" }, sections.map((item) => fieldBlock(ctx, read, item, { editable }))));

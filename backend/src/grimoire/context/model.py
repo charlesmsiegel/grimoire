@@ -131,6 +131,7 @@ class LoreEntry:
     order: int = 0
     secondary_keys: tuple[str, ...] = ()
     secondary_logic: str = "and_any"
+    literal_keys: bool = False
     #: each key's normalized words, computed once here so every actor's lookup reuses them
     key_sequences: tuple[tuple[str, ...], ...] = field(init=False, repr=False, compare=False)
     secondary_sequences: tuple[tuple[str, ...], ...] = field(init=False, repr=False, compare=False)
@@ -150,6 +151,8 @@ class LoreEntry:
         if type(self.secondary_logic) is not str or self.secondary_logic not in SECONDARY_LOGICS:
             raise _fail(f"entry {self.entry_id}: secondary_logic must be one of {sorted(SECONDARY_LOGICS)}",
                         "invalid_entry")
+        if type(self.literal_keys) is not bool or self.literal_keys and (self.constant or self.secondary_keys):
+            raise _fail(f"entry {self.entry_id}: literal matching needs simple positive keys", "invalid_entry")
         if type(self.constant) is not bool:
             raise _fail(f"entry {self.entry_id}: constant must be a bool", "invalid_entry")
         if type(self.audience) is not str or self.audience not in AUDIENCES:

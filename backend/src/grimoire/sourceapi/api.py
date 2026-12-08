@@ -9,6 +9,8 @@ Every ref is written in its own string form, so a client hands it back unchanged
 
 from __future__ import annotations
 
+from grimoire.cards.v1_access import imported, owner_projection
+
 import re
 import threading
 import uuid
@@ -247,7 +249,7 @@ class SourceApi:
             "source_title": source.manifest.title, "kind": ref.kind, "id": ref.entity_id,
             "revision": stored.ref.revision, "head": head.ref.revision, "is_head": stored.ref == head.ref,
             "revisions": list(self.authoring.revisions(ref)), "schema": schema, "family": family,
-            "name": stored.name or None, "etag": stored.etag, "manifest_etag": source.etag, "payload": payload,
+            "name": stored.name or None, "etag": stored.etag, "manifest_etag": source.etag, "payload": owner_projection(payload) if isinstance(payload, dict) else payload,
             "envelope": {"owner": stored.envelope.owner, "extra": {key: thaw(value) for key, value
                                                                    in stored.envelope.extra.items()}},
             "derived": derived, "base": None, "effective": None, "composition_error": None,
@@ -273,6 +275,8 @@ class SourceApi:
                                if other.entity_key != ref.entity_key] if stored.name else []
         detail["chats"] = self._linked_chats(ref)
         detail["actions"] = _actions(ref, family, derived, stored.ref == head.ref, detail["composition_error"])
+        if isinstance(payload, Mapping) and imported(payload):
+            detail["actions"]["save_raw"] = "Use the structured fields to preserve the imported access policy."
         detail["unavailable"] = UNAVAILABLE
         return detail
 

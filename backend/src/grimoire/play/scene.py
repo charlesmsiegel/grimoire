@@ -5,6 +5,8 @@ Split out of ``runner.py`` to keep each module readable; nothing here writes. Se
 
 from __future__ import annotations
 
+from grimoire.cards.v1_access import imported
+
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -362,6 +364,8 @@ def _scenario_text(context: _Context) -> str:
     chat = context.captured.chat
     for binding in chat.active_bindings("scenario"):
         payload = _payload(context.captured.snapshot, binding.ref, "scenario")
+        if imported(payload):
+            continue  # V1 greetings contribute only an explicitly eligible opening
         parts = []
         premise = payload.get("premise")
         if isinstance(premise, str) and premise.strip():
