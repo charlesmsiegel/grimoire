@@ -10,6 +10,50 @@ from textapi_fixtures import Device, secure
 from v1_fixture import CAMPAIGN, frontmatter, write
 
 
+def test_offline_edits_to_distinct_rules_packs_sync_independently(tmp_path):
+    from contextlib import closing
+    from grimoire.import_v1.catalog import Catalog
+    from grimoire.mechanicsstore.v1_pack import open_pack, read_member
+    from grimoire.peersync import transfer
+    from peersync_helpers import PHONE, paired, serving
+
+    old = tmp_path / "old"
+    for name in ("lantern", "signal"):
+        write(old, f"modules/{name}/module.md", frontmatter([("name", name)]))
+        write(old, f"modules/{name}/sheets.json", "{}")
+        write(old, f"modules/{name}/rules/watch.md", "Original rule.")
+    desk, phone, _ = paired(tmp_path)
+    with closing(desk), closing(phone):
+        home = tmp_path / "home"
+        home.mkdir()
+        catalog = Catalog(desk.store, home=home, environ={})
+        generation = catalog.refresh(old, "fixture")["generation"]
+        plan = catalog.plan("fixture", generation, {"whole_library": True}, handle=desk.handle, owner=OWNER)
+        pins = [SourceRef.parse(r["ref"]) for r in plan.review()["mapping"]["rules_packs"]]
+        plan.apply()
+        old.rename(tmp_path / "unplugged")
+        assert len(pins) == 2
+        with serving(phone) as srv:
+            assert transfer(desk.store, desk.authority, PHONE, srv.address).status == "synced"
+        edits = [b"Morning watch.", b"Evening watch."]
+        for peer, pin, text in zip((desk, phone), pins, edits):
+            edit_member(peer.store, peer.handle, pin, "rules/watch.md", text, owner=OWNER)
+        with serving(phone) as srv:
+            report = transfer(desk.store, desk.authority, PHONE, srv.address)
+        assert report.status == "synced", report
+        for peer in (desk, phone):
+            for pin, text in zip(pins, edits):
+                pack = open_pack(peer.store, pin.unpinned(), owner=OWNER)
+                assert read_member(peer.store, pack, "rules/watch.md", owner=OWNER) == text
+                original = open_pack(peer.store, pin, owner=OWNER)
+                assert read_member(peer.store, original, "rules/watch.md", owner=OWNER) == b"Original rule."
+        for peer, text in ((desk, b"Clear."), (phone, b"Cloudy.")):
+            current = open_pack(peer.store, pins[0].unpinned(), owner=OWNER)
+            edit_member(peer.store, peer.handle, current.ref, "rules/watch.md", text, owner=OWNER)
+        with serving(phone) as srv:
+            assert transfer(desk.store, desk.authority, PHONE, srv.address).status == "conflicts"
+
+
 def test_reviewed_world_pack_rebind_updates_inheritors_and_keeps_an_explicit_opt_out(tmp_path):
     import json
     import pytest

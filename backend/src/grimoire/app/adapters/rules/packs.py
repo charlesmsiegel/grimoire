@@ -23,8 +23,8 @@ def available(ctx, *, source_id=None):
                 if ref.kind == "rules-pack":
                     target = ref.at(rev)
                     try:
-                        pack = open_pack(ctx.store, target, owner=ctx.owner)
-                        rows.append({"ref": str(target), "id": pack.id, "name": pack.name})
+                        pack = open_pack(ctx.store, ref, owner=ctx.owner)
+                        rows.append({"ref": str(pack.ref), "id": pack.id, "name": pack.name})
                     except (ValueError, KeyError, TypeError, StoreError):
                         rows.append({"ref": str(target), "name": target.entity_id, "problem": "pack_unavailable"})
     return rows
@@ -35,7 +35,7 @@ def _view(ctx, ref):
     manifest = ctx.store.read_source(ref.source).manifest
     key = "rules-pack/" + ref.entity_id
     data = {"ref": str(pack.ref), "id": pack.id, "name": pack.name,
-            "current": str(ref.at(manifest.heads[key])),
+            "current": str(open_pack(ctx.store, ref.unpinned(), owner=ctx.owner).ref),
             "original": str(ref.at(manifest.extra["original_packs"][key]))}
     return pack, data
 

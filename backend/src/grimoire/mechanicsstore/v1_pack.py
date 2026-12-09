@@ -11,7 +11,7 @@ from grimoire.core.identity import SourceRef
 from grimoire.mechanics.v1 import released_packs
 from grimoire.migrate_v1._text import decode, parse_frontmatter
 from grimoire.store.jsonfmt import thaw
-from grimoire.store import RecordEnvelope, StoredDefinition
+from grimoire.store import RecordEnvelope, SourceManifest, StoredDefinition
 
 CHUNK_BYTES = 192 * 1024
 PAGE_MEMBERS = 128
@@ -37,6 +37,48 @@ def pack_ref(archive, module, origin="user"):
 def _record(base, data, owner):
     ref = base.at("r-" + _hash_json(data)[:32])
     return RecordEnvelope(ref, data, owner=owner, extra={"schema": _schema(ref.kind)})
+
+
+def _head_ref(base):
+    source = base.source.removesuffix(":mechanics") + ":edit-" + _hash_json(str(base))[:24]
+    return SourceRef(source, "rules-head", "current")
+
+
+def _edit_head(store, base, owner):
+    head = _head_ref(base)
+    source = store.check_source(head.source)
+    if source == "missing_source":
+        return head, None
+    if (isinstance(source, str) or source.manifest.owner != owner
+            or source.manifest.extra.get("rules_record") != str(base)):
+        raise ValueError("The edited rules record has a different owner or origin.")
+    return head, source
+
+
+def current_revision(store, manifest, base, owner):
+    head, source = _edit_head(store, base, owner)
+    if source is None:
+        return manifest.heads.get(f"{base.kind}/{base.entity_id}")
+    revision = source.manifest.heads.get("rules-head/current")
+    if revision is None:
+        raise ValueError("The current rules revision was removed.")
+    data = _read(store, head.at(revision), head, owner)
+    pin = SourceRef.parse(data["active"])
+    if data["subject"] != str(base) or pin.unpinned() != base or not pin.pinned:
+        raise ValueError("The edited rules revision belongs to a different record.")
+    return pin.revision
+
+
+def publish_head(store, txn, pin, owner):
+    """Publish each mutable choice under its own source. Pack members stay immutable."""
+    base = pin.unpinned()
+    head, source = _edit_head(store, base, owner)
+    manifest = (source.manifest if source else
+                SourceManifest(head.source, owner, "Rules revision", extra={"rules_record": str(base)}))
+    record = _record(head, {"subject": str(base), "active": str(pin)}, owner)
+    stage_immutable(store, txn, record, owner)
+    heads = {**manifest.heads, "rules-head/current": record.address.revision}
+    txn.put(replace(manifest, heads=heads), source.etag if source else None)
 
 
 def _member_records(base, path, role, raw, owner):
@@ -112,7 +154,7 @@ def open_pack(store, ref, *, owner):
             raise ValueError("rules archive owner or provenance differs")
         base = ref.unpinned()
         if not ref.pinned:
-            head = source.manifest.heads.get("rules-pack/" + ref.entity_id)
+            head = current_revision(store, source.manifest, base, owner)
             if not head:
                 raise ValueError("rules pack has no current revision")
             ref = ref.at(head)
@@ -195,6 +237,10 @@ def member_bytes(store, base, path, role, pin, owner):
 def stage_revision(store, txn, heads, record, owner):
     key = f"{record.address.kind}/{record.address.entity_id}"
     heads[key] = record.address.revision
+    stage_immutable(store, txn, record, owner)
+
+
+def stage_immutable(store, txn, record, owner):
     existing = store.check_definition(record.address)
     if isinstance(existing, StoredDefinition):
         _read(store, record.address, record.address.unpinned(), owner)
@@ -223,14 +269,12 @@ def edit_member(store, handle, expected, path, raw, *, owner):
         if rules["errors"]:
             raise ValueError("Cannot publish this rules pack: " + "; ".join(rules["errors"]))
         base = pack.ref.unpinned()
-        source = store.read_source(base.source)
         root = _read(store, pack.ref, base, owner)
         role, old_member = pack.members[path]
         txn = store.transaction()
-        heads = dict(source.manifest.heads)
 
         for member in _member_records(base, path, role, raw, owner):
-            stage_revision(store, txn, heads, member, owner)
+            stage_immutable(store, txn, member, owner)
         pages = list(root["pages"])
         index = list(pack.members).index(path) // PAGE_MEMBERS
         page = SourceRef.parse(pages[index])
@@ -238,13 +282,13 @@ def edit_member(store, handle, expected, path, raw, *, owner):
         entries = [{**row, "ref": str(member.address)} if row["ref"] == str(old_member) else dict(row)
                    for row in data["entries"]]
         revised_page = _record(page.unpinned(), {**data, "entries": entries}, owner)
-        stage_revision(store, txn, heads, revised_page, owner)
+        stage_immutable(store, txn, revised_page, owner)
         pages[index] = str(revised_page.address)
         name = pack.name
         if path == "module.md":
             name = parse_frontmatter(decode(raw))[0].get("name") or pack.id
         updated = _record(base, {**root, "name": name, "pages": pages}, owner)
-        stage_revision(store, txn, heads, updated, owner)
-        txn.put(replace(source.manifest, heads=heads), source.etag)
+        stage_immutable(store, txn, updated, owner)
+        publish_head(store, txn, updated.address, owner)
         txn.commit(handle)
         return updated.address
