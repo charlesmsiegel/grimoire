@@ -1115,7 +1115,8 @@ class ImportPlan:
                             or identities != self.receipts.report.get("scene_identities", {}))
         from .file_coverage import review_files
         prior_files = self.receipts.report.get("file_coverage", {})
-        reviewed_files = review_files(manifest, self.selection, self._review["mapping"], prior_files)
+        reviewed_files = review_files(manifest, self.selection, self._review["mapping"],
+                                      self._review["not_imported"], prior_files)
         if reviewed_files:
             self._review["file_coverage"] = reviewed_files
             coverage_changed |= reviewed_files != prior_files

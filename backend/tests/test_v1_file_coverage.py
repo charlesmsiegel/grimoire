@@ -19,6 +19,7 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     env = Env(tmp_path)
     raw = (env.v1 / SCENE).read_bytes()
     journal = CAMPAIGN + "/journal.json"
+    lore = "worlds/saltmarch/lore/the-salt-pact.md"
     write(env.v1, journal, '{"entries":[]}')
     try:
         catalog = Catalog(env.store, home=env.home, environ={})
@@ -46,6 +47,12 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
         assert outcomes["read_transcript"] == outcomes["read_original"] == "verified"
         history = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": journal})
         assert history["rows"][0]["uses"][0]["status"] == "pending"
+        evidence = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": lore})
+        opened, runtime = evidence["rows"][0]["uses"]
+        assert opened["status"] == "verified" and opened["operation"] == "open_authored_revision"
+        assert runtime["status"] == "pending" and "earlier-post key matching" in runtime["gates"]
+        record = api.call("sources.read", {"ref": opened["ref"]})
+        assert "An old agreement." in record["payload"]["entries"][0]["content"]
     folder.joinpath(*address_parts(TranscriptRef(CHAT.campaign_id, CHAT.chat_id, 1))).unlink()
     with Device(folder) as device:
         page = AppApi(device.api).call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})

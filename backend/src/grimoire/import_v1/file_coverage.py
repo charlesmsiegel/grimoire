@@ -1,27 +1,38 @@
 """Per-file migration evidence checked against the destination's actual readers."""
 from __future__ import annotations
 
-from grimoire.core.identity import ChatRef, LegacyId
+from collections import defaultdict
+from collections.abc import Mapping
+
+from grimoire.core.identity import ChatRef, LegacyId, SourceRef
 from grimoire.history_original import read_original
 from grimoire.play.historical_pages import history_record
 from grimoire.recovered_history import page_set_gap, verified_page
-from grimoire.store import StoreError
+from grimoire.store import StoreError, StoredDefinition
 
 
-def review_files(manifest, selection, mapping, previous):
+def review_files(manifest, selection, mapping, not_imported, previous):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
-    scene_paths = {row["path"] for row in manifest["scenes"]}
     selected_campaigns = set(selection.campaigns)
+    scene_paths = {row["path"] for row in manifest["scenes"] if row["campaign"] in selected_campaigns}
+    authored = {LegacyId.parse(row["legacy_id"]).path: row["ref"] for row in mapping["records"]}
+    chosen = {"world": selection.worlds, "campaign": selected_campaigns}
+    authored_paths = {row["path"] for row in manifest["records"] if row["scope_id"] in chosen.get(row["scope"], ())}
+    pending = defaultdict(set)
+    for omission in not_imported:
+        if omission.get("reason") == "authored_runtime_pending":
+            pending[omission["legacy_id"]].update(omission.get("gates", ()))
     reviewed = dict(previous)
     for entry in manifest["entries"]:
         path = entry["path"]
         parts = path.split("/")
-        if (entry["kind"] != "file" or len(parts) < 3 or parts[0] != "campaigns"
-                or parts[1] not in selected_campaigns):
+        if entry["kind"] != "file":
             continue
         is_scene = path in scene_paths
-        if not is_scene and parts[2:] != ["journal.json"]:
+        is_authored = path in authored_paths
+        journal = parts[0] == "campaigns" and len(parts) == 3 and parts[1] in selected_campaigns and parts[2] == "journal.json"
+        if not (is_scene or is_authored or journal):
             continue
         legacy = entry.get("legacy_id")
         if not legacy:
@@ -39,6 +50,14 @@ def review_files(manifest, selection, mapping, previous):
                 else:
                     use["reason"] = "unmapped_scene"
                 row["uses"].append(use)
+        elif is_authored:
+            ref = authored.get(path)
+            row["uses"].append({"operation": "open_authored_revision", "status": "planned", "ref": ref}
+                               if ref else {"operation": "open_authored_revision", "status": "pending",
+                                            "reason": "unmapped_authored_record"})
+            if legacy in pending:
+                row["uses"].append({"operation": "use_in_play", "status": "pending",
+                                    "reason": "authored_runtime_pending", "gates": sorted(pending[legacy])})
         else:
             row["uses"].append({"operation": "read_journal", "status": "pending", "reason": "journal_consumer_pending"})
         reviewed[path] = row
@@ -89,7 +108,16 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
 
 def receipt_page(store, files, archive, owner, *, path=None, offset=0):
     def verify(key, digest, use):
-        _check_history(store, key, digest, use, archive, owner)
+        if use["operation"] == "open_authored_revision":
+            found = store.check_definition(SourceRef.parse(use["ref"]))
+            if not isinstance(found, StoredDefinition) or found.envelope.owner != owner:
+                raise ValueError("The authored revision is unavailable")
+            origin = found.envelope.payload.get("v1_record", {})
+            if not isinstance(origin, Mapping) or (origin.get("legacy_id"), origin.get("sha256")) != (
+                    str(LegacyId(archive, key)), digest):
+                raise ValueError("The authored revision does not match this file")
+        else:
+            _check_history(store, key, digest, use, archive, owner)
 
     with store.read_pass():
         return evidence_page(files, path=path, offset=offset, verify=verify)
