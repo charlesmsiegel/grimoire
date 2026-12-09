@@ -6,7 +6,7 @@ from dataclasses import replace
 from grimoire.core.identity import ScopeRef, SourceRef
 from grimoire.mechanicsstore.v1_pack import _digest, _member_records, _record, make_records, pack_ref
 from grimoire.mechanicsstore.v1_sheets import binding_ref, sheet_ref
-from grimoire.store import SourceManifest
+from grimoire.store import SourceManifest, StoredDefinition
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts, manifest_parts
 
@@ -104,20 +104,44 @@ def _prepare(plan, origin, records):
     return []
 
 
-def _admit_scope_record(plan, heads, prior, origin, records):
+def _returns_to_pending_pack(plan, head, claimed, record, module):
+    """The only automatic binding change fills the exact dependency missing on the last review."""
+    if not claimed or not module or not record.payload.get("pack"):
+        return False
+    base = record.address.unpinned()
+    if not head or str(base.at(head)) != claimed:
+        return False
+    previous = plan.store.check_definition(base.at(head))
+    if not isinstance(previous, StoredDefinition) or previous.envelope.owner != plan.owner:
+        return False
+    path = "/".join(address_parts(previous.envelope.address))
+    if plan.receipts.written.get(path) != previous.etag:
+        return False
+    pending = {**record.payload, "pack": None}
+    # New receipts retain the effective V1 choice even on an inherited campaign or an unscoped sheet.
+    if previous.envelope.payload.get("pending_module") == module:
+        pending["pending_module"] = module
+    elif module not in (pending.get("requested"), pending.get("module_scope")):
+        return False
+    return previous.envelope == _record(base, pending, plan.owner)
+
+
+def _admit_scope_record(plan, heads, prior, origin, records, module):
     candidates = _prepare(plan, origin, records)
     if not candidates:
         return None
     ref = candidates[-1].envelope.address
     key = f"{ref.kind}/{ref.entity_id}"
     claimed = prior.get((origin, ref.kind))
-    if claimed and (key not in heads or claimed != str(ref)) or not claimed and key in heads:
+    fill_pending = _returns_to_pending_pack(plan, heads.get(key), claimed, candidates[-1].envelope, module) if claimed != str(ref) else False
+    if (claimed and (key not in heads or claimed != str(ref)) and not fill_pending) or (not claimed and key in heads):
         _discard(plan, candidates)
         plan._unresolve(origin, "rules_record_changed_or_removed", str(ref))
         return None
     for target in candidates:
         plan._put(target)
-    heads.setdefault(key, ref.revision)
+    if fill_pending or key not in heads:
+        heads[key] = ref.revision
     return ref
 
 
@@ -139,6 +163,7 @@ def _plan_scope_records(plan, manifest, read, heads):
              (("rules_bindings", "rules-binding"), ("rules_sheets", "rules-sheet"))
              for r in plan.receipts.mapping.get(family, ())}
     bindings = {}
+    campaign_origins = {c.campaign_id: c.legacy_id for c in plan.desired.campaigns}
     for family, selected, rows in (("world", plan.selection.worlds, worlds.values()),
                                    ("campaign", plan.selection.campaigns, manifest["campaigns"])):
         for row in rows:
@@ -146,19 +171,23 @@ def _plan_scope_records(plan, manifest, read, heads):
             if ident not in selected:
                 continue
             if family == "campaign":
+                parent = campaign_origins.get(selected[ident])
+                if parent is None:
+                    continue
                 scope = str(ScopeRef(selected[ident]))
                 usable = plan._usable("/".join(address_parts(ScopeRef(selected[ident]))))
                 raw = row["meta"].get("module", "").strip()
                 mid = raw or worlds.get(row.get("world"), {}).get("module", "")
                 setting = "none" if raw == "none" else "explicit" if raw else "inherit"
                 path = row["path"] + "/campaign.md"
-                parent = next(c.legacy_id for c in plan.desired.campaigns if c.campaign_id == selected[ident])
             else:
                 scope = selected[ident]
                 usable = plan._source_usable(scope)
                 mid = raw = row.get("module", "").strip()
                 setting = "explicit" if mid else "none"
                 path = row["path"]
+                if scope not in plan.desired.sources:
+                    continue
                 parent = plan.desired.sources[scope]["legacy_id"]
             if not usable or not mid and (family, ident) not in sheet_scopes:
                 continue
@@ -166,20 +195,22 @@ def _plan_scope_records(plan, manifest, read, heads):
             data = {"scope": scope, "legacy_scope": parent, "setting": setting, "requested": raw, "pack": active}
             origin = f"v1:{archive}:{path}"
             if mid and mid != "none" and not active:
+                data["pending_module"] = mid
                 plan._unresolve(origin, "rules_pack_unavailable", mid)
             record = _record(binding_ref(archive, scope), data, plan.owner)
-            ref = _admit_scope_record(plan, heads, prior, origin, [record])
+            ref = _admit_scope_record(plan, heads, prior, origin, [record], mid)
             if ref:
-                bindings[family, ident] = scope, parent, active
+                bindings[family, ident] = scope, parent, active, mid
                 plan.binding_mapping.append({"legacy_id": origin, "ref": str(ref), "scope": scope, "setting": setting})
     for row in all_sheets:
         coordinates = (row["scope"], row["scope_id"])
         if coordinates not in bindings:
             continue
-        scope, parent, pack = bindings[coordinates]
+        scope, parent, pack, effective_module = bindings[coordinates]
         module = row["module"]
         if module is not None:
             pack = pin(module)
+            effective_module = module
         path = row["path"]
         origin = f"v1:{archive}:{path}"
         if origin in plan.selection.skip:
@@ -190,9 +221,12 @@ def _plan_scope_records(plan, manifest, read, heads):
         base = sheet_ref(archive, scope, row["kind"], row["holder"], module)
         records = list(_member_records(base, path, "sheet_original", raw, plan.owner))
         original = str(records[-1].address)
-        records.append(_record(base, {"scope": scope, "legacy_scope": parent, "kind": row["kind"], "holder": row["holder"],
-                                      "module_scope": module, "path": path, "pack": pack,
-                                      "original": original, "current": original, "role": "sheet_original"}, plan.owner))
-        ref = _admit_scope_record(plan, heads, prior, origin, records)
+        data = {"scope": scope, "legacy_scope": parent, "kind": row["kind"], "holder": row["holder"],
+                "module_scope": module, "path": path, "pack": pack,
+                "original": original, "current": original, "role": "sheet_original"}
+        if effective_module and effective_module != "none" and not pack:
+            data["pending_module"] = effective_module
+        records.append(_record(base, data, plan.owner))
+        ref = _admit_scope_record(plan, heads, prior, origin, records, effective_module)
         if ref:
             plan.sheet_mapping.append({"legacy_id": origin, "ref": str(ref), "path": path, "scope": scope})

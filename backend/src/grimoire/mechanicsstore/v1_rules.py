@@ -17,10 +17,14 @@ def rule_body(store, pack, path, *, owner):
 
 
 def compile_pack(store, pack, *, owner):
+    return compile_members(pack, lambda path: read_member(store, pack, path, owner=owner))
+
+
+def compile_members(pack, get_bytes):
     """Keep declarative definitions and activation headers. Large rule bodies are opened on demand."""
     errors, display_errors = list(pack.load_errors), []
     def text(path):
-        return decode(read_member(store, pack, path, owner=owner))
+        return decode(get_bytes(path))
 
     def document(path, *, optional=False):
         target = errors

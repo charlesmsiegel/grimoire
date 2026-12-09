@@ -104,6 +104,90 @@ def test_large_pack_survives_offline_approval_and_cold_native_member_reads(tmp_p
         assert read_member(receiver, pack, "rules/zz-last.md", owner=OWNER) == late
 
 
+def test_missing_campaign_world_keeps_whole_library_rules_preview_usable(tmp_path):
+    from import_fixtures import Env
+    from v1_fixture import CAMPAIGN
+
+    env = Env(tmp_path)
+    try:
+        world_file = env.v1 / CAMPAIGN / "campaign.md"
+        original = world_file.read_text(encoding="utf-8")
+        assert "world: saltmarch" in original
+        write(env.v1, "modules/signal/module.md", frontmatter([("name", "Signal")]))
+        write(env.v1, "modules/signal/sheets.json", "{}")
+        for world, issue in (("missing-world", "campaign_semantics"), ("Saltmarch", "campaign_world")):
+            write(env.v1, f"{CAMPAIGN}/campaign.md", original.replace("world: saltmarch", f"world: {world}"))
+            env.rescan()
+            review = env.plan().review()
+            assert any(row["reason"] == issue for row in review["unresolved"])
+            assert len(review["mapping"]["rules_packs"]) == 1
+    finally:
+        env.store.close()
+
+
+def test_returned_pack_activates_the_original_world_and_inherited_campaign_sheets(tmp_path):
+    from grimoire.core.identity import SourceRef
+    from grimoire.mechanicsstore.v1_sheets import read_sheet, resolve_binding
+    from import_fixtures import ARCHIVE, CAMPAIGN_ID, Env, SALTMARCH
+    from store_helpers import OWNER
+    from v1_fixture import CAMPAIGN
+
+    env = Env(tmp_path)
+    try:
+        world = "worlds/saltmarch/world.md"
+        data = (env.v1 / world).read_text(encoding="utf-8")
+        write(env.v1, world, data.replace("---\n", "---\nmodule: signal\n", 1))
+        for directory in ("worlds/saltmarch/sheets/signal", f"{CAMPAIGN}/sheets"):
+            write(env.v1, directory + "/characters--mara.json", '{"sheet_type":"pilot","fields":{}}')
+        env.rescan()
+        first = env.plan()
+        first.apply()
+        scopes = (SALTMARCH, "campaign:" + CAMPAIGN_ID)
+        for scope in scopes:
+            assert resolve_binding(env.store, ARCHIVE, scope, owner=OWNER)["pack"] is None
+        write(env.v1, "modules/signal/module.md", frontmatter([("name", "Signal")]))
+        write(env.v1, "modules/signal/sheets.json", '{"sheet_types":{"pilot":{"kind":"characters","fields":[]}}}')
+        env.rescan()
+        retry = env.plan()
+        mapping = retry.review()["mapping"]
+        pin = mapping["rules_packs"][0]["ref"]
+        retry.apply()
+        for scope in scopes:
+            assert resolve_binding(env.store, ARCHIVE, scope, owner=OWNER)["pack"] == pin
+        assert {r["scope"] for r in mapping["rules_sheets"]} >= set(scopes)
+        for row in mapping["rules_sheets"]:
+            assert read_sheet(env.store, SourceRef.parse(row["ref"]), owner=OWNER)["pack"] == pin
+        assert env.plan().preview() == {}
+    finally:
+        env.store.close()
+
+
+def test_publishing_a_broken_checks_file_preserves_the_valid_pack_head(tmp_path):
+    import pytest
+    from grimoire.core.identity import SourceRef
+    from grimoire.mechanicsstore.v1_pack import edit_member, open_pack, read_member
+    from image_fixtures import handle
+    from import_fixtures import Env
+    from store_helpers import OWNER
+
+    env = Env(tmp_path)
+    try:
+        write(env.v1, "modules/signal/module.md", frontmatter([("name", "Signal")]))
+        write(env.v1, "modules/signal/sheets.json", '{"sheet_types":{"pilot":{"kind":"characters","fields":[]}}}')
+        write(env.v1, "modules/signal/checks.json", "{}")
+        env.rescan()
+        plan = env.plan()
+        pin = SourceRef.parse(plan.review()["mapping"]["rules_packs"][0]["ref"])
+        plan.apply()
+        with pytest.raises(ValueError, match="checks.json"):
+            edit_member(env.store, handle(), pin, "checks.json", b"{", owner=OWNER)
+        pack = open_pack(env.store, pin.unpinned(), owner=OWNER)
+        assert pack.ref == pin
+        assert read_member(env.store, pack, "checks.json", owner=OWNER) == b"{}"
+    finally:
+        env.store.close()
+
+
 def test_peer_can_edit_a_rule_and_sync_its_new_revision_with_the_original_intact(tmp_path):
     from grimoire.core.identity import SourceRef
     from grimoire.import_v1.catalog import Catalog

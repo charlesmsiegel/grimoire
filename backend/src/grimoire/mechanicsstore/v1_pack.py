@@ -214,6 +214,14 @@ def edit_member(store, handle, expected, path, raw, *, owner):
             raise ValueError("choose an existing pack member")
         if read_member(store, pack, path, owner=owner) == raw:
             return expected
+        from .v1_rules import compile_members
+
+        def proposed_bytes(member_path):
+            return raw if member_path == path else read_member(store, pack, member_path, owner=owner)
+
+        rules = compile_members(pack, proposed_bytes)
+        if rules["errors"]:
+            raise ValueError("Cannot publish this rules pack: " + "; ".join(rules["errors"]))
         base = pack.ref.unpinned()
         source = store.read_source(base.source)
         root = _read(store, pack.ref, base, owner)
