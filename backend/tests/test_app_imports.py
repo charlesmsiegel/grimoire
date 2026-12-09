@@ -28,6 +28,7 @@ from grimoire.app.server import STATIC
 from grimoire.changesets import encode as encode_changeset
 from grimoire.changesetstore import ChangeSetLibrary
 from grimoire.migrate_v1._fs import Snapshot
+from grimoire.store import LibraryStore
 from grimoire.textapi import ApiRefused
 from png_fixtures import png, png_card
 from import_fixtures import ARCHIVE, build_two_npc_library
@@ -181,8 +182,11 @@ def test_v1_terminal_progress_reports_only_the_paths_actually_committed(import_r
     assert wrong["error"] == "stale_approval"
     assert "Checking approved V1 bytes" in wrong_log and "Rechecking V1 destination" not in wrong_log
     applied, apply_log = import_request("proposal_apply", **approval)
-    written = len(applied["result"]["written"])
-    assert written == staged
+    result = applied["result"]["written"]
+    written = len(result) if isinstance(result, list) else result
+    with LibraryStore.open(tmp_path / "lib", writable=False) as reopened:
+        settlement = reopened.import_outcome(proposal["proposal"])
+    assert written == staged == settlement["written"]
     committed = f"V1 transaction committed ({written} paths)"
     assert apply_log.index("Checking approved V1 bytes") < apply_log.index("Rechecking V1 destination")
     committing = f"Committing V1 transaction ({staged} staged paths)"
