@@ -155,6 +155,13 @@ def test_offscene_character_directory_reaches_only_the_director(tmp_path, dismis
         write(env.v1, folder + "/default.json", edited)
     appearances = json.loads((env.v1 / CAMPAIGN / "appearances.json").read_text(encoding="utf-8"))
     appearances["characters/mara"]["base"] = sha(edited)
+    appearances["characters/beaconkeeper"] = {"base": sha(card("Beaconkeeper")), "presence": {}, "role": "npc",
+                                            "scenes": ["elsewhere"], "version": "default"}
+    for folder in ("worlds/saltmarch/characters/beaconkeeper", CAMPAIGN + "/characters/beaconkeeper"):
+        write(env.v1, folder + "/character.md", frontmatter([("name", "Beaconkeeper"), ("default_version", "default")]))
+        write(env.v1, folder + "/default.json", card("Beaconkeeper"))
+    write(env.v1, CAMPAIGN + "/characters/beaconkeeper/dossier.md", "The eastern lighthouse is her post.")
+    write(env.v1, CAMPAIGN + "/characters/mara/dossier.md", "On-stage dossier canary.")
     write(env.v1, CAMPAIGN + "/appearances.json", json.dumps(appearances))
     write(env.v1, "worlds/saltmarch/characters/mara/tagline.md", "Seated actor canary.")
     if dismissed:
@@ -188,6 +195,9 @@ def test_offscene_character_directory_reaches_only_the_director(tmp_path, dismis
         speaker, director = ("\n".join(m["content"] for m in messages) for messages in sends)
         assert "Tends the northern lamp." in director and "Corin" in director and "older" in director
         assert "Tends the northern lamp." not in speaker
+        assert "The eastern lighthouse is her post." in director
+        assert "The eastern lighthouse is her post." not in speaker
+        assert "On-stage dossier canary." not in director + speaker
         assert "Foreign world canary." not in director and "Seated actor canary." not in director
         kept, omitted = ("kora", "zeph") if dismissed else ("zeph", "kora")
         assert f"The lantern of {omitted}." not in director
