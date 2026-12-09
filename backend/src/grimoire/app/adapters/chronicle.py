@@ -35,7 +35,7 @@ from grimoire.campaignapi import parse
 from grimoire.chats.codec import ChatCodecError
 from grimoire.core import DIRECTOR
 from grimoire.core.authority import AuthorityError
-from grimoire.core.identity import ScopeRef, validate_segment
+from grimoire.core.identity import InstanceRef, ScopeRef, validate_segment
 from grimoire.core.knowledge import Moment
 from grimoire.memory import MAX_SUMMARY_TEXT, PLAY_COLLECTION, MemorySummary
 from grimoire.memorystore import MemoryLibrary
@@ -76,6 +76,39 @@ def _campaign(args: Mapping[str, object]) -> ScopeRef:
     except ValueError:
         raise ApiRefused("invalid_field", "campaign is not a valid campaign id") from None
     return ScopeRef(value)
+
+
+def _campaign_dossier(ctx, args, *, save=False):
+    from grimoire.import_v1.portrayal_sidecars import guidance
+
+    _director(args, "The campaign dossier")
+    scope = _campaign(args)
+    try:
+        actor = InstanceRef.parse(args.get("actor"))
+    except ValueError as error:
+        raise ApiRefused("invalid_field", "Choose a campaign character.") from error
+    edit = None
+    if save:
+        if "expected" not in args or not isinstance(args.get("text"), str):
+            raise ApiRefused("invalid_field", "Save the dossier revision shown in the editor.")
+        edit = args["expected"], args["text"]
+    view = guidance(ctx.store, ctx.handle, ctx.owner, None, "dossier", scope.campaign_id, instance=actor, edit=edit)
+    return {"text": view["effective"], "original": view["original"], "etag": view["etag"], "path": view["path"]}
+
+
+def _save_campaign_dossier(ctx, args):
+    return _campaign_dossier(ctx, args, save=True)
+
+
+def _campaign_dossiers(ctx, args):
+    from grimoire.import_v1.campaign_dossiers import directory
+    from grimoire.store import StoreError
+
+    _director(args, "Campaign dossiers")
+    try:
+        return {"characters": directory(ctx.store, ctx.owner, _campaign(args).campaign_id)}
+    except (KeyError, TypeError, ValueError, StoreError) as error:
+        raise ApiRefused("dossiers_unavailable", "The imported campaign roster is unavailable.") from error
 
 
 def _text(args: Mapping[str, object], key: str, *, maximum: int = 200) -> str:
@@ -397,7 +430,9 @@ def _coverage(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
 ADAPTER = Adapter("chronicle", owner="115",
                   ops={"clock": _calendar(_clock), "clock_plan": _calendar(_clock_plan),
                        "clock_commit": _calendar(_clock_commit),
-                       "memory": _memory, "remember": _remember, "coverage": _coverage},
+                       "memory": _memory, "remember": _remember, "coverage": _coverage,
+                       "campaign_dossiers": _campaign_dossiers, "campaign_dossier": _campaign_dossier,
+                       "save_campaign_dossier": _save_campaign_dossier},
                   refusals={CalendarError: "calendar_refused"})
 
 __all__ = ["ADAPTER", "FEATURES", "PROVIDERS"]

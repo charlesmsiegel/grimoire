@@ -192,6 +192,8 @@ def _actor(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted("card", **coords, version=name[:-5])
         if base == "pcs" and name.endswith(".md") and len(name) > 3 and name != "pc.md":
             return _interpreted("persona", **coords, version=name[:-3])
+        if scope["scope"] == "campaign" and base == "characters" and name == "dossier.md":
+            return _interpreted("campaign_dossier", **coords)
         if name in CHARACTER_SIDECARS:
             return _interpreted("actor_sidecar", **coords, sidecar=name)
         if name in CAMPAIGN_LOCAL_ACTOR_FILES:

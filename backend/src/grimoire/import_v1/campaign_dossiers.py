@@ -1,0 +1,90 @@
+"""The released campaign roster's standing account of a particular character."""
+from collections.abc import Mapping
+
+from grimoire.core import DIRECTOR
+from grimoire.core.authority import AuthorityError, controller_of
+from grimoire.core.entity_codec import instance_from_payload
+from grimoire.core.identity import InstanceRef, LegacyId, ScopeRef, paired_instances
+from grimoire.store import StoreError
+
+from ._map import MARKER
+from .portrayal_sidecars import Coordinate, FieldEvidence, _state
+
+
+def _roster(store, owner, campaign, evidence):
+    scope = store.read(ScopeRef(campaign)).record
+    marker = scope.payload.get(MARKER)
+    if scope.owner != owner or not isinstance(marker, Mapping):
+        raise ValueError("The campaign import is unavailable.")
+    legacy = LegacyId.parse(marker["legacy_id"])
+    folder, filename = legacy.path.rsplit("/", 1)
+    if filename != "campaign.md" or legacy.archive_id != marker["archive_id"]:
+        raise ValueError("The original campaign is unavailable.")
+    receipts = evidence.archive(legacy.archive_id)[0]
+    if not any(row["campaign_id"] == campaign and row["legacy_id"] == str(legacy)
+               for row in receipts.mapping.get("campaigns", ())):
+        raise ValueError("The original campaign identity differs.")
+    ledger = str(LegacyId(legacy.archive_id, folder + "/appearances.json"))
+    rows = {}
+    for row in receipts.mapping.get("actors", ()):
+        if row.get("legacy_id") != ledger or not row.get("v1_ref", "").startswith("characters/"):
+            continue
+        ref = InstanceRef.parse(row["ref"])
+        if ref.campaign_id == campaign:
+            rows[ref] = None if ref in rows else row
+    ambiguous = paired_instances(store.campaign_instances(campaign))
+    return legacy.archive_id, folder, {key: row for key, row in rows.items() if row and key not in ambiguous}
+
+
+def _character(store, owner, campaign, actor, row, archive, folder):
+    env = store.read(actor).envelope
+    current = instance_from_payload(actor, env.extra["schema"], env.payload)
+    appearance = current.extras.get("v1", {})
+    if env.owner != owner or appearance.get("legacy_id") != row["legacy_id"]:
+        raise ValueError("The campaign character's appearance is unavailable.")
+    subject = row["v1_ref"]
+    if (subject != appearance.get("ref") or not subject.startswith("characters/") or subject.count("/") != 1
+            or row["derives_from"] != str(current.source)):
+        raise ValueError("The campaign character's identity changed.")
+    coord = Coordinate(archive, f"cast:{archive}:{campaign}", folder + "/" + subject, "dossier")
+    definition = store.read(current.source).envelope
+    if definition.owner != owner:
+        raise ValueError("The character's source belongs to another owner.")
+    name = current.local_name or definition.name or subject.split("/")[1]
+    return coord, name
+
+
+def dossier_coordinate(store, owner, campaign, actor, evidence):
+    if not isinstance(actor, InstanceRef) or actor.campaign_id != campaign:
+        raise ValueError("Choose a character from this campaign.")
+    archive, folder, actors = _roster(store, owner, campaign, evidence)
+    coord, _ = _character(store, owner, campaign, actor, actors[actor], archive, folder)
+    return coord
+
+
+def directory(store, owner, campaign, *, scene=None, evidence=None):
+    """Each qualified campaign character, or its eligible off-scene director paragraph."""
+    with store.read_pass():
+        evidence = evidence or FieldEvidence(store)
+        archive, folder, actors = _roster(store, owner, campaign, evidence)
+        entries = []
+        for actor, row in sorted(actors.items(), key=lambda item: item[1]["v1_ref"]):
+            if scene is not None and (actor in scene.cast or row["role"] != "npc"):
+                continue
+            try:
+                if scene is not None and controller_of(campaign, actor.instance_id, scene.controls) not in (None, DIRECTOR):
+                    continue
+                coord, name = _character(store, owner, campaign, actor, row, archive, folder)
+                if scene is None:
+                    entries.append({"actor": str(actor), "name": name})
+                    continue
+                _, _, _, field = _state(store, coord, owner, evidence)
+                if field.text:
+                    entries.append({"ref": row["v1_ref"].replace("/", ":", 1), "name": name, "dossier": field.text})
+            except (AuthorityError, KeyError, TypeError, ValueError, StoreError):
+                continue
+        return entries
+
+
+def offstage(store, owner, scene, evidence=None):
+    return directory(store, owner, scene.chat.campaign_id, scene=scene, evidence=evidence)

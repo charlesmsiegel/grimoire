@@ -8,6 +8,7 @@
 import { campaignName, chatName, count, effectState, hubSections, isDirector, knowledgeTabs, mayDecline, mayWithdraw,
   pendingEffects } from "./logic.js";
 import { authoredPanel } from "./authored.js";
+import { dossiersPanel } from "./dossiers.js";
 import { effectDetails, weighed } from "./shown.js";
 import { itemHref, itemId, served as inboxServed } from "../inbox/feed.js";
 import { coverBand } from "../art/covers.js";
@@ -83,6 +84,7 @@ export async function showHub(root, ctx, campaign, asked, audience) {
   if (!listing.complete) root.append(ui.notice("Only the most recent chats are listed."));
   const authored = found && ctx.has("campaign.authored_records");
   if (authored && audience === "director") root.append(authoredPanel(ctx, campaign));
+  if (found && audience === "director" && ctx.has("chronicle.campaign_dossiers")) root.append(dossiersPanel(ctx, campaign));
   if (!chat) {
     if (authored && audience !== "director") root.append(ui.buttonLink("Director view", "campaign", [campaign], { audience: "director" }));
     root.append(ui.empty(listing.complete ? "This campaign has no chats in this library."

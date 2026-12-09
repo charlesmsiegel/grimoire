@@ -33,10 +33,12 @@ def map_sidecars(mapper):
             source = mapper.cast_source(campaign.campaign_id)
         else:
             continue
-        if field == "voice_drift" and not campaign:
+        if field in ("voice_drift", "dossier") and not campaign:
             continue
         folder = path.rpartition("/")[0]
         active = folder in directories or bool(campaign and (campaign.v1_id, "/".join(parts[2:4])) in appearances)
+        if field == "dossier":
+            active = (campaign.v1_id, "/".join(parts[2:4])) in appearances
         coord = Coordinate(mapper.archive, source, folder, field)
         row = campaign_rows[campaign.v1_id] if campaign else {}
         record = "/".join(parts[-3:-1])
