@@ -51,6 +51,7 @@ class Proposal:
     page: Callable[[int], list[dict]] | None = None
     total: int = 0
     cleanup: Callable[[], None] | None = None
+    v1_file_coverage: dict | None = None
 
     def describe(self, offset: int = 0) -> dict:
         files = self.files if self.page is None else self.page(offset)

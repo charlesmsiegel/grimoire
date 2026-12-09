@@ -242,6 +242,7 @@ class ReviewApi:
             "card.batch_scan": self._card_batch_scan, "card.batch_preview": self._card_batch_preview,
             "history.scan": self._history_scan, "history.preview": self._history_preview,
             "v1.scan": self._v1_scan, "v1.preview": self._v1_preview, "v1.receipts": self._v1_receipts,
+            "v1.file_coverage": self._v1_file_coverage,
             "v1.status": self._v1_status,
             "rebase.candidates": self._rebase_candidates, "rebase.review": self._rebase_review,
             "rebase.preview": self._rebase_preview,
@@ -690,7 +691,10 @@ class ReviewApi:
 
     def _v1_proposal(self, plan):
         phase("Preparing V1 proposal for review")
-        view = _v1_review_view(plan.review())
+        report = plan.review()
+        view = _v1_review_view(report)
+        coverage = report.get("file_coverage", {})
+        view["file_coverage_total"] = len(coverage)
         preview = plan.preview()
         if not preview:
             phase("No V1 changes to apply", 0, "paths")
@@ -725,6 +729,7 @@ class ReviewApi:
                                     total=len(paths), cleanup=spool.close)
             else:
                 proposal = Proposal(key, "v1", plan.preview, commit, view, digest, file_views(preview, self._current))
+            proposal.v1_file_coverage = coverage
             response = proposal.describe()
             self.proposals.hold(proposal)
             return response
@@ -774,6 +779,40 @@ class ReviewApi:
                 "portrayal_files": {"rows": files[offset:offset + MAX_ROWS], "total": len(files)},
                 "mapping": {key: len(rows) for key, rows in receipts.mapping.items()},
                 "report": _receipt_report_view(receipts.report) if receipts.run else None}
+
+    def _v1_file_coverage(self, args: Mapping[str, object]) -> dict:
+        from grimoire.import_v1._plan import receipt_source
+        from grimoire.import_v1.file_coverage import evidence_page, receipt_page
+        from grimoire.store import StoredSource
+
+        archive = _text(args, "archive_id", limit=128)
+        path = _text(args, "path", limit=1000, required=False)
+        offset = _field(args, "offset", int, required=False, default=0)
+        run = _field(args, "run", int, required=False)
+        key = _text(args, "proposal", required=False, limit=128)
+        if offset < 0:
+            raise ReviewRefused("invalid_field", "The page offset must be nonnegative.")
+        if key is not None:
+            proposal = self.proposals.get(key)
+            if (proposal is None or proposal.kind != "v1" or proposal.state != "open"
+                    or proposal.view["archive_id"] != archive):
+                raise ReviewRefused("no_proposal", "Open the import preview again.")
+            return evidence_page(proposal.v1_file_coverage or {}, path=path, offset=offset)
+        try:
+            with self.store.read_pass():
+                source = self.store.check_source(receipt_source(archive))
+                if not isinstance(source, StoredSource) or source.manifest.owner != self.owner:
+                    raise ReviewRefused("no_source", "The import source is unavailable.")
+                receipt = read_receipts(self.store, archive)
+                if run is not None and receipt.run != run:
+                    raise ReviewRefused("changed", "The import report changed. Open the first page again.")
+                page = receipt_page(self.store, receipt.report.get("file_coverage", {}), archive,
+                                    self.owner, path=path, offset=offset)
+        except V1Refused as error:
+            raise _refused(error) from None
+        except (ValueError, UnstorableIdentifier) as error:
+            raise ReviewRefused("invalid_field", str(error)) from None
+        return {"run": receipt.run, **page}
 
     # -- 042: rebase ----------------------------------------------------------------------------
     def _rebase_candidates(self, args: Mapping[str, object]) -> dict:

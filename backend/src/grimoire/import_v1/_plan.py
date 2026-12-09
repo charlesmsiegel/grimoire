@@ -187,6 +187,8 @@ def _report_of(fields: Mapping) -> dict:
         report["selection_skip"] = list(selection["skip"])
     if type(fields.get("applied_at")) is str:
         report["applied_at"] = fields["applied_at"]
+    if isinstance(fields.get("file_coverage"), Mapping):
+        report["file_coverage"] = thaw(fields["file_coverage"])
     unreadable = []
     run_mapping = fields.get("run_mapping", {})
     if isinstance(run_mapping, Mapping) and "portrayal_sidecars" in run_mapping:
@@ -1106,11 +1108,17 @@ class ImportPlan:
         def file_key(row):
             return row["legacy_id"], row["ref"]
 
-        prior_files = {file_key(row): row for row in self.receipts.mapping.get("portrayal_sidecars", ())}
-        reviewed_files = self._review["mapping"].get("portrayal_sidecars", ())
-        files_changed = any(prior_files.get(file_key(row)) != row for row in reviewed_files)
-        coverage_changed = (overlays_changed or evidence != previous or files_changed
+        prior_sidecars = {file_key(row): row for row in self.receipts.mapping.get("portrayal_sidecars", ())}
+        reviewed_sidecars = self._review["mapping"].get("portrayal_sidecars", ())
+        sidecars_changed = any(prior_sidecars.get(file_key(row)) != row for row in reviewed_sidecars)
+        coverage_changed = (overlays_changed or evidence != previous or sidecars_changed
                             or identities != self.receipts.report.get("scene_identities", {}))
+        from .file_coverage import review_files
+        prior_files = self.receipts.report.get("file_coverage", {})
+        reviewed_files = review_files(manifest, self.selection, self._review["mapping"], prior_files)
+        if reviewed_files:
+            self._review["file_coverage"] = reviewed_files
+            coverage_changed |= reviewed_files != prior_files
         for source, info in self.desired.sources.items():
             if "plot_sha256" not in info or not self._source_usable(source):
                 continue
