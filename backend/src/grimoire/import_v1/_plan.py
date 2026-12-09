@@ -1446,12 +1446,14 @@ class ImportPlan:
             self._review["file_coverage"] = reviewed_files
         coverage_changed |= reviewed_files != prior_files
         for source, info in self.desired.sources.items():
-            if "plot_sha256" not in info or not self._source_usable(source):
+            if not self._source_usable(source):
                 continue
-            prior = self.source_components.setdefault(source, {"heads": {}, "links": []})
-            if "plot_sha256" not in prior or prior["plot_sha256"] != info["plot_sha256"]:
-                prior["plot_sha256"] = info["plot_sha256"]
-                coverage_changed = True
+            for field in ("plot_sha256", "flat_reservations"):
+                if field in info:
+                    prior = self.source_components.setdefault(source, {"heads": {}, "links": []})
+                    if field not in prior or prior[field] != info[field]:
+                        prior[field] = info[field]
+                        coverage_changed = True
         if self.source_components:
             self._review["source_components"] = self.source_components
         coverage_changed = coverage_changed or any((r.get("path"), r.get("what")) in resolved_losses

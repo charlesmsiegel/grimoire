@@ -4,7 +4,9 @@ import json
 
 from grimoire.core.identity import SourceRef
 from grimoire.migrate_v1 import parse_frontmatter
+from grimoire.migrate_v1._text import safe_id
 
+from ._authored_records import KINDS
 from ._map import Definition, revision_of
 
 SCHEMA = "grimoire.v1-overlay/1"
@@ -139,11 +141,28 @@ def map_overlays(mapper):
     local = {}
     for record in mapper.m["records"]:
         local.setdefault((record["scope"], record["scope_id"]), []).append(record)
+    # The tagged flat writer reserves both the Markdown file and the asset directory,
+    # even after a sweep removed the record but left assets behind.
     full = mapper.m.get("reviewed_full_worlds", mapper.sel.worlds)
+    reserved = {("worlds", wid): set() for wid in full}
+    reserved.update({("campaigns", c.v1_id): set() for c in mapper.out.campaigns})
+    for path, entry in mapper.entries.items():
+        parts = path.split("/")
+        if len(parts) != 4 or (parts[0], parts[1]) not in reserved or parts[2] not in KINDS:
+            continue
+        if entry["kind"] == "dir":
+            holder = parts[3]
+        elif parts[3].endswith(".md"):
+            holder = parts[3][:-3]
+        else:
+            continue
+        if safe_id(holder):
+            reserved[parts[0], parts[1]].add(f"{parts[2]}/{holder}")
     for wid in full:
         source = mapper.sel.worlds.get(wid)
         if source not in mapper.out.sources:
             continue
+        mapper.out.sources[source]["flat_reservations"] = sorted(reserved["worlds", wid])
         path = f"worlds/{wid}/plotmap.json"
         records = local.get(("world", wid), ())
         mapper.out.sources[source]["plot_sha256"] = mapper.entries.get(path, {}).get("sha256")
@@ -159,6 +178,7 @@ def map_overlays(mapper):
             continue
         mapper.out.sources.setdefault(source, {"title": f"{campaign.title} import evidence"[:200], "legacy_id": owner,
                                                "campaign_id": campaign.campaign_id, "links": []})
+        mapper.out.sources[source]["flat_reservations"] = sorted(reserved["campaigns", campaign.v1_id])
         path = row["path"] + "/plotmap.json"
         verified = row["semantics"] == "resolved"
         inherited = verified and path not in mapper.entries and "plotmap" not in row["deleted"] and bool(campaign.world)

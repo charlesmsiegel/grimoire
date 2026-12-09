@@ -1,4 +1,5 @@
 """Create an independent native entity and its pack-provided sheet in one guarded write."""
+from collections.abc import Mapping
 from dataclasses import replace
 import json
 
@@ -8,9 +9,10 @@ from grimoire.context import MAX_ENTRY_TEXT, MAX_KEYS, safe_text, valid_key
 from grimoire.core.entity import EntityDefinition
 from grimoire.core.entity_codec import definition_to_payload
 from grimoire.core.facets import FacetSet, Spatial
-from grimoire.core.identity import ScopeRef, SourceRef, validate_segment
+from grimoire.core.identity import LegacyId, ScopeRef, SourceRef, validate_segment
 from grimoire.import_v1 import read_receipts
-from grimoire.import_v1._authored_records import KINDS
+from grimoire.import_v1._authored_records import KINDS, record_id
+from grimoire.import_v1.authored_scope import _campaign, _removed_heads
 from grimoire.migrate_v1._text import decode, parse_frontmatter, safe_id, split_list
 from grimoire.store import RecordEnvelope, SourceManifest, StoreError
 
@@ -54,9 +56,9 @@ def _fields(kind, meta, climates):
     return {key: value for key, value in fields.items() if value}
 
 
-def sample_scopes(store, archive, owner):
+def sample_scopes(store, archive, owner, *, receipts=None):
     """Only the currently owned destinations of this exact imported archive."""
-    mapping = read_receipts(store, archive).mapping
+    mapping = (receipts or read_receipts(store, archive)).mapping
     result = {}
     for row in mapping.get("sources", ()):
         source = row["source"]
@@ -92,6 +94,54 @@ def _target_source(store, source, scope, owner):
     return stored.manifest, stored.etag
 
 
+def _reserve_destination(store, receipts, archive, scope, targets, kind, holder):
+    """Check the owning flat namespace and any independently edited live parent under the commit lock."""
+    key = f"{kind}/{holder}"
+    sources = [(scope, scope, targets[scope][1])]
+    if scope.startswith("campaign:"):
+        ref = ScopeRef(scope.removeprefix("campaign:"))
+        current = store.read(ref).record
+        campaign = _campaign(store, scope_from_payload(ref, current.schema, current.payload), receipts, archive)
+        if campaign is None or not campaign[1]["verified"]:
+            raise ValueError("the campaign's local records and tombstones could not be verified")
+        overlay = campaign[1]
+        if key in overlay["local"] or key in overlay["deleted"]:
+            raise ValueError("the campaign already reserves this record id")
+        sources = [(f"overlay:{archive}:{ref.campaign_id}", campaign[0], targets[scope][1])]
+        parent = overlay["parent"]
+        if overlay["v1_parent"]:
+            if parent not in targets:
+                raise ValueError("review the original parent world to verify this destination id")
+            sources.append((parent, parent, targets[parent][1]))
+    components = receipts.report.get("source_components", {})
+    for witness, source, original_scope in sources:
+        root = LegacyId.parse(original_scope).path.removesuffix("/world.md").removesuffix("/campaign.md")
+        # An unchanged native record can survive a newer review that no longer has the V1 file.
+        imported = record_id(f"{root}/{key}.md")
+        found = store.check_source(source)
+        if not isinstance(found, str):
+            logical = f"{KINDS[kind]}/{holder}"
+            aliases = found.manifest.extra.get("sample_aliases", {})
+            if not isinstance(aliases, Mapping):
+                raise ValueError("the destination's sample IDs could not be verified")
+            if logical in aliases:
+                raise ValueError("this record id already exists in the destination or its parent")
+            removed = _removed_heads(receipts, found.manifest)
+            for ident in (imported, holder):
+                if f"{KINDS[kind]}/{ident}" not in removed:
+                    record = store.check_definition(SourceRef(source, KINDS[kind], ident))
+                    if record != "missing_entity":
+                        raise ValueError("this record id already exists in the destination or its parent")
+        elif found != "missing_source":
+            raise ValueError("the current records in this scope could not be verified")
+        reserved = components.get(witness, {}).get("flat_reservations")
+        if not isinstance(reserved, (list, tuple)):
+            raise ValueError("review this scope's original flat records to verify the destination id")
+        if key in reserved:
+            raise ValueError("this id already belongs to a record or its asset directory")
+    return [witness for witness, _, _ in sources]
+
+
 def _sheet_records(base, legacy, scope, kind, holder, module, pack, path, raw, review, owner):
     originals = list(_member_records(base, path, "sheet_original", raw, owner))
     original = str(originals[-1].address)
@@ -113,7 +163,8 @@ def instantiate_sample(store, handle, *, owner, pin, path, scope, holder, review
     with store.read_pass():
         pack = open_pack(store, pin, owner=owner)
         archive = pin.source.split(":")[1]
-        targets = sample_scopes(store, archive, owner)
+        receipts = read_receipts(store, archive)
+        targets = sample_scopes(store, archive, owner, receipts=receipts)
         if scope not in targets:
             raise ValueError("choose a destination in this pack's imported archive")
         _, legacy, source = targets[scope]
@@ -131,15 +182,29 @@ def instantiate_sample(store, handle, *, owner, pin, path, scope, holder, review
         climate = pack.climates.get(fields.get("climate"))
         if climate:
             climate_bytes(store, SourceRef.parse(climate), fields["climate"], owner)
-        entity = SourceRef(source, KINDS[kind], holder, "r1")
-        key = f"{entity.kind}/{holder}"
+        native_kind = KINDS[kind]
+        logical = f"{native_kind}/{holder}"
+        aliases = target.extra.get("sample_aliases", {})
+        if not isinstance(aliases, Mapping):
+            raise ValueError("the destination's sample IDs could not be verified")
+        used = store.source_entities(source)
+        entity_id = aliases.get(logical, holder)
+        alternate_id = "sample-" + _hash_json(logical)[:24]
+        if logical in aliases and entity_id != alternate_id:
+            raise ValueError("the recorded sample ID has a different destination")
+        if logical not in aliases and any(rid == holder and family != native_kind for family, rid in used):
+            # Flat V1 families can share a slug. A V2 source cannot reuse its physical ID across kinds.
+            entity_id = alternate_id
+        entity = SourceRef(source, native_kind, entity_id, "r1")
+        key = f"{entity.kind}/{entity.entity_id}"
         origin = {"scope": scope, "pack": str(pin), "path": path, "family": kind}
         module = None if scope.startswith("campaign:") else pack.id
         base = sheet_ref(archive, scope, kind, holder, module)
         existing = store.check_definition(entity)
         if not isinstance(existing, str):
             saved = existing.envelope.payload.get("rules_sample", {})
-            if (commit and key in target.heads and saved.get("review") == review and isinstance(review, str)
+            if (commit and key in target.heads and saved.get("id", entity_id) == holder
+                    and saved.get("review") == review and isinstance(review, str)
                     and existing.envelope.owner == owner and all(saved.get(k) == v for k, v in origin.items())):
                 if saved.get("sheet"):
                     original = SourceRef.parse(saved["sheet"])
@@ -149,8 +214,9 @@ def instantiate_sample(store, handle, *, owner, pin, path, scope, holder, review
                     raise ValueError("the existing copy is missing its companion sheet")
                 return {"entity": str(entity), "sheet": saved.get("sheet"), "already": True}
             raise ValueError("the destination id already belongs to an entity")
-        if any(used == holder for _, used in store.source_entities(source)):
+        if any(rid == entity_id for _, rid in used):
             raise ValueError("the destination id is already in use")
+        namespace = _reserve_destination(store, receipts, archive, scope, targets, kind, holder)
         sheet_type = entry["sheet_type"]
         mechanics = store.read_source(pin.source)
         if store.check_definition(base) != "missing_entity" or f"{base.kind}/{base.entity_id}" in mechanics.manifest.heads:
@@ -164,7 +230,7 @@ def instantiate_sample(store, handle, *, owner, pin, path, scope, holder, review
             effective = effective_sheet(rules, kind, json.loads(raw))
             if effective["errors"] or not sheet_type:
                 raise ValueError("the sample's sheet is invalid")
-        token = _hash_json([origin, str(entity), expected, sheet_type])
+        token = _hash_json([origin, str(entity), expected, sheet_type, namespace])
         answer = {"entity": str(entity), "name": entry["name"], "sheet_type": sheet_type, "review": token}
         keys = split_list(meta.get("keys", ""))
         if kind == "lore" and keys:
@@ -192,12 +258,15 @@ def instantiate_sample(store, handle, *, owner, pin, path, scope, holder, review
             schema = ENTITY_SCHEMA
             facets = FacetSet((Spatial(),)) if kind == "locations" else FacetSet(())
             payload = definition_to_payload(EntityDefinition(entity, entry["name"], "individual", facets, body))
-        payload["rules_sample"] = {**origin, "review": token, "sheet": sheet, "keys": meta.get("keys", ""),
+        payload["rules_sample"] = {**origin, "id": holder, "review": token, "sheet": sheet, "keys": meta.get("keys", ""),
                                    "fields": fields, **({"climate": climate} if climate else {})}
         txn.put(RecordEnvelope(entity, payload, name=entry["name"], owner=owner, extra={"schema": schema}), None)
         samples = dict(target.extra.get("rules_samples", {}))
         samples[key] = scope
+        extra = {**target.extra, "rules_samples": samples}
+        if holder != entity_id:
+            extra["sample_aliases"] = {**aliases, logical: entity_id}
         txn.put(replace(target, heads={**target.heads, key: entity.revision},
-                        extra={**target.extra, "rules_samples": samples}), expected)
+                        extra=extra), expected)
         txn.commit(handle)
         return {**answer, "sheet": sheet, "already": False}

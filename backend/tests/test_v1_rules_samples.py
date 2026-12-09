@@ -18,11 +18,10 @@ from scene_fixtures import Table, secure
 from store_helpers import OWNER
 from test_v1_catalog_browser import browser, serve  # noqa: F401
 from test_v1_mechanics_release import release_sources
-from v1_fixture import frontmatter, write
+from v1_fixture import CAMPAIGN, frontmatter, write
 
 
-@pytest.fixture
-def sample_library(tmp_path):
+def _sample_library(tmp_path, *, reserve_ids):
     env = Env(tmp_path)
     try:
         world = "worlds/saltmarch/world.md"
@@ -35,6 +34,14 @@ def sample_library(tmp_path):
         write(env.v1, "modules/pool-basic/content/lore/watch.md", frontmatter([("name", "Watch notes")], "Keep the bell dry."))
         write(env.v1, "modules/pool-basic/content/lore/harbor.md",
               frontmatter([("keys", "Black-Eyed")], "The bronze gull is watching."))
+        if reserve_ids:
+            write(env.v1, "worlds/saltmarch/items/world-id.md", frontmatter([("name", "World item")]))
+            write(env.v1, f"{CAMPAIGN}/items/local-id.md", frontmatter([("name", "Local item")]))
+            write(env.v1, "worlds/saltmarch/lore/sibling.md", frontmatter([("name", "A different family")]))
+            for root, item in (("worlds/saltmarch", "world-assets"), (CAMPAIGN, "local-assets")):
+                write(env.v1, f"{root}/items/{item}/assets/default/caption.md", "Stored assets")
+            ledger = f"{CAMPAIGN}/deleted.json"
+            write(env.v1, ledger, json.dumps([*json.loads((env.v1 / ledger).read_bytes()), "items/hidden-id"]))
         env.rescan()
         plan = env.plan()
         pin = plan.review()["mapping"]["rules_packs"][0]["ref"]
@@ -45,6 +52,16 @@ def sample_library(tmp_path):
         env.store.close()
     secure(folder)
     return folder, pin
+
+
+@pytest.fixture
+def sample_library(tmp_path):
+    return _sample_library(tmp_path, reserve_ids=False)
+
+
+@pytest.fixture
+def reserved_library(tmp_path):
+    return _sample_library(tmp_path, reserve_ids=True)
 
 
 @pytest.fixture
@@ -100,6 +117,187 @@ def test_stale_copy_review_leaves_no_entity_or_companion(samples):
     assert "second" not in [row["holder"] for row in listing["sheets"]]
     with pytest.raises(ApiRefused):
         app.call("rules.sample_plan", {**args, "scope": "world:outside"})
+
+
+def test_reserve_flat_ids_by_family_in_the_reviewed_destination(reserved_library):
+    folder, pin = reserved_library
+    campaign = "campaign:" + CAMPAIGN_ID
+    args = {"pack": pin, "path": "content/items/moonwell-talisman.md", "audience": "director"}
+    admitted = []
+    with Table(folder) as table:
+        app = AppApi(TextApi(table.store, table.authority, owner=OWNER))
+        for scope, holder in ((SALTMARCH, "world-id"), (campaign, "world-id"), (campaign, "local-id"),
+                              (campaign, "hidden-id"), (SALTMARCH, "world-assets"), (campaign, "world-assets"),
+                              (campaign, "local-assets")):
+            try:
+                app.call("rules.sample_plan", {**args, "scope": scope, "id": holder})
+            except ApiRefused:
+                continue
+            admitted.append((scope, holder))
+        assert app.call("rules.sample_plan", {**args, "scope": campaign, "id": "sibling"})["review"]
+        assert app.call("rules.sample_plan", {**args, "scope": SALTMARCH, "id": "local-id"})["review"]
+    assert admitted == []
+
+
+def test_campaign_copy_rechecks_parent_and_replays_its_own_completed_receipt(samples):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    table, campaign_api, pin = samples
+    world_api = AppApi(TextApi(table.store, table.authority, owner=OWNER))
+    scope = "campaign:" + CAMPAIGN_ID
+    args = {"pack": pin, "path": "content/items/moonwell-talisman.md", "scope": scope,
+            "audience": "director", "id": "shared"}
+    plan = campaign_api.call("rules.sample_plan", args)
+    release = Event()
+    def publish_after_parent():
+        assert release.wait(timeout=30)
+        return campaign_api.call("rules.instantiate", {**args, "review": plan["review"]})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(publish_after_parent)
+        world = {**args, "scope": SALTMARCH}
+        try:
+            proposal = world_api.call("rules.sample_plan", world)
+            world_api.call("rules.instantiate", {**world, "review": proposal["review"]})
+        finally:
+            release.set()
+        with pytest.raises(ApiRefused):
+            waiting.result()
+    assert table.store.check_definition(SourceRef.parse(plan["entity"])) in ("missing_source", "missing_entity")
+    assert "shared" not in [s["holder"] for s in campaign_api.call("rules.scope_sheets",
+                                {"scope": scope, "audience": "director"})["sheets"]]
+    first = {**args, "id": "local-first"}
+    reviewed = campaign_api.call("rules.sample_plan", first)
+    saved = campaign_api.call("rules.instantiate", {**first, "review": reviewed["review"]})
+    parent = {**first, "scope": SALTMARCH}
+    world_api.call("rules.instantiate", {**parent, "review": world_api.call("rules.sample_plan", parent)["review"]})
+    replay = campaign_api.call("rules.instantiate", {**first, "review": reviewed["review"]})
+    assert replay["already"] and (replay["entity"], replay["sheet"]) == (saved["entity"], saved["sheet"])
+
+
+@pytest.mark.parametrize("scope", [SALTMARCH, "campaign:" + CAMPAIGN_ID])
+def test_same_slug_in_two_native_families_can_be_copied_and_replayed(samples, scope):
+    table, app, pin = samples
+    args = {"scope": scope, "pack": pin, "id": "same-slug", "audience": "director"}
+    for path in ("content/items/trail-marker.md", "content/lore/watch.md"):
+        request = {**args, "path": path}
+        reviewed = app.call("rules.sample_plan", request)
+        saved = app.call("rules.instantiate", {**request, "review": reviewed["review"]})
+        assert app.call("rules.instantiate", {**request, "review": reviewed["review"]})["entity"] == saved["entity"]
+        if scope == SALTMARCH:
+            with pytest.raises(ApiRefused):
+                app.call("rules.sample_plan", {**request, "scope": "campaign:" + CAMPAIGN_ID})
+    rows = [r for r in campaign_authored_records(table.store, CAMPAIGN_ID) if r["id"] == "same-slug"]
+    assert {r["family"] for r in rows} == {"items", "lore"} and len({r["ref"] for r in rows}) == 2
+
+
+def test_existing_imported_head_still_reserves_a_slug_after_its_v1_file_is_removed(reserved_library, tmp_path):
+    from grimoire.import_v1.catalog import Catalog
+
+    folder, pin = reserved_library
+    archive = (tmp_path / "unplugged").rename(tmp_path / "v1")
+    (archive / "worlds/saltmarch/items/world-id.md").unlink()
+    with Table(folder) as table:
+        app = AppApi(TextApi(table.store, table.authority, owner=OWNER))
+        catalog = Catalog(table.store, home=tmp_path / "home", environ={})
+        generation = catalog.refresh(archive, "fixture")["generation"]
+        catalog.plan("fixture", generation, {"worlds": ["saltmarch"]}, handle=app.api.owner_handle, owner=OWNER).apply()
+        assert any(row["id"] == "world-id" and row["inherited"]
+                   for row in campaign_authored_records(table.store, CAMPAIGN_ID))
+        for scope in (SALTMARCH, "campaign:" + CAMPAIGN_ID):
+            with pytest.raises(ApiRefused):
+                app.call("rules.sample_plan", {"audience": "director", "scope": scope, "pack": pin,
+                         "id": "world-id", "path": "content/items/trail-marker.md"})
+
+
+def test_simultaneous_creations_can_publish_only_one_entity_and_its_matching_sheet(samples):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    table, _, pin = samples
+    scope = "campaign:" + CAMPAIGN_ID
+    args = {"pack": pin, "scope": scope, "audience": "director", "id": "claimed"}
+    paths = ["content/items/moonwell-talisman.md", "content/items/trail-marker.md"]
+    gate = Barrier(2, timeout=30)
+    def publish(path):
+        app = AppApi(TextApi(table.store, table.authority, owner=OWNER))
+        proposal = app.call("rules.sample_plan", {**args, "path": path})
+        gate.wait()
+        try:
+            return app.call("rules.instantiate", {**args, "path": path, "review": proposal["review"]})
+        except ApiRefused:
+            return None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(publish, paths))
+    [(path, result)] = [(p, r) for p, r in zip(paths, results) if r is not None]
+    origin = table.store.read(SourceRef.parse(result["entity"])).envelope.payload["rules_sample"]
+    assert origin["path"] == path and origin["sheet"] == result["sheet"]
+    app = AppApi(TextApi(table.store, table.authority, owner=OWNER))
+    listing = app.call("rules.scope_sheets", {"scope": scope, "audience": "director"})
+    claimed = [s["ref"] for s in listing["sheets"] if s["holder"] == "claimed"]
+    assert claimed == ([result["sheet"]] if path == paths[0] else [])
+
+
+def test_release_reserves_the_same_local_parent_deleted_and_directory_ids(reserved_library, release_sources, tmp_path):
+    folder, pin = reserved_library
+    tagged = copytree(tmp_path / "unplugged", tmp_path / "tagged-namespace")
+    account = tmp_path / "tagged-account"
+    account.mkdir()
+    identifiers = ["local-id", "world-id", "hidden-id", "local-assets", "world-assets", "sibling", "available"]
+    driver = """
+import json, os, sys
+from pathlib import Path
+from grimoire.store import overlay, proclock
+proclock._user_home = lambda: Path(os.environ["HOME"])
+print(json.dumps([overlay.create_entity(sys.argv[1], "items", name) for name in json.loads(sys.argv[2])]))
+"""
+    variables = {**os.environ, "PYTHONPATH": str(release_sources), "GRIMOIRE_HOME": str(tagged),
+                 "HOME": str(account), "USERPROFILE": str(account), "LOCALAPPDATA": str(account / "local")}
+    released = subprocess.run([os.environ.get("GRIMOIRE_V021_PYTHON") or sys.executable, "-B", "-c", driver,
+                               CAMPAIGN.split("/")[-1], json.dumps(identifiers)], cwd=tmp_path, env=variables,
+                              text=True, capture_output=True, timeout=60)
+    assert released.returncode == 0, released.stderr
+    allocated = json.loads(released.stdout)
+    assert [actual == wanted for actual, wanted in zip(allocated, identifiers)] == [False] * 5 + [True] * 2
+    with Table(folder) as table:
+        app = AppApi(TextApi(table.store, table.authority, owner=OWNER))
+        args = {"pack": pin, "scope": "campaign:" + CAMPAIGN_ID, "audience": "director",
+                "path": "content/items/trail-marker.md"}
+        for holder, actual in zip(identifiers, allocated):
+            if actual == holder:
+                assert app.call("rules.sample_plan", {**args, "id": holder})["review"]
+            else:
+                with pytest.raises(ApiRefused):
+                    app.call("rules.sample_plan", {**args, "id": holder})
+
+
+def test_partial_parent_names_remain_private_until_world_review(reserved_library, tmp_path):
+    from grimoire.import_v1.catalog import Catalog
+    from image_fixtures import handle
+
+    _, pin = reserved_library
+    second = tmp_path / "second"
+    second.mkdir()
+    env = Env(second)
+    try:
+        catalog = Catalog(env.store, home=env.home, environ={})
+        source = tmp_path / "unplugged"
+        generation = catalog.refresh(source, "fixture")["generation"]
+        selected = {"campaigns": [CAMPAIGN_ID], "packs": ["pool-basic"]}
+        partial = catalog.plan("fixture", generation, selected, handle=handle(), owner=OWNER)
+        assert "items/world-assets" not in json.dumps(partial.review())
+        partial.apply()
+        from grimoire.mechanicsstore.v1_samples import instantiate_sample
+        args = {"owner": OWNER, "pin": SourceRef.parse(pin), "path": "content/items/trail-marker.md",
+                "scope": "campaign:" + CAMPAIGN_ID, "holder": "free"}
+        with pytest.raises(ValueError, match="review"):
+            instantiate_sample(env.store, handle(), **args)
+        catalog.plan("fixture", generation, {"worlds": ["saltmarch"]}, handle=handle(), owner=OWNER).apply()
+        assert instantiate_sample(env.store, handle(), **args)["review"]
+        with pytest.raises(ValueError, match="already"):
+            instantiate_sample(env.store, handle(), **{**args, "holder": "world-assets"})
+    finally:
+        env.store.close()
 
 
 def test_sheetless_sample_retains_authored_keys_and_declared_item_fields(samples):

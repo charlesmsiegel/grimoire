@@ -124,7 +124,8 @@ def _inherited_group_refs(refs, detached_kinds, severed, group_actors, pending):
 
 def _sample_rows(store, manifest, scope, *, inherited):
     samples = manifest.extra.get("rules_samples", {})
-    if not isinstance(samples, Mapping):
+    aliases = manifest.extra.get("sample_aliases", {})
+    if not isinstance(samples, Mapping) or not isinstance(aliases, Mapping):
         return
     for key, target in samples.items():
         if target != scope or key not in manifest.heads:
@@ -137,7 +138,10 @@ def _sample_rows(store, manifest, scope, *, inherited):
         origin = found.envelope.payload.get("rules_sample")
         if (isinstance(origin, Mapping) and origin.get("scope") == scope and isinstance(origin.get("family"), str)
                 and KINDS.get(origin.get("family")) == kind):
-            yield {"family": origin["family"], "id": holder, "name": found.name, "ref": str(ref),
+            logical_id = origin.get("id", holder)
+            if logical_id != holder and aliases.get(f"{kind}/{logical_id}") != holder:
+                continue
+            yield {"family": origin["family"], "id": logical_id, "name": found.name, "ref": str(ref),
                    "inherited": inherited, "refs": []}
 
 
