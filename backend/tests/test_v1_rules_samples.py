@@ -36,6 +36,8 @@ def _sample_library(tmp_path, *, reserve_ids):
               frontmatter([("keys", "Black-Eyed")], "The bronze gull is watching."))
         if reserve_ids:
             write(env.v1, "worlds/saltmarch/items/world-id.md", frontmatter([("name", "World item")]))
+            write(env.v1, "worlds/saltmarch/items/Beacon.md", frontmatter([("name", "Beacon")]))
+            write(env.v1, "worlds/saltmarch/items/lamp.md/notes.txt", "Asset directory with a file-like name.")
             write(env.v1, f"{CAMPAIGN}/items/local-id.md", frontmatter([("name", "Local item")]))
             write(env.v1, "worlds/saltmarch/lore/sibling.md", frontmatter([("name", "A different family")]))
             for root, item in (("worlds/saltmarch", "world-assets"), (CAMPAIGN, "local-assets")):
@@ -243,7 +245,9 @@ def test_release_reserves_the_same_local_parent_deleted_and_directory_ids(reserv
     tagged = copytree(tmp_path / "unplugged", tmp_path / "tagged-namespace")
     account = tmp_path / "tagged-account"
     account.mkdir()
-    identifiers = ["local-id", "world-id", "hidden-id", "local-assets", "world-assets", "sibling", "available"]
+    identifiers = ["local-id", "world-id", "hidden-id", "local-assets", "world-assets", "sibling", "available",
+                   "beacon", "lamp"]
+    case_sensitive = not (tagged / "worlds/saltmarch/items/beacon.md").exists()
     driver = """
 import json, os, sys
 from pathlib import Path
@@ -258,7 +262,8 @@ print(json.dumps([overlay.create_entity(sys.argv[1], "items", name) for name in 
                               text=True, capture_output=True, timeout=60)
     assert released.returncode == 0, released.stderr
     allocated = json.loads(released.stdout)
-    assert [actual == wanted for actual, wanted in zip(allocated, identifiers)] == [False] * 5 + [True] * 2
+    assert [actual == wanted for actual, wanted in zip(allocated, identifiers)] == (
+        [False] * 5 + [True] * 2 + [case_sensitive, False])
     with Table(folder) as table:
         app = AppApi(TextApi(table.store, table.authority, owner=OWNER))
         args = {"pack": pin, "scope": "campaign:" + CAMPAIGN_ID, "audience": "director",

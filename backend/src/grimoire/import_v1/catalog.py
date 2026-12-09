@@ -231,10 +231,12 @@ class Catalog:
         phase("Verifying full V1 inventory" if full else "Verifying selected V1 inventory")
         snap = Snapshot.take(str(src), options, phase_label="Hashing reviewed V1 inputs")
         try:
-            expected = {r["path"]: (r["kind"], r["disposition"], r["size"], r["sha256"]) for r in original["entries"]
+            expected = {r["path"]: (r["kind"], r["disposition"], r["size"], r["sha256"], r.get("flat_lower_alias", False))
+                        for r in original["entries"]
                         if full or scope.visits(r["path"].split("/"))}
             observed = {p: (e.kind, e.disposition, e.size, e.sha256) for p, e in snap.entries.items()}
-            if observed != expected or list(snap._root_identity) != b["source_key"]:
+            named = {p: (*value, snap.entries[p].flat_lower_alias) for p, value in observed.items()}
+            if named != expected or list(snap._root_identity) != b["source_key"]:
                 raise _changed()
             manifest = _interpret(Context(snap, archive_id))
             if manifest["status"] == "blocked":

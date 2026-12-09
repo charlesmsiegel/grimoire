@@ -150,14 +150,13 @@ def map_overlays(mapper):
         parts = path.split("/")
         if len(parts) != 4 or (parts[0], parts[1]) not in reserved or parts[2] not in KINDS:
             continue
-        if entry["kind"] == "dir":
-            holder = parts[3]
-        elif parts[3].endswith(".md"):
-            holder = parts[3][:-3]
-        else:
-            continue
-        if safe_id(holder):
-            reserved[parts[0], parts[1]].add(f"{parts[2]}/{holder}")
+        name = parts[3]
+        spellings = (name, name.lower()) if entry.get("flat_lower_alias") else (name,)
+        for spelling in spellings:
+            holders = [spelling] if entry["kind"] == "dir" else []
+            if spelling.endswith(".md"):
+                holders.append(spelling[:-3])
+            reserved[parts[0], parts[1]].update(f"{parts[2]}/{holder}" for holder in holders if safe_id(holder))
     for wid in full:
         source = mapper.sel.worlds.get(wid)
         if source not in mapper.out.sources:
