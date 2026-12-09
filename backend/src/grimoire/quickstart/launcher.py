@@ -12,6 +12,8 @@ See docs/QUICKSTART.md.
 
 from __future__ import annotations
 
+from grimoire.cards.v1_access import content_issue, imported, scenario_openings
+
 from collections.abc import Mapping
 
 from grimoire.chats import ChatCodecError, ChatModelError, ChatRecord, Launch
@@ -306,6 +308,10 @@ class QuickStart:
             stored = self.store.check_definition(ref)
             payload = stored.envelope.payload if not isinstance(stored, str) else None
             payload = payload if isinstance(payload, Mapping) else {}
+            if kind == "scenario" and imported(payload):
+                from grimoire.import_v1.authored_scope import greeting_evidence
+                openings = scenario_openings(payload, lambda: greeting_evidence(self.store, ref, record.ref.campaign_id))
+                payload = {"openings": openings}
             found += _offered(Selection(kind, ref), payload)
         return tuple(found)
 
@@ -328,6 +334,13 @@ class QuickStart:
             raise QuickStartRefused(found, f"{selection.ref.unpinned()} cannot be bound: {found}")
         launch, payload = found.ref, found.envelope.payload
         payload = payload if isinstance(payload, Mapping) else {}
+        if selection.kind == "scenario" and imported(payload):
+            from grimoire.import_v1.authored_scope import greeting_evidence
+            openings = scenario_openings(payload, lambda: greeting_evidence(self.store, launch, None))
+            if not openings:
+                raise QuickStartRefused("opening_pending", content_issue(payload) or
+                                        "The imported opening needs reviewed map, cast or gate evidence")
+            payload = {"openings": openings}
         if selection.kind != "bundle":
             return (launch,), payload
         lorebook = selection.lorebook

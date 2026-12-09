@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 
 from grimoire.adjudication import MAX_FACTORS, MAX_STAKES, Factor, Stake
 from grimoire.comms import CHANNELS
+from grimoire.core.scene_text import MAX_SCENE_TEXT
 from grimoire.core.identity import ChatRef, InstanceRef, SourceRef, TurnRef, validate_segment
 from grimoire.core.inference import TOKEN_FIELDS, CallAttempt, CallId, InferenceStage, TokenUsage
 from grimoire.effects import EffectProposal, EndorsementRecord
@@ -73,7 +74,7 @@ _PRIVATE = frozenset({"whisper", "telepathy"})
 #: characters takes no new turn once its library has a device identity.
 MAX_CHAT_ID = 97
 MAX_TAGGED_CHAT_ID = 88
-MAX_TEXT = 20_000
+MAX_TEXT = MAX_SCENE_TEXT
 MAX_NUMBER = 999_999
 #: Room for 107's principals, which are opaque text.
 MAX_PRINCIPAL = 200

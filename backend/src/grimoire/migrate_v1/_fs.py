@@ -24,6 +24,7 @@ import stat
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from .. import progress
 from . import _layout
@@ -171,6 +172,7 @@ class Snapshot:
     _root_device: int = 0
     _bytes: OrderedDict[str, bytes] = field(default_factory=OrderedDict, repr=False)
     _cached_bytes: int = 0
+    _actor_directories: dict = field(default_factory=dict, repr=False)
 
     # ---- lifecycle ----------------------------------------------------------------
 
@@ -226,6 +228,9 @@ class Snapshot:
             evidence = self._differences(again)
             if evidence:
                 raise SourceChanged("the source changed during the scan", evidence)
+            for (parent, aid), result in self._actor_directories.items():
+                if again.actor_directory(parent, aid) != result:
+                    raise SourceChanged.during_read("/".join((*parent, aid)), "native actor directory lookup changed")
         finally:
             again.close()
 
@@ -494,6 +499,52 @@ class Snapshot:
                        if e.layout.family == family and e.disposition not in
                        (_layout.REFUSED, _layout.UNREADABLE, _layout.EXCLUDED)),
                       key=lambda e: e.path)
+
+    @cached_property
+    def _directory_names(self):
+        # Resolve a native directory identity to the spelling enumerated in that namespace.
+        return {(e.path.rpartition("/")[0], e.identity): e.path for e in self.entries.values()
+                if e.kind == "dir" and e.disposition == _layout.DIRECTORY and e.identity[1]}
+
+    def actor_directory(self, parent: tuple[str, str, str], aid: str) -> tuple[str, str | None]:
+        """Probe one native actor spelling without following links or reading actor content."""
+        from ._text import safe_id
+        if (len(parent) != 3 or parent[0] not in ("campaigns", "worlds") or not safe_id(parent[1])
+                or parent[2] not in ("characters", "pcs") or not safe_id(aid)):
+            raise ValueError("invalid actor-directory coordinate")
+        key = parent, aid
+        if key not in self._actor_directories:
+            self._actor_directories[key] = self._actor_directory(parent, aid)
+        return self._actor_directories[key]
+
+    def _actor_directory(self, parent, aid):
+        root = "/".join(parent)
+        if root not in self.entries:
+            return "absent", None
+        if not self.is_dir(root):
+            return "pending", None
+        fd = None
+        try:
+            if self.descriptor_walk:
+                fd = self._open_dir(parent)
+            else:
+                for depth in range(len(parent) + 1):
+                    self._same_directory(parent[:depth])
+            info = self._lstat((*parent, aid), fd)
+            if _is_reparse(info) or not stat.S_ISDIR(info.st_mode) or not info.st_ino:
+                return "pending", None
+            path = self._directory_names.get((root, (info.st_dev, info.st_ino)))
+            return ("present", path) if path else ("pending", None)
+        except FileNotFoundError:
+            return "absent", None
+        except (OSError, ValueError):
+            return "pending", None
+        finally:
+            if fd is not None:
+                os.close(fd)
+            elif not self.descriptor_walk:
+                for depth in range(len(parent) + 1):
+                    self._same_directory(parent[:depth])
 
     def is_dir(self, path: str) -> bool:
         entry = self.entries.get(path)

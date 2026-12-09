@@ -12,7 +12,12 @@ whose entries are ``common`` lore (anyone in the scene may know them).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from functools import partial
+
+from grimoire.cards import LOREBOOK_SCHEMA
+from grimoire.cards.lore import read_lorebook
+from grimoire.cards.v1_access import imported
 from dataclasses import dataclass, replace
 
 from grimoire.cards import LORE_READERS
@@ -20,7 +25,7 @@ from grimoire.context import (
     DEFAULT_EXCLUDED_SECTIONS, Budget, ContextError, ContextPack, EntryReader, LorePack, TokenCounter,
     director_lore, estimate_tokens, pack_actor_context, pack_player_context,
 )
-from grimoire.core.identity import ChatRef, InstanceRef
+from grimoire.core.identity import ChatRef, InstanceRef, SourceRef
 from grimoire.core.model import ControlAssignment
 from grimoire.effective import chat_snapshot
 from grimoire.evidencestore import CampaignKnowledge
@@ -42,6 +47,25 @@ def stored_record(definition: object) -> tuple[str | None, Mapping[str, object]]
         return None
     schema = definition.envelope.extra.get("schema")
     return (schema if isinstance(schema, str) else None), definition.envelope.payload
+
+
+ScopeEvidence = Callable[[SourceRef], bool]
+
+
+def _lore_access(readers: Mapping[str, EntryReader] | None, evidence: ScopeEvidence | None):
+    """Restrict each imported definition before exposing its payload to the lore reader."""
+    formats = DEFAULT_READERS if readers is None else readers
+    if evidence and formats.get(LOREBOOK_SCHEMA) is read_lorebook:
+        formats = {**formats, LOREBOOK_SCHEMA: partial(read_lorebook, scope_verified=True)}
+
+    def unpack(definition):
+        result = stored_record(definition)
+        if result and result[0] == LOREBOOK_SCHEMA and imported(result[1]):
+            if evidence is None or not evidence(definition.ref):
+                return LOREBOOK_SCHEMA, {"entries": []}
+        return result
+
+    return formats, unpack
 
 
 @dataclass(frozen=True)
@@ -79,8 +103,9 @@ def _context(pack: ContextPack, ledger: CampaignKnowledge, chat: ChatRef, captur
 
 
 def actor_context(view: LibraryView, chat: ChatRef, ledger: CampaignKnowledge, actor: InstanceRef, *, as_of: int,
-                  budget: Budget, present: Iterable[InstanceRef] = (), scene_text: str = "",
-                  readers: Mapping[str, EntryReader] | None = None, count: TokenCounter = estimate_tokens,
+                  budget: Budget, present: Iterable[InstanceRef] = (), scene_text: str = "", literal_seed: str | None = None,
+                  authored_evidence: ScopeEvidence | None = None, readers: Mapping[str, EntryReader] | None = None,
+                  count: TokenCounter = estimate_tokens,
                   measurement: str = "estimated",
                   exclude_sections: Iterable[str] = DEFAULT_EXCLUDED_SECTIONS,
                   memory: MemoryDossier | None = None) -> ChatContext:
@@ -98,10 +123,11 @@ def actor_context(view: LibraryView, chat: ChatRef, ledger: CampaignKnowledge, a
     (``MemoryLibrary.dossier``) as of ``as_of``, read over the same evidence.
     """
     captured = _captured(view, chat, ledger)
+    formats, unpack = _lore_access(readers, authored_evidence)
     pack = pack_actor_context(captured.snapshot, ledger.knowledge, actor, as_of=as_of, budget=budget,
-                              present=present, scene_text=scene_text, claims=ledger.claims,
-                              readers=DEFAULT_READERS if readers is None else readers,
-                              unpack=stored_record, count=count, measurement=measurement,
+                              present=present, scene_text=scene_text, literal_seed=literal_seed, claims=ledger.claims,
+                              readers=formats,
+                              unpack=unpack, count=count, measurement=measurement,
                               exclude_sections=exclude_sections, memory=memory)
     return _context(pack, ledger, chat, captured)
 
@@ -143,8 +169,9 @@ class ChatLore:
     problems: tuple[str, ...]
 
 
-def chat_lore(view: LibraryView, chat: ChatRef, *, table_text: str, budget: Budget,
-              readers: Mapping[str, EntryReader] | None = None, count: TokenCounter = estimate_tokens,
+def chat_lore(view: LibraryView, chat: ChatRef, *, table_text: str, budget: Budget, literal_seed: str | None = None,
+              authored_evidence: ScopeEvidence | None = None, readers: Mapping[str, EntryReader] | None = None,
+              count: TokenCounter = estimate_tokens,
               measurement: str = "estimated") -> ChatLore:
     """``director_lore`` for ``chat``'s scene over ``view``, with ``actor_context``'s default readers.
 
@@ -154,7 +181,8 @@ def chat_lore(view: LibraryView, chat: ChatRef, *, table_text: str, budget: Budg
     if not isinstance(chat, ChatRef):
         raise TypeError(f"expected a ChatRef, not {type(chat).__name__}")
     captured = chat_snapshot(view, chat)
+    formats, unpack = _lore_access(readers, authored_evidence)
     lore = director_lore(captured.snapshot, campaign_id=chat.campaign_id, table_text=table_text, budget=budget,
-                         readers=DEFAULT_READERS if readers is None else readers, unpack=stored_record,
+                         literal_seed=literal_seed, readers=formats, unpack=unpack,
                          count=count, measurement=measurement)
     return ChatLore(lore, chat, captured.chat_etag, captured.scope_etag, captured.problems)

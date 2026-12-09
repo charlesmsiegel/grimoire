@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from grimoire.cards import IMPORT_KIND, LOREBOOK_SCHEMA, SCENARIO_SCHEMA, scenario_lorebook
+from grimoire.cards.v1_access import imported, owner_projection, policy_matches
 from grimoire.cards.lore import read_lorebook
 from grimoire.cards.records import section_ok, slugify
 from grimoire.generation.imported import CARD_FORMAT
@@ -249,7 +250,26 @@ class SourceAuthoring:
         payload = _plain(current.envelope.payload)
         if not isinstance(payload, dict):
             raise AuthoringRefused("invalid_payload", f"{current.ref}'s payload is not an object; use the raw editor")
-        payload = self._apply_fields(family, payload, fields, derived="derivation" in payload)
+        if imported(payload):
+            if not policy_matches(payload):
+                raise AuthoringRefused("invalid_policy", "review the imported access policy")
+            policy = dict(payload["v1_access"])
+            editable = {"entity": {"name", "description"}, "scenario": {"title", "openings"},
+                        "lorebook": {"name", "entries"}}.get(family, set())
+            projected = owner_projection(payload)
+            changes = {key: value for key, value in fields.items() if key in editable}
+            for key in fields.keys() - editable:
+                if fields[key] != projected.get(key) and fields[key] not in ("", None, {}, []):
+                    raise AuthoringRefused("protected_record", "this field has no imported access policy")
+            payload = self._apply_fields(family, projected, changes, derived=False)
+            for key in ("description", "entries", "openings"):
+                if "authored_" + key in policy:
+                    empty = "" if key == "description" else []
+                    policy["authored_" + key] = payload.get(key, empty)
+                    payload[key] = empty
+            payload["v1_access"] = policy
+        else:
+            payload = self._apply_fields(family, payload, fields, derived="derivation" in payload)
         return self._write(stored, self._next(current.ref), family, payload, _schema(current),
                            current.envelope.extra)
 
@@ -259,6 +279,8 @@ class SourceAuthoring:
         a scenario's lorebook must be a pinned ref."""
         stored, current = self._editable(ref, expected, head, etag)
         family = family_of_schema(_schema(current))
+        if isinstance(current.envelope.payload, Mapping) and imported(current.envelope.payload):
+            raise AuthoringRefused("protected_record", "edit this imported record using its structured fields")
         if not isinstance(payload, dict):
             raise AuthoringRefused("invalid_payload", "a record's payload must be a JSON object")
         return self._write(stored, self._next(current.ref), family, payload, _schema(current),
@@ -726,7 +748,7 @@ def _lorebook_fields(payload: dict, fields: Mapping[str, object], _derived: bool
                 else:
                     entry["enabled"] = item["enabled"]
             skipped = _lore_skip(entry)
-            if skipped is not None and (origin is None or _lore_skip(before[origin]) != skipped):
+            if not imported(payload) and skipped is not None and (origin is None or _lore_skip(before[origin]) != skipped):
                 raise AuthoringRefused("unusable_lore", f"entry {number} would never reach play ({skipped}): "
                                                         + _LORE_SKIPS.get(skipped, "the lore reader skips it"))
             found.append(entry)

@@ -17,15 +17,18 @@ from pathlib import Path
 import pytest
 
 from grimoire.core.identity import SourceRef
-from grimoire.store import SourceManifest
 from grimoire.import_v1 import Selection
+from grimoire.import_v1.authored_scope import campaign_authored_records
 from grimoire.migrate_v1 import definition_candidate, world_source
+from grimoire.sourceapi import SourceApi
+from grimoire.store import SourceManifest
+from grimoire.store.jsonfmt import thaw
 from grimoire.store.layout import address_parts
 
 from image_fixtures import handle
 from import_fixtures import ARCHIVE, CAMPAIGN_ID, SALTMARCH, SERAPHINE_REF, Env
-from store_helpers import OWNER
-from v1_fixture import CAMPAIGN, PERSONA, frontmatter, tree_digest, write
+from store_helpers import OWNER, authorizer
+from v1_fixture import CAMPAIGN, PERSONA, frontmatter, sha, tree_digest, write
 
 OLD = "Old_Coast"
 REMAPPED = Selection({OLD: SALTMARCH}, {"the-drowned-ledger": CAMPAIGN_ID})
@@ -69,11 +72,75 @@ def legacy(path: str) -> str:
     return f"v1:{ARCHIVE}:{path}"
 
 
-def _comparable(review) -> dict:
-    """What a review maps where, with the world's V1 name taken out of legacy ids."""
-    mapping = {key: sorted(sorted((k, str(v).replace(OLD, "saltmarch")) for k, v in row.items())
-                           for row in rows) for key, rows in review["mapping"].items()}
-    return {"writes": review["writes"], "mapping": mapping,
+def _authored_records(env, world, review, writes) -> dict:
+    """Verify the four native pins against the original files and read their effective campaign data."""
+    api = SourceApi(env.store, authorizer("sources", "campaigns"), owner=OWNER)
+    campaign = {row["ref"]: row for row in campaign_authored_records(env.store, CAMPAIGN_ID)}
+    native = {}
+    expected_records = []
+    for relative, kind in (("locations/tidewatch-keep.md", "location"), ("lore/the-salt-pact.md", "lorebook"),
+                           ("groups/tide-wardens.md", "organization"), ("greetings/harbour-dawn.md", "scenario")):
+        path = f"worlds/{world}/{relative}"
+        raw = (env.v1 / path).read_bytes()
+        ref = SourceRef(SALTMARCH, kind, f"v1-{sha(path)[:24]}", f"v1-{sha(raw)[:16]}")
+        expected_records.append({"legacy_id": legacy(path), "ref": str(ref)})
+        writes.remove("/".join(address_parts(ref)))
+        detail = api.call("sources.read", {"ref": str(ref)})
+        assert detail["is_head"]
+        payload = detail["payload"]
+        origin = payload.pop("v1_record")
+        assert (origin["path"], origin["legacy_id"], origin["scope_id"], origin["sha256"], origin["text"].encode()) == (
+            path, legacy(path), world, sha(raw), raw)
+        body = raw.decode().split("---\n\n", 1)[1]
+        if kind == "scenario":
+            assert payload["openings"][0]["text"] == body
+        elif kind == "lorebook":
+            assert payload["entries"][0]["content"] == body
+        else:
+            assert payload["description"] == body
+        effective = campaign.pop(str(ref))
+        effective.pop("ref")
+        assert effective["inherited"]
+        assert effective["refs"] == detail["authored_references"]
+        # The fixture's rename rewrites its V1 image URL in the authored opening.
+        native[relative] = (effective, json.dumps(payload, sort_keys=True).replace(
+            f"/api/worlds/{world}/", "/api/worlds/saltmarch/"))
+    assert not campaign
+    assert sorted(review["mapping"]["records"], key=lambda row: row["ref"]) == sorted(
+        expected_records, key=lambda row: row["ref"])
+
+    return native
+
+
+def _overlays(env, world, review, writes) -> dict:
+    """A map belongs to the original world even when that world has a new native source id."""
+    overlays = {}
+    for source in (SALTMARCH, f"overlay:{ARCHIVE}:{CAMPAIGN_ID}"):
+        evidence = review["source_components"][source]["overlay_review"]
+        ref = SourceRef.parse(evidence["ref"])
+        data = thaw(env.store.read(ref).envelope.payload)
+        revision = "v1-" + sha(json.dumps(data, sort_keys=True))[:16]
+        assert ref == SourceRef(source, "v1-overlay", "v1-authored-scope", revision) and evidence["admitted"]
+        writes.remove("/".join(address_parts(ref)))
+        assert data["plot"].pop("path") == f"worlds/{world}/plotmap.json"
+        if source == SALTMARCH:
+            assert data.pop("owner") == legacy(f"worlds/{world}/world.md")
+        else:
+            assert data["owner"] == legacy(f"{CAMPAIGN}/campaign.md") and data["parent"] == SALTMARCH
+            assert data.pop("v1_parent") == world
+        overlays[source] = data
+
+    return overlays
+
+
+def _comparable(env, world, review) -> dict:
+    # Each helper removes only the exact write paths whose pins it has verified.
+    writes = list(review["writes"])
+    native = _authored_records(env, world, review, writes)
+    overlays = _overlays(env, world, review, writes)
+    mapping = {key: sorted(sorted((k, str(v).replace(f"worlds/{OLD}/", "worlds/saltmarch/")) for k, v in row.items())
+                           for row in rows) for key, rows in review["mapping"].items() if key != "records"}
+    return {"writes": writes, "mapping": mapping, "authored": native, "overlays": overlays,
             "unresolved": sorted((row["reason"], row.get("detail")) for row in review["unresolved"])}
 
 
@@ -91,9 +158,11 @@ def test_011_spells_nothing_in_the_world_and_its_rule_is_what_the_importer_uses(
 def test_a_remapped_world_imports_exactly_what_the_spelled_world_does(env, tmp_path):
     spelled = _env(tmp_path / "spelled", renamed=False)
     try:
-        expected = spelled.plan(SPELLED).review()
-        review = env.plan(REMAPPED).review()
-        assert _comparable(review) == _comparable(expected)
+        expected = spelled.plan(SPELLED).apply().review
+        plan = env.plan(REMAPPED)
+        review = plan.review()
+        result = plan.apply()
+        assert _comparable(env, OLD, review) == _comparable(spelled, "saltmarch", expected)
         assert {"code": "ids_derived", "world": OLD, "source": SALTMARCH} in review["flags"]
         assert not any(flag["code"] == "ids_derived" for flag in expected["flags"])
         # portrayals, their alternate_portrayal link, campaign actors on them and the scene all import
@@ -103,7 +172,6 @@ def test_a_remapped_world_imports_exactly_what_the_spelled_world_does(env, tmp_p
         assert set(actors) == {"characters/mara", "characters/seraphine", "pcs/winifred"}
         assert actors["characters/seraphine"] == str(SERAPHINE_REF)
         assert len(review["mapping"]["scenes"]) == 1
-        result = env.plan(REMAPPED).apply()
         links = env.store.load().sources[SALTMARCH].manifest.links
         assert [(link.relation, link.object.split("@")[0]) for link in links] == [
             ("alternate_portrayal", "world:saltmarch/character/mara.older")]

@@ -702,7 +702,7 @@ test("a campaign whose hub cannot be read stays in the list, with no scene", asy
 
 test("an empty library says so and clears the count; a list cut short says so and offers no filter that would miscount", async () => {
   const none = await listed([], {});
-  assert.ok(none.root.textContent.includes("No campaign has a chat in this library yet."));
+  assert.ok(none.root.textContent.includes("No campaigns in this library yet."));
   assert.deepEqual(none.seen.counts, [["campaign", null]]);
   const cut = await listed(CAMPAIGNS, HUBS, false);
   await settle();
@@ -799,4 +799,31 @@ test("a time is said as a day", () => {
   assert.deepEqual([at(10), at(9, 23), at(7), at(11)].map((stamp) => logic.when(stamp, now)), ["Today", "Yesterday", "3 days ago", "Today"]);
   assert.ok(logic.when(at(1), now).includes("2026"));
   assert.deepEqual([logic.when("", now), logic.when("not a time", now), logic.when(null, now)], ["", "", ""]);
+});
+
+test("the director can browse effective records in a campaign without chats", async () => {
+  const calls = [];
+  const { ctx } = context(["c1"], { audience: "director" }, async (op, args) => {
+    calls.push([op, args]);
+    if (op === "campaign.chats") return { complete: true, campaigns: [{ campaign: "c1", title: "Cove", chats: [] }] };
+    if (op === "campaign.authored_records") return { total: 1, records: [{ name: "Light", family: "items", id: "light",
+      ref: "world:cove/item/light@r1", inherited: true, refs: [{ field: "owner", target: "characters:keeper", status: "symbolic" }],
+      pending_refs: [{ field: "leader", target: "characters:Watch" }] }] };
+    throw new Error(op);
+  }, { routes: ["source"] });
+  ctx.has = op => op === "campaign.authored_records";
+  const root = ui.el("div", {});
+  await page.mount(root, ctx);
+  assert.deepEqual(calls.map(([op]) => op), ["campaign.chats"]);
+  const details = byText(root, "summary", "Authored campaign records")[0].parentNode;
+  details.open = true;
+  details.dispatchEvent({ type: "toggle" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(calls[1][1].audience, "director");
+  assert.ok(details.textContent.includes("Inherited from world"));
+  assert.ok(details.textContent.includes("characters:keeper"));
+  assert.ok(details.textContent.includes("Pending actor identity: leader"));
+  assert.ok(details.textContent.includes("characters:Watch"));
+  assert.equal(byText(details, "a", "Open authored source")[0].getAttribute("href"),
+    "#/source/world%3Acove%2Fitem%2Flight%40r1");
 });

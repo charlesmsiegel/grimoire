@@ -24,6 +24,7 @@ from grimoire.campaignapi import CampaignApi
 from grimoire.campaignapi import parse
 from grimoire.core.identity import ChatRef, validate_segment
 from grimoire.textapi import ApiRefused
+from grimoire.textapi.workspace import basis_of
 
 #: The hub's ops, served as ``campaign.<op>`` and passed on unchanged.
 HUB_OPS = ("hub", "knowledge", "label", "confirm", "decide", "propose_effect", "endorse_effect", "approve_effect",
@@ -71,21 +72,50 @@ def _op(name: str):  # type: ignore[no-untyped-def]
     return handler
 
 
+def _campaign_id(value: object) -> str | None:
+    if value is None:
+        return None
+    if type(value) is not str:
+        raise ApiRefused("invalid_field", "campaign must be a campaign id")
+    try:
+        validate_segment(value, "campaign")
+    except ValueError:
+        raise ApiRefused("invalid_field", "campaign is not a valid campaign id") from None
+    return value
+
+
+def _authored_records(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    """Owner's effective V1 records, including campaign overrides and filtered group membership."""
+    if args.get("audience") != "director":
+        raise ApiRefused("director_required", "Open the director view to browse authored campaign records.")
+    campaign = _campaign_id(args.get("campaign"))
+    limit, offset, query = args.get("limit", 50), args.get("offset", 0), args.get("q", "")
+    if campaign is None or type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
+        raise ApiRefused("invalid_field", "Choose a campaign, a page size of 1 to 100, and a nonnegative offset.")
+    if type(query) is not str or len(query) > 512:
+        raise ApiRefused("invalid_field", "Search text may contain up to 512 characters.")
+    from grimoire.import_v1 import ImportRefused
+    from grimoire.import_v1.authored_scope import campaign_authored_records
+
+    try:
+        rows = campaign_authored_records(ctx.store, campaign)
+    except ImportRefused as error:
+        raise ApiRefused(error.reason, str(error)) from None
+    needle = query.strip().casefold()
+    if needle:
+        rows = [row for row in rows if any(needle in row[key].casefold() for key in ("name", "family", "id"))]
+    return {"total": len(rows), "records": rows[offset:offset + limit]}
+
+
 def _chats(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """The library's recent chats grouped by campaign, each campaign's newest first; with ``campaign``, that
     campaign's alone."""
-    wanted = args.get("campaign")
-    if wanted is not None:
-        if type(wanted) is not str:
-            raise ApiRefused("invalid_field", "campaign must be a campaign id")
-        try:
-            validate_segment(wanted, "campaign")
-        except ValueError:
-            raise ApiRefused("invalid_field", "campaign is not a valid campaign id") from None
+    wanted = _campaign_id(args.get("campaign"))
     # the whole library, not its most recent page (065): a campaign whose chats are all old is still listed, and
     # its hub still finds them
     campaigns: dict[str, dict] = {}
-    for chat in ctx.api.listed_chats(wanted):  # newest activity first, so a campaign's first chat is the one played last
+    basis = basis_of(ctx.api)
+    for chat in ctx.api.listed_chats(wanted, basis=basis):  # newest activity first, so a campaign's first chat is the one played last
         try:
             campaign = ChatRef.parse(chat["chat"]).campaign_id
         except (ValueError, TypeError, KeyError):
@@ -101,9 +131,16 @@ def _chats(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
                                "cast": [{"role": source["role"], "ref": source["ref"], "name": source.get("name")}
                                         for source in chat.get("sources") or ()
                                         if source.get("role") in CAST_ROLES]})
+    if args.get("include_empty") is True:
+        index = basis.index
+        for ref in index.campaigns():
+            cid = ref.campaign_id
+            if cid not in campaigns and (wanted is None or wanted == cid):
+                scope = index.scope(cid)
+                campaigns[cid] = {"campaign": cid, "title": scope.title, "world": scope.world, "chats": []}
     return {"campaigns": [campaigns[name] for name in sorted(campaigns)], "complete": True}
 
 
-ADAPTER = Adapter("campaign", owner="113", ops={"chats": _chats, **{name: _op(name) for name in HUB_OPS}})
+ADAPTER = Adapter("campaign", owner="113", ops={"chats": _chats, "authored_records": _authored_records, **{name: _op(name) for name in HUB_OPS}})
 
 __all__ = ["ADAPTER", "HUB_OPS", "hub_of"]

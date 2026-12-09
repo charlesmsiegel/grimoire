@@ -92,9 +92,13 @@ class SceneWords:
     Answers are remembered; a key asked outside a batch is primed on its own.
     """
 
-    def __init__(self, texts: Iterable[str]) -> None:
+    def __init__(self, texts: Iterable[str], *, literal_text: str | None = None) -> None:
         self._ids: dict[str, int] = {}
         self._texts: list[list[int]] = []
+        # The trusted caller supplies just the original current-turn input it can attribute.
+        # Longer or unavailable windows stay pending instead of matching the rendered history.
+        if isinstance(literal_text, str) and len(literal_text) <= 100_000:
+            self._literal_text = literal_text
         for text in texts:
             self._texts.append([self._ids.setdefault(word, len(self._ids) + 1) for word in words(text)])
         self._seen: dict[tuple[str, ...], bool] = {}
@@ -146,6 +150,17 @@ class SceneWords:
         distinct = tuple(dict.fromkeys(sequences))
         self.prime(distinct)
         return sum(1 for wanted in distinct if self._seen[wanted])
+
+    def literal_hits(self, keys: Iterable[str]) -> int:
+        """Apply V1's literal Unicode word boundaries to each visible input independently."""
+        text = getattr(self, "_literal_text", "")
+        if not text:
+            return 0
+        hits = 0
+        for key in dict.fromkeys(keys):
+            pattern = re.compile(rf"\b{re.escape(key)}\b", re.IGNORECASE)
+            hits += pattern.search(text) is not None
+        return hits
 
     def contains(self, key: str) -> bool:
         """Whether ``key``'s words occur contiguously in one of the texts."""

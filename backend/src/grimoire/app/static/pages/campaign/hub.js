@@ -7,6 +7,7 @@
 
 import { campaignName, chatName, count, effectState, hubSections, isDirector, knowledgeTabs, mayDecline, mayWithdraw,
   pendingEffects } from "./logic.js";
+import { authoredPanel } from "./authored.js";
 import { effectDetails, weighed } from "./shown.js";
 import { itemHref, itemId, served as inboxServed } from "../inbox/feed.js";
 import { coverBand } from "../art/covers.js";
@@ -23,7 +24,7 @@ const PACES = [{ value: "manual", label: "Manual" }, { value: "every_action", la
 export async function showHub(root, ctx, campaign, asked, audience) {
   const { ui } = ctx;
   const { el } = ui;
-  const listing = await ctx.api("campaign.chats", { campaign });
+  const listing = await ctx.api("campaign.chats", { campaign, include_empty: true });
   const found = listing.campaigns.find((item) => item.campaign === campaign) || null;
   const chats = found ? found.chats : [];
   const chat = asked || (chats.length ? chats[0].chat : null);  // with no chat named: the one played last
@@ -80,7 +81,10 @@ export async function showHub(root, ctx, campaign, asked, audience) {
     el("nav", { class: "g-chips", "aria-label": "This campaign's chats" }, chips));
   root.append(el("div", { class: "g-stack campaign-top" }, cover, nav));
   if (!listing.complete) root.append(ui.notice("Only the most recent chats are listed."));
+  const authored = found && ctx.has("campaign.authored_records");
+  if (authored && audience === "director") root.append(authoredPanel(ctx, campaign));
   if (!chat) {
+    if (authored && audience !== "director") root.append(ui.buttonLink("Director view", "campaign", [campaign], { audience: "director" }));
     root.append(ui.empty(listing.complete ? "This campaign has no chats in this library."
       : "None of this campaign's chats is among the most recent ones listed."));
     return;

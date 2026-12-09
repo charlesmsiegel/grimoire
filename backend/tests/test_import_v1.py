@@ -118,7 +118,10 @@ def test_first_apply_imports_world_cast_scene_and_shared_art(env, capsys):
     # what could not be carried is reported, never guessed
     reasons = {row["reason"] for row in result.review["unresolved"]}
     assert reasons == {"dangling_object"}
-    assert {row["family"] for row in result.review["not_imported"]} >= {"lore", "locations", "groups", "greetings"}
+    record_kinds = {SourceRef.parse(row["ref"]).kind for row in result.review["mapping"]["records"]}
+    assert {"lorebook", "location", "organization", "scenario"} <= record_kinds
+    assert any(row.get("reason") == "authored_runtime_pending" and row["family"] == "greetings"
+               for row in result.review["not_imported"])
 
     # the receipt maps every V1 file to what it became, and is 002's reviewed LegacyIdMap
     stored = env.store.read(result.receipt)

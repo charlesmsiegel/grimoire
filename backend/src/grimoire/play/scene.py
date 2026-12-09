@@ -5,6 +5,8 @@ Split out of ``runner.py`` to keep each module readable; nothing here writes. Se
 
 from __future__ import annotations
 
+from grimoire.cards.v1_access import imported
+
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -14,7 +16,7 @@ from grimoire.context import Budget
 from grimoire.contextstore import stored_record
 from grimoire.core import DIRECTOR
 from grimoire.core.authority import ControlAssignment, PlayerContribution
-from grimoire.core.identity import ChatRef, InstanceRef
+from grimoire.core.identity import ChatRef, InstanceRef, SourceRef
 from grimoire.party import PartyRefused, SceneCast, stage
 from grimoire.scene import ImportedHistory, SceneLine, SceneRefused, Take, TurnRecord
 from grimoire.scenestore import ChatTurns, StoredTurn
@@ -121,6 +123,7 @@ class _Context:
     captured: object  # 022's ChatSnapshot
     voices: object  # SnapshotVoices
     party_problems: tuple[str, ...]
+    authored_lore: frozenset[SourceRef] | None = None
 
 
 def _readable(scene: Scene, *, pausing: bool = False) -> None:
@@ -362,6 +365,8 @@ def _scenario_text(context: _Context) -> str:
     chat = context.captured.chat
     for binding in chat.active_bindings("scenario"):
         payload = _payload(context.captured.snapshot, binding.ref, "scenario")
+        if imported(payload):
+            continue  # V1 greetings contribute only an explicitly eligible opening
         parts = []
         premise = payload.get("premise")
         if isinstance(premise, str) and premise.strip():

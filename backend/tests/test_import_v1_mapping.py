@@ -447,11 +447,15 @@ def test_a_persona_with_no_front_matter_keeps_its_whole_text_as_description(env)
     assert json.loads(winifred)["payload"]["description"] == "A debtor without front matter."
 
 
-def test_a_selected_campaigns_own_lore_is_listed_as_not_imported(env):
+def test_a_selected_campaigns_own_lore_maps_to_campaign_source_with_pending_activation(env):
     write(env.v1, f"{CAMPAIGN}/lore/the-new-vow.md", frontmatter([("name", "The New Vow")], "A vow.\n"))
     env.rescan()
     review = env.plan(WITH_CAMPAIGN).review()
-    assert {"legacy_id": f"v1:{ARCHIVE}:{CAMPAIGN}/lore/the-new-vow.md", "family": "lore"} in review["not_imported"]
+    legacy = f"v1:{ARCHIVE}:{CAMPAIGN}/lore/the-new-vow.md"
+    assert any(row["legacy_id"] == legacy and row["ref"].startswith(f"cast:{ARCHIVE}:")
+               for row in review["mapping"]["records"])
+    assert any(row["legacy_id"] == legacy and row.get("reason") == "authored_runtime_pending"
+               for row in review["not_imported"])
 
 
 def test_an_actors_voice_anchor_and_tagline_are_reported_never_dropped_in_silence(env):

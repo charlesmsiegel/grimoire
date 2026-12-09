@@ -61,7 +61,7 @@ from .errors import ApiRefused
 from .fields import field, parse_ref
 from .table import OPS as TABLE_OPS, drafts_view
 from .continuity import configure_extractor
-from .navcache import NavigationCache
+from .navcache import Basis, NavigationCache
 from .workspace import basis_of, workspace
 from .views import (
     FILTER_ROLES,
@@ -314,10 +314,10 @@ class TextApi:
             chats.append(chat_entry(index.entry(ref), index.scope(ref.campaign_id), record, names))
         return chats
 
-    def listed_chats(self, campaign: str | None = None) -> list[dict]:
+    def listed_chats(self, campaign: str | None = None, *, basis: Basis | None = None) -> list[dict]:
         """Every chat as the ``chats`` op lists it, newest activity first, or a campaign's alone: the whole
         library from the validated navigation basis (065), with no page cap. For the app's campaign list and hub."""
-        basis = basis_of(self)
+        basis = basis or basis_of(self)
         return copy.deepcopy([basis.rows[str(ref)] for ref in basis.order
                               if campaign is None or ref.campaign_id == campaign])
 

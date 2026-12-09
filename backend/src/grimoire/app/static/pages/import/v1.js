@@ -1,4 +1,10 @@
 // Browse the last full scan offline. Each preview and refresh explicitly names its inventory generation.
+export function pendingPlay(row) {
+  const details = [row.audience === "owner" ? "owner-only text" : null,
+    row.activation === "pending" ? "activation rules" : null, ...(row.gates || [])].filter(Boolean);
+  return row.legacy_id + (details.length ? " (" + details.join(", ") + ")" : "");
+}
+
 export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport, lastImport, providerImport }) {
   const archive = ui.field("Archive name", { placeholder: "my-v1-library" });
   const source = ui.field("Grimoire 0.2.1 library folder", { placeholder: "/path/to/frozen-v1-copy",
@@ -109,7 +115,11 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       show(review(proposal, {
         title: "V1 library " + found.archive_id,
         summary: facts([["Archive", found.archive_id], ["Outcomes", r.outcome_counts], ["Model calls", r.provider_calls]]),
-        notes: present(...dependencies, rows("Unresolved", r.unresolved), rows("Not imported", r.not_imported),
+        notes: present(...dependencies,
+          rows("Mapped authored records", r.authored_records, row => row.legacy_id + " → " + row.ref),
+          rows("Authored records with pending play behavior", r.authored_play_pending, pendingPlay),
+          rows("Authored records with pending artwork", r.authored_art_pending, row => row.legacy_id),
+          rows("Unresolved", r.unresolved), rows("Not imported", r.not_imported),
           rows("Flagged", r.flags), rows("Not carried over", r.losses), rows("Findings for this selection", r.findings)),
       }, async () => {
         const receipt = await ctx.api("imports.v1_receipts", { archive_id: found.archive_id });
