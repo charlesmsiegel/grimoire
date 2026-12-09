@@ -41,10 +41,6 @@ export async function mount(root, ctx) {
   ctx.layout("full");
   ctx.setCrumb(ui.link("Chats", "chats"));
   root.classList.add("chat-page");
-  const initial = await ctx.api("open", { chat });
-  if (initial.recovered_history && (!initial.recovered_history.playable || ctx.query.get("history") === "1")) {
-    return historicalChat(root, ctx, initial);
-  }
   // ctx.act turns the page's buttons back on when its work ends, so the chat is drawn again after every action,
   // or Post would come back on where it must stay off. While one runs, whatever is drawn is drawn off too.
   let endDictation = () => {};
@@ -60,6 +56,28 @@ export async function mount(root, ctx) {
     keys: null, stopped: false,
     // a start that stopped before it finished, as Start Chat was told (?unfinished=), until continue answers
     unfinished: ctx.query.get("unfinished") };
+  const panelBody = el("div", { class: "chat-panel-body" });
+  // The panel's tabs. Each has something to show for every chat; a tab that might have nothing is left out here.
+  const PANEL_TABS = [
+    { value: "cast", label: "Cast", draw: castTab },
+    ...(ctx.has("play.story") ? [{ value: "story", label: "Story", draw: (scene) => story.tab(scene) }] : []),
+    { value: "details", label: "Details", draw: detailsTab },
+  ];
+  const panelName = "Cast and " + PANEL_TABS[PANEL_TABS.length - 1].label.toLowerCase();
+  const tabs = ui.segments("Side panel", PANEL_TABS, { value: page.tab, onchange: (value) => { page.tab = value; drawPanel(); } });
+  tabs.node.classList.add("chat-tabs");
+  const panel = el("aside", { class: "chat-panel", "aria-label": panelName },
+    el("button", { type: "button", class: "g-button g-linklike chat-panel-close", onclick: () => setPanel(false) }, "Close panel"),
+    tabs.node, panelBody);
+  const panelToggle = el("button", { type: "button", class: "chat-scene-button chat-panel-toggle", "aria-expanded": "false",
+    onclick: () => setPanel(!page.panelOpen) }, panelName);
+  const frame = el("div", { class: "chat-frame" }, panel);
+  root.append(frame);
+  const initial = await ctx.api("open", { chat });
+  if (ctx.signal.aborted) return;
+  if (initial.recovered_history && (!initial.recovered_history.playable || ctx.query.get("history") === "1")) {
+    return historicalChat(root, ctx, initial);
+  }
   // Answer only where the app serves generate and a model is set up: no button pretends to work.
   const generates = () => ctx.has("generate") && Boolean(ctx.library && ctx.library.generation);
   // Posting with a typed mode is the play adapter's; the core post is 044's, with no mode.
@@ -128,25 +146,10 @@ export async function mount(root, ctx) {
       if (ask && generates() && !scene.state.waiting.length) await answer();
     } });
   if (table.node) foot.prepend(table.node);
-  const panelBody = el("div", { class: "chat-panel-body" });
-  // The panel's tabs. Each has something to show for every chat; a tab that might have nothing is left out here.
-  const PANEL_TABS = [
-    { value: "cast", label: "Cast", draw: castTab },
-    ...(ctx.has("play.story") ? [{ value: "story", label: "Story", draw: (scene) => story.tab(scene) }] : []),
-    { value: "details", label: "Details", draw: detailsTab },
-  ];
-  const panelName = "Cast and " + PANEL_TABS[PANEL_TABS.length - 1].label.toLowerCase();
-  const tabs = ui.segments("Side panel", PANEL_TABS, { value: page.tab, onchange: (value) => { page.tab = value; drawPanel(); } });
-  tabs.node.classList.add("chat-tabs");
-  const panel = el("aside", { class: "chat-panel", "aria-label": panelName },
-    el("button", { type: "button", class: "g-button g-linklike chat-panel-close", onclick: () => setPanel(false) }, "Close panel"),
-    tabs.node, panelBody);
-  const panelToggle = el("button", { type: "button", class: "chat-scene-button chat-panel-toggle", "aria-expanded": "false",
-    onclick: () => setPanel(!page.panelOpen) }, panelName);
   // The story so far (story.js): the recap under the scene bar, the Story tab and bookmarks.
   const story = makeStory(ctx, chat, { run, rows, tint, redraw: () => { if (page.scene && !page.busy) render(page.scene); },
     afterJump: () => setPanel(false) });
-  root.append(el("div", { class: "chat-frame" }, el("div", { class: "chat-column" }, bars, sceneBar, story.recap, el("div", { class: "chat-stage" }, staging.node, log), foot), panel));
+  frame.prepend(el("div", { class: "chat-column" }, bars, sceneBar, story.recap, el("div", { class: "chat-stage" }, staging.node, log), foot));
 
   function setPanel(open) {
     page.panelOpen = open;

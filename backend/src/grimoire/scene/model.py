@@ -23,7 +23,7 @@ from grimoire.core.scene_text import MAX_SCENE_TEXT
 from grimoire.core.identity import ChatRef, InstanceRef, SourceRef, TurnRef, validate_segment
 from grimoire.core.inference import TOKEN_FIELDS, CallAttempt, CallId, InferenceStage, TokenUsage
 from grimoire.effects import EffectProposal, EndorsementRecord
-from grimoire.security import is_human
+from grimoire.principals import is_human
 from grimoire.goals import MAX_APPROACHES, MAX_CONDITIONS, MAX_GOALS, MAX_LIMITS, OUTCOMES
 
 #: How a turn opened: a player's post, the table asking the cast to go on (no post), a card or scenario's

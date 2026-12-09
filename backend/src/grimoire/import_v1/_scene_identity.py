@@ -89,9 +89,13 @@ class SceneClaims:
                 raise ValueError
             for row in rows:
                 self._verified_claim(row, ref, plan, campaign)
-                if row["sha256"] != source.sha256:
-                    plan._unresolve(scene.legacy_id, "v1_changed", str(ref))
-                    return False
+            if any(row["sha256"] != source.sha256 for row in rows):
+                # Keep the established chat's current disposition visible in a repeat preview.
+                path = "/".join(address_parts(ref))
+                target = plan._decide(path, "chat", scene.legacy_id, None)
+                target.v1_changed = True
+                plan._unresolve(scene.legacy_id, "v1_changed", path)
+                return False
         elif source.scene_id and scene.history.status != "scene_identity_duplicate" and (
                 candidates := self.by_digest.get((plan.archive_id, campaign.v1_id, campaign.campaign_id, source.sha256))):
             # An exact byte match also proves the original embedded scene identity. Two such
