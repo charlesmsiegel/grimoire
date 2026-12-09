@@ -18,10 +18,12 @@ export async function historicalChat(root, ctx, scene) {
     if (current !== request || ctx.signal.aborted) return;
     page = answer.page;
     lines.replaceChildren(...answer.posts.map(post => {
-      const badges = [post.kind === "note" ? "Stage direction" : null,
-        post.excluded ? "Excluded from context" : null, post.role === "unresolved" ? "Unresolved speaker role" : null];
+      const eventLabel = { roll: "Dice roll", transition: "Scene transition", note: "Stage direction" }[post.kind];
+      const heading = eventLabel ? ui.pill(eventLabel) : el("strong", {}, post.label || "Unattributed");
+      const badges = [post.excluded ? "Excluded from context" : null,
+        post.role === "unresolved" ? "Unresolved speaker role" : null];
       const content = el("p", { class: "g-prose chat-text" }, post.text);
-      const row = el("li", { value: post.ordinal + 1 }, el("strong", {}, post.label || "Unattributed"),
+      const row = el("li", { value: post.ordinal + 1 }, heading,
         ...badges.filter(Boolean).map(label => ui.pill(label)), content);
       if (post.kind === "note" && ctx.has("history.edit_direction")) {
         const edit = ui.button("Edit stage direction", () => {

@@ -57,3 +57,20 @@ test("a physically anchored scene exposes explicit future review only after its 
     assert.equal(byText(panel, "button", "Choose future cast").length, count);
   }
 });
+
+test("historical rolls and scene transitions stay distinct from speakers with those names", async () => {
+  const { historicalChat } = await import("../../src/grimoire/app/static/pages/chat/recovered.js");
+  install("http://localhost/");
+  const posts = [
+    { label: "Roll", kind: "text" }, { label: "\u2063Roll", kind: "roll" },
+    { label: "Scene", kind: "text" }, { label: "\u2063Scene", kind: "transition" },
+  ].map((post, ordinal) => ({ ...post, ordinal, text: "At dawn." }));
+  const ctx = { ui, has: () => false, setTitle() {}, signal: new AbortController().signal,
+    async api() { return { posts, page: 1, pages: 1 }; } };
+  await historicalChat(document.body, ctx, { chat: "dawn", recovered_history: {
+    status: "cast_pending", pages: 1, cast: [], path: "dawn.md" } });
+  const rows = [...document.body.querySelector("ol").querySelectorAll("li")];
+  assert.deepEqual(rows.map(row => row.textContent), [
+    "RollAt dawn.", "Dice rollAt dawn.", "SceneAt dawn.", "Scene transitionAt dawn.",
+  ]);
+});
