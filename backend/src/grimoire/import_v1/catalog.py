@@ -24,7 +24,7 @@ from ._map import ImportRefused
 from ._plan import _now, plan_verified, read_receipts
 
 FORMAT = "grimoire.v1-catalog/1"
-RULES = "0.2.1-scanner/1"
+RULES = "0.2.1-scanner/2"
 
 
 def _changed():
@@ -51,6 +51,8 @@ def _summary(m):
                            "semantics": r["semantics"], "actors": actors["campaign", r["id"]],
                            "scenes": scenes[r["id"]]} for r in m["campaigns"]],
             "standalone": [{"id": k} for k in sorted(standalone_members(m))],
+            "packs": [{"id": p["id"], "name": p["name"], "members": len(p["members"])}
+                      for p in m.get("mechanics_packs", ())],
             "counts": m["counts"], "findings": m["findings"], "losses": m["losses"], "unresolved": m["unresolved"]}
 
 

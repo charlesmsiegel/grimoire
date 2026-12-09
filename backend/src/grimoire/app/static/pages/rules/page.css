@@ -24,3 +24,5 @@
 .rules-roll > p { margin: 0; }
 .rules-backing { font-family: var(--g-serif); overflow-wrap: anywhere; }
 .rules-outcome { font-size: 17px; margin: 0; }
+
+.rules-prose { white-space: pre-wrap; }

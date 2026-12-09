@@ -160,9 +160,10 @@ def _module_answer(store: MechanicsStore, module_id: str) -> dict:
 
 # -- ops -------------------------------------------------------------------------------------------------------
 def _authoring(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from .packs import available
     templates = [{"template": name, "name": item["name"], "family": item["family"], "notes": item.get("notes")}
                  for name, item in TEMPLATES.items()]
-    return {"templates": [*templates, {"template": BLANK, "name": "Blank", "family": "generic",
+    return {"packs": available(ctx), "templates": [*templates, {"template": BLANK, "name": "Blank", "family": "generic",
                                        "notes": "An empty module of the generic family: add sheet types and checks."}],
             "listed": {"drafts": False, "modules": False, "revisions": True},
             "unavailable": [dict(item) for item in UNAVAILABLE], "not_saved": NOT_SAVED,

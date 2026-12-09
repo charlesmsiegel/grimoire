@@ -19,11 +19,23 @@ from __future__ import annotations
 from grimoire.app.adapter import Adapter
 from grimoire.chats.codec import ChatCodecError
 
+from . import packs
+from .sheets import scoped_sheet
 from .modules import OPS as MODULE_OPS
 from .rolls import OPS as ROLL_OPS
 from .rolls import configure
 
-ADAPTER = Adapter("rules", owner="116", ops={**MODULE_OPS, **ROLL_OPS},
+ADAPTER = Adapter("rules", owner="116", ops={**MODULE_OPS, **ROLL_OPS,
+                  "sheet_change_plan": lambda ctx, args: scoped_sheet(ctx, args, "change_plan"),
+                  "sheet_change": lambda ctx, args: scoped_sheet(ctx, args, "change"),
+                  "scope_sheets": lambda ctx, args: scoped_sheet(ctx, args, "list"),
+                  "open_sheet": lambda ctx, args: scoped_sheet(ctx, args, "read"),
+                  "save_sheet": lambda ctx, args: scoped_sheet(ctx, args, "save"),
+                  "sheet_original": lambda ctx, args: scoped_sheet(ctx, args, "original"),
+                  "pack": lambda ctx, args: packs.call(ctx, args, "open"),
+                  "pack_original": lambda ctx, args: packs.call(ctx, args, "original"),
+                  "pack_member": lambda ctx, args: packs.call(ctx, args, "read"),
+                  "pack_save": lambda ctx, args: packs.call(ctx, args, "save")},
                   # a chat record this version cannot read is refused with a reason, never a server error
                   refusals={ChatCodecError: "chat_unreadable"})
 

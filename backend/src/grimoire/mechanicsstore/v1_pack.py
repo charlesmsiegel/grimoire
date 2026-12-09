@@ -1,0 +1,242 @@
+"""Canonical, pinned pack members. The reference to one rule is independent of other rule sizes."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+
+from grimoire.core.identity import SourceRef
+from grimoire.mechanics.v1 import released_packs
+from grimoire.migrate_v1._text import decode, parse_frontmatter
+from grimoire.store.jsonfmt import thaw
+from grimoire.store import RecordEnvelope, StoredDefinition
+
+CHUNK_BYTES = 192 * 1024
+PAGE_MEMBERS = 128
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _hash_json(data):
+    return _digest(json.dumps(thaw(data), ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode())
+
+
+def _schema(kind):
+    return f"grimoire.{kind}/1"
+
+
+def pack_ref(archive, module, origin="user"):
+    identity = module if origin == "user" else [origin, module]
+    return SourceRef(f"import:{archive}:mechanics", "rules-pack", "p-" + _hash_json(identity)[:24])
+
+
+def _record(base, data, owner):
+    ref = base.at("r-" + _hash_json(data)[:32])
+    return RecordEnvelope(ref, data, owner=owner, extra={"schema": _schema(ref.kind)})
+
+
+def _member_records(base, path, role, raw, owner):
+    member = SourceRef(base.source, "rules-member", "m-" + _hash_json([str(base), path])[:24])
+    chunks = []
+    for index, start in enumerate(range(0, len(raw), CHUNK_BYTES)):
+        chunk = SourceRef(base.source, "rules-chunk", member.entity_id + "-" + str(index))
+        record = _record(chunk, {"member": str(member), "index": index,
+                                 "data": base64.b64encode(raw[start:start+CHUNK_BYTES]).decode("ascii")}, owner)
+        yield record
+        chunks.append(str(record.address))
+    record = _record(member, {"pack": str(base), "path": path, "role": role,
+                              "size": len(raw), "sha256": _digest(raw), "chunks": chunks}, owner)
+    yield record
+
+
+def make_records(base, pack, read, owner):
+    """Yield verified immutable member chunks, ordered directory pages, then the pack revision."""
+    entries, pages = [], []
+    origin = pack.get("origin", "user")
+    if origin == released_packs.RELEASE:
+        read = released_packs.read
+    for position, row in enumerate(pack["members"], 1):
+        path = row["path"].removeprefix(pack["path"] + "/")
+        raw = read(row["path"])
+        if len(raw) != row["size"] or _digest(raw) != row["sha256"]:
+            raise ValueError("pack member differs from its reviewed digest")
+        for record in _member_records(base, path, row["role"], raw, owner):
+            yield record
+        entries.append({"path": path, "role": row["role"], "ref": str(record.address)})
+        if len(entries) == PAGE_MEMBERS or position == len(pack["members"]):
+            page = SourceRef(base.source, "rules-page", base.entity_id + "-" + str(len(pages)))
+            record = _record(page, {"pack": str(base), "index": len(pages), "entries": entries}, owner)
+            yield record
+            pages.append(str(record.address))
+            entries = []
+    yield _record(base, {"id": pack["id"], "origin": origin, "name": pack["name"], "pages": pages,
+                         "files": len(pack["members"]), "load_errors": pack.get("load_errors", []),
+                         "has_css": bool(pack.get("has_css"))}, owner)
+
+
+@dataclass(frozen=True)
+class Pack:
+    ref: SourceRef
+    id: str
+    name: str
+    members: Mapping
+    load_errors: tuple
+    has_css: bool
+
+
+def _read(store, ref, base, owner):
+    if ref.unpinned() != base or not ref.pinned:
+        raise ValueError("unexpected pack member address")
+    found = store.check_definition(ref)
+    if not isinstance(found, StoredDefinition):
+        raise ValueError("missing pack member")
+    env = found.envelope
+    if (env.owner != owner or env.address != ref or env.extra.get("schema") != _schema(ref.kind)
+            or not isinstance(env.payload, Mapping) or ref.revision != "r-" + _hash_json(env.payload)[:32]):
+        raise ValueError("pack member owner, schema or digest differs")
+    return env.payload
+
+
+def open_pack(store, ref, *, owner):
+    with store.read_pass():
+        parts = ref.source.split(":")
+        if len(parts) != 3 or parts[0] != "import" or parts[2] != "mechanics" or ref.kind != "rules-pack":
+            raise ValueError("invalid imported pack address")
+        source = store.check_source(ref.source)
+        if (isinstance(source, str) or source.manifest.owner != owner
+                or source.manifest.extra.get("rules_archive") != parts[1]):
+            raise ValueError("rules archive owner or provenance differs")
+        base = ref.unpinned()
+        if not ref.pinned:
+            head = source.manifest.heads.get("rules-pack/" + ref.entity_id)
+            if not head:
+                raise ValueError("rules pack has no current revision")
+            ref = ref.at(head)
+        body = _read(store, ref, base, owner)
+        if pack_ref(parts[1], body["id"], body.get("origin", "user")) != base:
+            raise ValueError("rules pack identity differs")
+        members = {}
+        for seq, pin in enumerate(body["pages"]):
+            page = SourceRef(base.source, "rules-page", base.entity_id + "-" + str(seq))
+            data = _read(store, SourceRef.parse(pin), page, owner)
+            if data["index"] != seq or data["pack"] != str(base) or not 0 < len(data["entries"]) <= PAGE_MEMBERS:
+                raise ValueError("rules directory page differs")
+            for row in data["entries"]:
+                path = row["path"]
+                target = SourceRef.parse(row["ref"])
+                if (path in members or target.source != base.source or target.kind != "rules-member"
+                        or target.entity_id != "m-" + _hash_json([str(base), path])[:24] or not target.pinned):
+                    raise ValueError("ambiguous or misattributed rules member")
+                members[path] = (row["role"], target)
+        if len(members) != body["files"] or "module.md" not in members:
+            raise ValueError("rules directory is incomplete")
+        return Pack(ref, body["id"], body["name"], members, tuple(body.get("load_errors", ())), bool(body.get("has_css")))
+
+
+def read_member(store, pack, path, *, owner):
+    with store.read_pass():
+        role, pin = pack.members[path]
+        base = pack.ref.unpinned()
+        return member_bytes(store, base, path, role, pin, owner)
+
+
+def _member_index(store, base, path, role, pin, owner):
+    expected = SourceRef(base.source, "rules-member", "m-" + _hash_json([str(base), path])[:24])
+    data = _read(store, pin, expected, owner)
+    if data["pack"] != str(base) or data["path"] != path or data["role"] != role:
+        raise ValueError("rules member coordinates differ")
+    size = data["size"]
+    if type(size) is not int or size < 0 or len(data["chunks"]) != (size + CHUNK_BYTES - 1) // CHUNK_BYTES:
+        raise ValueError("rules member chunk count differs")
+    return expected, data
+
+
+def _chunk_bytes(store, expected, data, index, owner):
+    address = SourceRef.parse(data["chunks"][index])
+    chunk = SourceRef(expected.source, "rules-chunk", expected.entity_id + "-" + str(index))
+    part = _read(store, address, chunk, owner)
+    if part["index"] != index or part["member"] != str(expected):
+        raise ValueError("rules chunk coordinates differ")
+    raw = base64.b64decode(part["data"], validate=True)
+    if len(raw) != min(data["size"] - index * CHUNK_BYTES, CHUNK_BYTES):
+        raise ValueError("rules chunk size differs")
+    return raw
+
+
+def original_chunk(store, pack, path, index, owner):
+    """Return one bounded part of the original member verified against the archive manifest."""
+    manifest = store.read_source(pack.ref.source).manifest
+    pin = pack.ref.at(manifest.extra["original_packs"]["rules-pack/" + pack.ref.entity_id])
+    original = pack if pack.ref == pin else open_pack(store, pin, owner=owner)
+    role, member = original.members[path]
+    expected, info = _member_index(store, original.ref.unpinned(), path, role, member, owner)
+    count = len(info["chunks"])
+    if type(index) is not int or not 0 <= index < max(1, count):
+        raise ValueError("original file part outside its recorded range")
+    raw = _chunk_bytes(store, expected, info, index, owner) if count else b""
+    return {"path": path, "original": str(pin), "parts": count, "size": info["size"], "sha256": info["sha256"],
+            "base64": base64.b64encode(raw).decode("ascii")}
+
+
+def member_bytes(store, base, path, role, pin, owner):
+    expected, data = _member_index(store, base, path, role, pin, owner)
+    buffer = bytearray()
+    for index in range(len(data["chunks"])):
+        buffer.extend(_chunk_bytes(store, expected, data, index, owner))
+    if len(buffer) != data["size"] or _digest(buffer) != data["sha256"]:
+        raise ValueError("rules member bytes differ")
+    return bytes(buffer)
+
+
+def stage_revision(store, txn, heads, record, owner):
+    key = f"{record.address.kind}/{record.address.entity_id}"
+    heads[key] = record.address.revision
+    existing = store.check_definition(record.address)
+    if isinstance(existing, StoredDefinition):
+        _read(store, record.address, record.address.unpinned(), owner)
+    else:
+        txn.put(record, None)
+
+
+def edit_member(store, handle, expected, path, raw, *, owner):
+    """Replace one member, its directory page and the current head in one native transaction."""
+    if not expected.pinned or not isinstance(raw, bytes):
+        raise ValueError("an edit needs a pinned pack and bytes")
+    with store.read_pass():
+        pack = open_pack(store, expected.unpinned(), owner=owner)
+        if pack.ref != expected:
+            raise ValueError("the pack changed; reopen it before editing")
+        if path not in pack.members:
+            raise ValueError("choose an existing pack member")
+        if read_member(store, pack, path, owner=owner) == raw:
+            return expected
+        base = pack.ref.unpinned()
+        source = store.read_source(base.source)
+        root = _read(store, pack.ref, base, owner)
+        role, old_member = pack.members[path]
+        txn = store.transaction()
+        heads = dict(source.manifest.heads)
+
+        for member in _member_records(base, path, role, raw, owner):
+            stage_revision(store, txn, heads, member, owner)
+        pages = list(root["pages"])
+        index = list(pack.members).index(path) // PAGE_MEMBERS
+        page = SourceRef.parse(pages[index])
+        data = _read(store, page, page.unpinned(), owner)
+        entries = [{**row, "ref": str(member.address)} if row["ref"] == str(old_member) else dict(row)
+                   for row in data["entries"]]
+        revised_page = _record(page.unpinned(), {**data, "entries": entries}, owner)
+        stage_revision(store, txn, heads, revised_page, owner)
+        pages[index] = str(revised_page.address)
+        name = pack.name
+        if path == "module.md":
+            name = parse_frontmatter(decode(raw))[0].get("name") or pack.id
+        updated = _record(base, {**root, "name": name, "pages": pages}, owner)
+        stage_revision(store, txn, heads, updated, owner)
+        txn.put(replace(source.manifest, heads=heads), source.etag)
+        txn.commit(handle)
+        return updated.address

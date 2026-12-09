@@ -18,6 +18,16 @@ sends the etag of the draft that was read (and a publish the revision it was sho
 the request the plan named. The server recomputes these and refuses `changed` on any difference. It does not issue
 a review token, so a caller that skips the plan but sends matching values is not refused.
 
+## Imported V1 rules and sheets
+
+After an approved V1 transfer, open **Imported rules packs** on the **Rules** page. Choose a pack to see its files. A content entry shows its authored name, text, metadata and associated sheet. **Download original file** retrieves the bytes reviewed at import, including the original line endings. A file with unreadable text can still be downloaded. Saving a member creates a revision. Both the original and the current revision travel with the library.
+
+Open **Rules sheets** on the world's Source page or the Campaign director page to edit a sheet. The editor keeps the V1 groups, layout and theme where valid and shows presentation errors alongside its fallback layout. Saving a field changes the sheet in that scope. The campaign editor also reviews and applies creation allocations and advancement costs for eligible actors. A retried reviewed action reopens its recorded result.
+
+From a campaign's Rules page, choose an imported named check and its eligible scene actor. Review the bound sheet and notation, then roll. V2 draws only on that final action and retains the result under the authorized view. Imported checks and sheets use the campaign's reviewed rules revision. Editing a pack preserves the revision already bound to the campaign.
+
+The synthetic browser cases for these paths are in `backend/tests/test_v1_mechanics_browser.py`. The independent checks, creation, advancement and content comparisons in `backend/tests/test_v1_mechanics_release.py` run against the original 0.2.1 Python package.
+
 ## Mechanics modules (086)
 
 | Op | Args | Answer |
@@ -135,6 +145,5 @@ Each of these is named on the page with its reason and is never offered as a con
 
 ## Not proved here
 
-The page runs end to end in fakedom against a real app server, with a scripted draw. It has not been used in a
-real browser, with a screen reader or on a phone. The operating-system draw (`system_draw`) is 075's and is not
+The 086 and 075 UI tests run in fakedom against a real app server with a scripted draw. The imported V1 rules and sheet tests also run in desktop Chromium. Screen-reader and physical-phone verification remain open. The operating-system draw (`system_draw`) is 075's and is not
 exercised through the page.

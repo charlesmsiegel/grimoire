@@ -4,6 +4,9 @@
 // same request reads the same roll back and draws no die. The table rolls only for its own characters, backed by
 // what the player typed; an NPC's roll is the director's.
 
+import { namedChecks } from "./named.js";
+import { showSheets } from "./sheets.js";
+
 import { campaignName } from "../campaign/logic.js";
 import { fieldText, formValues, latest } from "../prep/logic.js";
 import { card, group } from "./authoring.js";
@@ -45,11 +48,17 @@ export async function mountRolls(root, ctx, campaign) {
   }
   const cards = el("div", { class: "rules-cards" });
   root.append(cards);
+  if (audience === "director") await showSheets(root, ctx, "campaign:" + campaign);
   const listCard = card(ui, "Recorded rolls");
   const rollCard = card(ui, "Roll a check");
   cards.append(rollCard, listCard);
   let state = await ctx.api("rules.rolls", { campaign, chat: chat || undefined, audience });
-  const drawList = () => showList(listCard, ctx, state, audience);
+  const native = el("section", { class: "g-stack" });
+  root.append(native);
+  const drawList = () => {
+    showList(listCard, ctx, state, audience);
+    namedChecks(native, ctx, state);
+  };
   const reread = async () => {
     state = await ctx.api("rules.rolls", { campaign, chat: chat || undefined, audience });
     drawList();

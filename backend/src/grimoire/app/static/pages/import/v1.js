@@ -99,7 +99,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     current = found;
     scan.textContent = "Refresh full inventory";
     source.input.value = found.source;
-    const choices = { worlds: [], campaigns: [], standalone: [] };
+    const choices = { worlds: [], campaigns: [], standalone: [], packs: [] };
     const whole = check("Whole library");
     const parent = check("Include the whole parent world");
     const full = check("Verify the entire source for this selection");
@@ -130,11 +130,20 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       box.input.addEventListener("change", syncChoices);
       return box.node;
     });
+    const packChoices = (found.packs || []).map(pack => {
+      const box = check(pack.name + " (" + pack.id + ")");
+      box.input.addEventListener("change", syncChoices);
+      choices.packs.push({ id: pack.id, box: box.input });
+      return el("div", {}, box.node, el("small", {}, pack.members + " files"));
+    });
     async function previewIt() {
       const version = ++sequence;
       const selection = { whole_library: whole.input.checked, parent_policy: parent.input.checked && !parent.input.disabled ? "whole" : "required",
         worlds: [], campaigns: [], overrides: { worlds: {}, campaigns: {} } };
       if (!selection.whole_library) selection.standalone = choices.standalone.filter(c => c.box.checked).map(c => c.id);
+      if (!selection.whole_library && choices.packs.some(item => item.box.checked)) {
+        selection.packs = choices.packs.filter(item => item.box.checked).map(item => item.id);
+      }
       const parents = new Set(choices.campaigns.filter(c => c.box.checked).map(c => c.parent));
       for (const family of ["worlds", "campaigns"]) {
         for (const choice of choices[family]) {
@@ -177,6 +186,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       whole.node, el("p", {}, "Whole library includes standalone characters, PCs and their versions."),
       el("h3", {}, "Worlds"), ...picks("worlds"), el("h3", {}, "Campaigns"), ...picks("campaigns"),
       ...(standalone.length ? [el("h3", {}, "Standalone characters and PCs"), ...standalone] : []),
+      ...present(packChoices.length ? el("h3", {}, "Rules packs") : null, ...packChoices),
       parent.node, full.node, preview, rows("Full scan findings", found.findings), rows("Full scan unresolved", found.unresolved),
       rows("Full scan losses", found.losses)));
     syncChoices();

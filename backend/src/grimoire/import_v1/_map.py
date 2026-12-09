@@ -97,6 +97,7 @@ class Selection:
     skip: frozenset[str] = frozenset()
     unproposed: tuple[tuple[str, str], ...] = ()  # ("world" | "campaign", V1 id) no V2 id could be proposed for
     standalone: bool = False
+    packs: frozenset[str] = frozenset()
 
     @classmethod
     def proposed(cls, manifest: Mapping) -> Selection:
@@ -122,12 +123,13 @@ class Selection:
                 campaigns[row["id"]] = row["id"]
             except ValueError:
                 left.append(("campaign", row["id"]))
-        return cls(worlds, campaigns, frozenset(), tuple(left), standalone=True)
+        return cls(worlds, campaigns, frozenset(), tuple(left), standalone=True,
+                   packs=frozenset(row["id"] for row in manifest.get("mechanics_packs", ())))
 
     def describe(self) -> dict:
         return {"worlds": dict(sorted(self.worlds.items())), "campaigns": dict(sorted(self.campaigns.items())),
                 "skip": sorted(self.skip), "unproposed": [list(row) for row in self.unproposed],
-                "standalone": self.standalone}
+                "standalone": self.standalone, **({"packs": sorted(self.packs)} if self.packs else {})}
 
 
 @dataclass

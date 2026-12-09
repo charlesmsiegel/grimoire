@@ -15,6 +15,8 @@
 // draws them (the tag chips, the saved filters, Select mode and its bar). Nothing of them is shown where the
 // app does not serve the shelf ops.
 
+import { showSheets } from "../rules/sheets.js";
+
 import { CARDS, PAGE, ROLES, askedRole, roleArgs, askedSort, canChat, count, countRoles, filterEntries, kindLabel, metaLine, onShelf, playsOf,
   shelvesOf, sortEntries, sortsFor, when } from "./catalog.js";
 import { PINNED, askedTags, filterOf, marksOf, problemText, readShelf, tagsParam } from "./shelf.js";
@@ -107,6 +109,7 @@ export async function mount(root, ctx) {
   live.addEventListener("focusin", (event) => { lastKey = event.target && event.target.getAttribute ? event.target.getAttribute("data-focus-key") : null; });
   root.classList.add("sources-page");
   root.append(top, live);
+  if (only) await showSheets(root, ctx, only);
   draw();
 
   function draw() {

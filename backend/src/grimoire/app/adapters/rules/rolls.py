@@ -54,6 +54,7 @@ from ..campaign import hub_of
 from ..prep.common import audience_of, campaign_of, chat_of, segment
 from ..prep.rulesets import CONTRACTS, NOT_PINNED, reference_module
 from .modules import plain
+from .named import campaign_checks, named_roll
 
 #: The families a die decides. Ars's season of study is arithmetic over the student's record (075: ``no_roll``).
 ROLLED = ("d20", "wod", "pbta")
@@ -173,7 +174,8 @@ def _rolls(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     state = _library(ctx, _no_draw).state(campaign.campaign_id)
     shown = [roll_view(roll, ctx.owner, names) for roll in state.rolls.values()
              if audience == "director" or _whose(roll, ctx.owner) == "you"]
-    return {"campaign": campaign.campaign_id, "chat": None if chat is None else str(chat), "audience": audience,
+    return {**campaign_checks(ctx, campaign, scene, audience),
+            "campaign": campaign.campaign_id, "chat": None if chat is None else str(chat), "audience": audience,
             "rolls": shown, "actors": None if scene is None else _actors(ctx, scene, audience),
             "profiles": _profiles(), "no_roll": NO_ROLL, "module_note": MODULE_NOTE, "pinned": None,
             "ledger": f"authority/{ledger_for(campaign.campaign_id)}/", "unavailable": [dict(item) for item in UNAVAILABLE]}
@@ -277,6 +279,8 @@ def _request(ctx: AdapterContext, args: Mapping[str, object], *, reviewing: bool
 def _roll_plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """What would be rolled, under which attempt, with every check 075 makes before drawing already made. Nothing is
     drawn or written. A request already rolled exactly so answers its roll, which ``roll`` would read back."""
+    if "check" in args or "sheet" in args:
+        return named_roll(ctx, args)
     chat, audience, scene, request, contribution, digest = _request(ctx, args, reviewing=True)
     library = _library(ctx, _no_draw)
     attempt = attempt_for(request, contribution)
@@ -313,6 +317,8 @@ def _roll_plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
 
 def _roll(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """The reviewed request, rolled once and recorded before it is answered; asked again, read back."""
+    if "check" in args or "sheet" in args:
+        return named_roll(ctx, args, _draw(ctx))
     chat, audience, scene, request, contribution, digest = _request(ctx, args, reviewing=False)
     reviewed = args.get("review")
     if type(reviewed) is not str:

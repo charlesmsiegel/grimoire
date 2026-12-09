@@ -41,10 +41,10 @@ def browser(tmp_path, monkeypatch):
     profile.mkdir()
     for key in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(key, str(profile))
-    for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
-        appdata = profile / key.lower()
-        appdata.mkdir()
-        monkeypatch.setenv(key, str(appdata))
+    for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        folder = profile / key.lower()
+        folder.mkdir()
+        monkeypatch.setenv(key, str(folder))
     with playwright.sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=chromium, headless=True, args=["--no-sandbox"])
         try:

@@ -300,6 +300,9 @@ class ImportPlan:
     local_scene_state: dict[str, set[str] | None] = field(default_factory=dict)
     upgrading: set[ChatRef] = field(default_factory=set)
     transcripts: dict[object, int] = field(default_factory=dict)  # chat -> pages this run plans for it (036)
+    pack_mapping: list[dict] = field(default_factory=list)
+    binding_mapping: list[dict] = field(default_factory=list)
+    sheet_mapping: list[dict] = field(default_factory=list)
     _paired: dict[str, frozenset[InstanceRef]] = field(default_factory=dict)
     _played: dict[InstanceRef, SourceRef] = field(default_factory=dict)  # actor -> revision ``_plays`` found
     #: campaign -> its chats at the etags read when a played revision was taken from them; re-checked at apply
@@ -1345,6 +1348,10 @@ class ImportPlan:
         sidecars = review_files(self)
         if sidecars:
             mapping["portrayal_sidecars"] = sidecars
+        for family, rows in (("rules_packs", self.pack_mapping), ("rules_bindings", self.binding_mapping),
+                             ("rules_sheets", self.sheet_mapping)):
+            if rows:
+                mapping[family] = rows
         if self.instruction_mapping:
             mapping["instruction_sources"] = self.instruction_mapping
         metadata = [{"ref": str(ref), "scope": picture.metadata_scope, "legacy_id": picture.legacy_id,
@@ -1735,6 +1742,8 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
         library = ImageLibrary(store, handle, owner=owner)
         plan.select_collection_images(library)
         plan.plan_records(mapper, library)
+        from ._mechanics import plan_packs
+        plan_packs(plan, manifest, read)
         phase("Planning V1 images and placements", len(desired.placings), "total placements")
         plan.plan_placements()
         phase("Staging V1 paths for review")

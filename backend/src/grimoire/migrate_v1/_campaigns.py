@@ -104,6 +104,8 @@ def read_campaigns(ctx: Context, lib: Library) -> dict[str, Campaign]:
         if _text.newer_format(meta.get("inference_format")):
             ctx.finding("newer_format", entry.path, detail="inference_format")
         campaign.shown_meta = {k: meta[k] for k in CAMPAIGN_KEYS_SHOWN if k in meta}
+        if "module" in meta:
+            campaign.shown_meta["module"] = meta["module"].strip()
         campaign.settings_fields = sorted(k for k in meta if k not in CAMPAIGN_KEYS_SHOWN
                                           and k not in ("created", "updated"))
     for family, reader in (("ledger_deleted", _read_list_ledger), ("ledger_detached", _read_list_ledger),

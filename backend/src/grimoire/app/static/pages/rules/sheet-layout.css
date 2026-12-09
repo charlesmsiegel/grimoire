@@ -1,0 +1,30 @@
+.rules-sheet-arranged {
+  /* Theme colors arrive as typed color attributes on this sheet only. */
+  --sheet-bg: attr(data-sheet-bg type(<color>), var(--g-card));
+  --sheet-ink: attr(data-sheet-ink type(<color>), var(--g-fg));
+  --sheet-muted: attr(data-sheet-muted type(<color>), var(--g-muted));
+  --sheet-accent: attr(data-sheet-accent type(<color>), var(--g-accent));
+  --sheet-rule: attr(data-sheet-rule type(<color>), var(--g-line));
+  padding: 12px; background-color: var(--sheet-bg); color: var(--sheet-ink);
+  border: 1px solid var(--sheet-rule); border-radius: 8px;
+}
+.rules-sheet-arranged[data-corners="sharp"], .rules-sheet-arranged[data-corners="sharp"] .g-input { border-radius: 0; }
+.rules-sheet-arranged h4 { margin: 0 0 6px; color: var(--sheet-muted); font-family: var(--sheet-display, var(--g-serif)); }
+.rules-sheet-arranged, .rules-sheet-arranged .g-input { font-family: var(--sheet-body, var(--g-sans)); }
+.rules-sheet-arranged[data-font-body="display"] { --sheet-body: var(--g-serif); }
+.rules-sheet-arranged[data-font-body="serif"] { --sheet-body: Georgia, serif; }
+.rules-sheet-arranged[data-font-body="sans"] { --sheet-body: system-ui, sans-serif; }
+.rules-sheet-arranged[data-font-body="mono"] { --sheet-body: var(--g-mono); }
+.rules-sheet-arranged[data-font-display="body"] { --sheet-display: var(--g-sans); }
+.rules-sheet-arranged[data-font-display="serif"] { --sheet-display: Georgia, serif; }
+.rules-sheet-arranged[data-font-display="sans"] { --sheet-display: system-ui, sans-serif; }
+.rules-sheet-arranged[data-font-display="mono"] { --sheet-display: var(--g-mono); }
+.rules-sheet-row, .rules-sheet-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); }
+.rules-sheet-section { min-width: 0; }
+.rules-sheet-section output { display: block; }
+.rules-sheet-rating { display: flex; flex-wrap: wrap; gap: 4px; }
+.rules-sheet-mark { width: 24px; height: 24px; background: transparent; color: var(--sheet-accent); border: 2px solid currentColor; }
+.rules-sheet-mark[aria-pressed="true"] { background: currentColor; }
+.rules-sheet-mark.dots { border-radius: 50%; }
+.rules-sheet-arranged[data-dots="square"] .rules-sheet-mark.dots { border-radius: 0; }
+.rules-sheet-arranged[data-dots="diamond"] .rules-sheet-mark.dots { border-radius: 0; transform: rotate(45deg) scale(.72); }

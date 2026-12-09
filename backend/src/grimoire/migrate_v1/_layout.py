@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ._mechanics import member_role, sheet_coordinates
+
 DIRECTORY = "directory"
 INTERPRETED = "interpreted"
 HASHED = "hashed"
@@ -115,6 +117,10 @@ def classify(parts: tuple[str, ...], is_dir: bool) -> Layout:
         if top in UNSUPPORTED_ROOT_FILES:
             return _unsupported("settings")
         return _UNKNOWN
+    if top == "modules" and len(parts) >= 3:
+        role = member_role(parts[2:])
+        if role:
+            return Layout(HASHED, "module_member", {"role": role})
     if top in UNSUPPORTED_ROOT_DIRS:
         return _unsupported("settings")
     if top in ("worlds", "campaigns") and len(parts) >= 3:
@@ -138,6 +144,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
         if not campaign and name in WORLD_UNSUPPORTED_FILES:
             return _unsupported("world_state", **scope)
         return _UNKNOWN
+    if head == "sheets" and (coords := sheet_coordinates(rest, scope)):
+        return Layout(HASHED, "rules_sheet", coords)
     if campaign and head in CAMPAIGN_UNSUPPORTED_DIRS:
         return _unsupported("campaign_state", **scope)
     if not campaign and head == "sheets":
