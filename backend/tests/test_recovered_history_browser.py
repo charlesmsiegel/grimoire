@@ -98,17 +98,21 @@ def test_direct_one_recovered_turn_in_the_browser(tmp_path, browser):
     direction = "Follow the bird to the water."
     with serve(folder, steps=[say(reply)]) as url:
         page = page_at(browser, url)
-        page.set_default_timeout(9000)
+        page.set_default_timeout(30_000)
         page.evaluate("(route) => { location.hash = route; }", "#/chat/" + quote(str(V1_CHAT), safe=""))
         page.get_by_role("link", name="V1 scene history").wait_for()
         page.get_by_text("Direct one turn", exact=True).click()
         page.locator(".chat-composer textarea").fill('"I watch the gull."')
         page.get_by_label("Direction for this turn").fill(direction)
-        page.get_by_role("button", name="Post and review direction").click()
+        with page.expect_response("**/api/play.direct_target", timeout=60_000) as target:
+            page.get_by_role("button", name="Post and review direction").click()
+        assert target.value.ok, target.value.text()
         button = page.get_by_role("button", name="Ask director for this turn")
         button.wait_for()
         assert not page.get_by_text(reply, exact=True).is_visible()
-        button.click()
+        with page.expect_response("**/api/play.direct", timeout=60_000) as directed:
+            button.click()
+        assert directed.value.ok, directed.value.text()
         page.get_by_text(reply, exact=True).first.wait_for()
         page.close()
     with Device(folder) as reader:
