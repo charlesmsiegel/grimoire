@@ -20,6 +20,10 @@ a review token, so a caller that skips the plan but sends matching values is not
 
 ## Imported V1 rules and sheets
 
+To create a pack sample, open its content file, choose the destination world or campaign and enter a new entity ID. **Review copy** shows the qualified entity and companion sheet type. **Create in this scope** writes both in one transaction. The world copy keeps its sheet under the chosen module. A campaign receiving a companion sheet must have that exact pack revision active. A stale review or occupied ID leaves the destination intact. The created entity opens in the source editor, and its sheet opens in the destination’s sheet editor.
+
+Sample creation supports items, groups, creatures, locations and lore without trigger keys. It retains authored keys and declared fields as data, including symbolic entity references. The Rules page explains when a lore sample needs scoped trigger support or a location needs a custom climate registry.
+
 After an approved V1 transfer, open **Imported rules packs** on the **Rules** page. Choose a pack to see its files. A content entry shows its authored name, text, metadata and associated sheet. **Download original file** retrieves the bytes reviewed at import, including the original line endings. A file with unreadable text can still be downloaded. Saving a member creates a revision. Both the original and the current revision travel with the library.
 
 Open **Rules sheets** on the world's Source page or the Campaign director page to edit a sheet. The editor keeps the V1 groups, layout and theme where valid and shows presentation errors alongside its fallback layout. Saving a field changes the sheet in that scope. The campaign editor also reviews and applies creation allocations and advancement costs for eligible actors. A retried reviewed action reopens its recorded result.

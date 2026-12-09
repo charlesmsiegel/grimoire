@@ -136,6 +136,23 @@ def _campaign_records(store, campaign_id):
         marker = LegacyId.parse(overlay["owner"])
         owner = LegacyId(archive, marker.path.removesuffix("/campaign.md"))
         rows = []
+        # Native copies from a pack have their own scoped creation record and survive independently of V1.
+        local_source = store.check_source(f"samples:{archive}:{campaign_id}")
+        if (not isinstance(local_source, str) and local_source.manifest.extra.get("rules_samples")
+                and local_source.manifest.extra.get("sample_scope") == str(scope.ref)
+                and local_source.manifest.owner == store.read(scope.ref).record.owner):
+            samples = local_source.manifest.extra.get("rules_samples", {})
+            for base, revision in local_source.manifest.head_refs().items():
+                key = f"{base.kind}/{base.entity_id}"
+                if samples.get(key) != str(scope.ref):
+                    continue
+                found = store.check_definition(base.at(revision))
+                if isinstance(found, str) or found.envelope.owner != local_source.manifest.owner:
+                    continue
+                origin = found.envelope.payload.get("rules_sample", {})
+                if isinstance(origin, Mapping) and origin.get("scope") == str(scope.ref) and isinstance(origin.get("family"), str):
+                    rows.append({"family": origin["family"], "id": base.entity_id, "name": found.name,
+                                 "ref": str(found.ref), "inherited": False, "refs": []})
         cast = _owned_source(store, receipts, source, owner)
         roots = [(cast, owner, False)] if cast else []
         if overlay["verified"] and overlay["parent"]:

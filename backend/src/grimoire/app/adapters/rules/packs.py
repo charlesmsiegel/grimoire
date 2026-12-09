@@ -4,6 +4,7 @@ import json
 from grimoire.migrate_v1._text import parse_frontmatter
 from grimoire.core.identity import SourceRef
 from grimoire.mechanicsstore.v1_pack import edit_member, open_pack, original_chunk, read_member
+from grimoire.mechanicsstore.v1_samples import instantiate_sample, sample_scopes
 from grimoire.store import StoreError
 from grimoire.textapi import ApiRefused
 
@@ -28,6 +29,20 @@ def available(ctx, *, source_id=None):
                     except (ValueError, KeyError, TypeError, StoreError):
                         rows.append({"ref": str(target), "name": target.entity_id, "problem": "pack_unavailable"})
     return rows
+
+
+def sample(ctx, args, *, commit):
+    if args.get("audience") != "director":
+        raise ApiRefused("sample_unavailable", "Open the director view to create a pack sample.")
+    try:
+        keys = {"pack", "path", "scope", "id", "audience"} | ({"review"} if commit else set())
+        if set(args) != keys:
+            raise ValueError("provide the reviewed sample and destination")
+        return instantiate_sample(ctx.store, ctx.handle, owner=ctx.owner, pin=SourceRef.parse(args["pack"]),
+                                  path=args["path"], scope=args["scope"], holder=args["id"],
+                                  review=args.get("review"), commit=commit)
+    except (ValueError, KeyError, TypeError, StoreError) as error:
+        raise ApiRefused("sample_unavailable", str(error)) from error
 
 
 def _view(ctx, ref):
@@ -83,6 +98,12 @@ def call(ctx, args, operation):
                 text = None
             role = pack.members[path][0]
             entry = _content(ctx, pack, path, text) if role == "content" and text is not None else None
+            if entry is not None:
+                try:
+                    choices = sample_scopes(ctx.store, ref.source.split(":")[1], ctx.owner)
+                    entry["scopes"] = [{"scope": key, "name": row[0]} for key, row in choices.items()]
+                except (ValueError, KeyError, TypeError, StoreError):
+                    entry["scope_problem"] = "The imported destinations could not be verified."
             return {**data, "path": path, "role": role, "text": text, "entry": entry}
     except (ValueError, KeyError, TypeError, StoreError) as error:
         raise ApiRefused("pack_unavailable", str(error)) from error

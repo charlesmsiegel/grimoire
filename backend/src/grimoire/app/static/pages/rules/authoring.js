@@ -588,6 +588,8 @@ async function importedPack(root, ctx) {
       root.append(ui.link("Open associated sheet", "rules", [], { pack: ref, member: entry.sheet_path }));
     }
     root.append(values);
+    if (entry.scope_problem) root.append(ui.notice(entry.scope_problem));
+    if (entry.scopes?.length) sampleCopy(root, ctx, ref, path, entry);
   }
   if (file.text === null) {
     root.append(ui.notice("This file cannot be displayed as UTF-8."));
@@ -609,6 +611,30 @@ async function importedPack(root, ctx) {
   if (file.current !== ref) {
     root.append(ui.link("View current revision", "rules", [], { pack: file.current, member: path }));
   }
+}
+
+function sampleCopy(root, ctx, pack, path, entry) {
+  const { ui } = ctx;
+  const status = ui.el("div", { class: "g-stack", "aria-live": "polite" });
+  const gate = latest();
+  const reset = () => { gate.bump(); status.replaceChildren(); };
+  const where = ui.choice("Destination for this sample", entry.scopes.map(({ scope, name }) =>
+    ({ value: scope, label: name + " (" + scope + ")" })), { onchange: reset });
+  const id = ui.field("New entity ID", { value: path.split("/").pop().slice(0, -3) });
+  id.input.addEventListener("input", reset);
+  const open = async () => {
+    const turn = gate.next();
+    const args = { pack, path, scope: where.value, id: id.value, audience: "director" };
+    const planned = await ctx.api("rules.sample_plan", args);
+    if (!gate.current(turn)) return;
+    const save = ui.button("Create in this scope", () => ctx.act(async () => {
+      const saved = await ctx.api("rules.instantiate", { ...args, review: planned.review });
+      if (gate.current(turn)) status.replaceChildren(ui.link("Open " + planned.name, "source", [saved.entity]));
+    }), { kind: "primary" });
+    status.replaceChildren(ui.el("p", {}, planned.entity + (planned.sheet_type ? " · Sheet: " + planned.sheet_type : "")), save);
+  };
+  root.append(ui.el("section", { class: "g-stack" }, ui.el("h3", {}, "Create a copy"), where.node, id.node,
+    ui.button("Review copy", () => ctx.act(open)), status));
 }
 
 async function downloadOriginal(ctx, ref, path) {
