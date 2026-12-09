@@ -87,7 +87,7 @@ def test_named_check_matches_the_tagged_resolver(release_sources, tmp_path, pack
 
 def test_creation_and_post_raise_cost_match_the_tagged_sheet_writer(release_sources, tmp_path):
     from grimoire.mechanics.v1.economy import advancement, creation
-    from grimoire.mechanics.v1 import released_packs
+    from grimoire.migrate_v1 import released_packs
 
     env = Env(tmp_path)
     try:

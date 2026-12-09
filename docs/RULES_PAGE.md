@@ -20,9 +20,11 @@ a review token, so a caller that skips the plan but sends matching values is not
 
 ## Imported V1 rules and sheets
 
+Paired devices can edit separate imported packs, sheets and scope bindings independently. Each named check keeps its own recorded result. If both devices change the same choice, the sync conflict review keeps both versions until the owner selects one. If a campaign starts inheriting a world default that changed independently on its peer, review the campaign's inherited binding to reconcile its sheets with the current world choice.
+
 To create a pack sample, open its content file, choose the destination world or campaign and enter a new entity ID. **Review copy** shows the qualified entity and companion sheet type. **Create in this scope** writes both in one transaction. The world copy keeps its sheet under the chosen module. A campaign receiving a companion sheet must have that exact pack revision active. A stale review or occupied ID leaves the destination intact. The created entity opens in the source editor, and its sheet opens in the destination’s sheet editor.
 
-Sample creation supports items, groups, creatures, locations and lore without trigger keys. It retains authored keys and declared fields as data, including symbolic entity references. The Rules page explains when a lore sample needs scoped trigger support or a location needs a custom climate registry.
+Sample creation supports items, groups, creatures, locations and lore. It retains declared fields, including symbolic entity references. A copied lorebook uses its literal keys in its destination campaign or an eligible campaign of its world. The reader checks the current input for those keys. A location referring to a valid custom climate keeps a pin to the exact climate JSON approved with its pack. The editor identifies missing or invalid custom climates before creating the location.
 
 After an approved V1 transfer, open **Imported rules packs** on the **Rules** page. Choose a pack to see its files. A content entry shows its authored name, text, metadata and associated sheet. **Download original file** retrieves the bytes reviewed at import, including the original line endings. A file with unreadable text can still be downloaded. Saving a member creates a revision. Both the original and the current revision travel with the library.
 

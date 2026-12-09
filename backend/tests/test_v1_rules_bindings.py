@@ -13,9 +13,11 @@ from v1_fixture import CAMPAIGN, frontmatter, write
 def test_offline_edits_to_distinct_rules_packs_sync_independently(tmp_path):
     from contextlib import closing
     from grimoire.import_v1.catalog import Catalog
-    from grimoire.mechanicsstore.v1_pack import open_pack, read_member
-    from grimoire.peersync import transfer
-    from peersync_helpers import PHONE, paired, serving
+    from grimoire.mechanicsstore.v1_pack import _head_ref, open_pack, read_member
+    from grimoire.peersync import resolve_conflict, transfer
+    from grimoire.store.jsonfmt import etag
+    from grimoire.store.layout import manifest_parts
+    from peersync_helpers import DESKTOP, PHONE, paired, serving
 
     old = tmp_path / "old"
     for name in ("lantern", "signal"):
@@ -51,7 +53,16 @@ def test_offline_edits_to_distinct_rules_packs_sync_independently(tmp_path):
             current = open_pack(peer.store, pins[0].unpinned(), owner=OWNER)
             edit_member(peer.store, peer.handle, current.ref, "rules/watch.md", text, owner=OWNER)
         with serving(phone) as srv:
-            assert transfer(desk.store, desk.authority, PHONE, srv.address).status == "conflicts"
+            conflict = transfer(desk.store, desk.authority, PHONE, srv.address)
+            path = "/".join(manifest_parts(_head_ref(pins[0].unpinned()).source))
+            assert conflict.status == "conflicts" and conflict.passes[-1].conflict(path)
+            expected = {device.name: etag((device.store.root / path).read_bytes()) for device in (desk, phone)}
+            resolved = resolve_conflict(desk.store, desk.authority, PHONE, srv.address, path, expected[DESKTOP], expected)
+            assert resolved.status == "resolved", resolved
+            assert transfer(desk.store, desk.authority, PHONE, srv.address).status == "synced"
+        for device in (desk, phone):
+            chosen = open_pack(device.store, pins[0].unpinned(), owner=OWNER)
+            assert read_member(device.store, chosen, "rules/watch.md", owner=OWNER) == b"Clear."
 
 
 def test_reviewed_world_pack_rebind_updates_inheritors_and_keeps_an_explicit_opt_out(tmp_path):

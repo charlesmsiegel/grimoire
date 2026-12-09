@@ -60,7 +60,7 @@ def _lore_access(readers: Mapping[str, EntryReader] | None, evidence: ScopeEvide
 
     def unpack(definition):
         result = stored_record(definition)
-        if result and result[0] == LOREBOOK_SCHEMA and imported(result[1]):
+        if result and result[0] == LOREBOOK_SCHEMA and (imported(result[1]) or "rules_sample" in result[1]):
             if evidence is None or not evidence(definition.ref):
                 return LOREBOOK_SCHEMA, {"entries": []}
         return result

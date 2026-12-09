@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import re
 import hashlib
+import json
 
-from grimoire.mechanics.v1 import released_packs
+from grimoire.migrate_v1 import released_packs
 
 from . import _text
+from ._climate_schema import ClimateError, validate as validate_climate
 
 _META_FILES = {"module.md": "manifest", "sheets.json": "sheets", "checks.json": "checks",
                "theme.json": "theme", "layout.json": "layout"}
@@ -36,6 +38,46 @@ def registry(snapshot):
                 and snapshot.is_file(entry.path)):
             result[parts[1]] = entry
     return result
+
+
+def climate_document(raw, ident):
+    try:
+        doc = validate_climate(json.loads(raw.decode("utf-8")))
+        if doc["id"] == ident:
+            return doc
+    except (ClimateError, UnicodeError, ValueError, TypeError, KeyError, IndexError, RecursionError, OverflowError):
+        pass
+    raise ValueError("The named custom climate is invalid or its filename and id differ.")
+
+
+def _location_climates(ctx, pack):
+    paths, available = set(), {}
+    for row in pack["members"]:
+        path = row["path"]
+        if row["role"] != "content" or not path.startswith(pack["path"] + "/content/locations/"):
+            continue
+        text = (ctx.read_text(ctx.snap.entries[path]) if pack["origin"] == "user"
+                else _text.decode(released_packs.read(path)))
+        climate = _text.parse_frontmatter(text or "")[0].get("climate", "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", climate):
+            continue
+        dependency = f"climates/{climate}.json"
+        paths.add(dependency)
+        if climate in available or not ctx.snap.is_file(dependency):
+            continue
+        entry = ctx.snap.entries[dependency]
+        raw = ctx.read(entry)
+        if raw is None:
+            continue
+        try:
+            climate_document(raw, climate)
+        except ValueError:
+            continue
+        available[climate] = {"id": climate, "path": dependency, "sha256": entry.sha256, "size": entry.size}
+    if paths:
+        pack["climate_paths"] = sorted(paths)
+    if available:
+        pack["climates"] = [available[key] for key in sorted(available)]
 
 
 def inventory(ctx, requested=()):
@@ -86,6 +128,7 @@ def inventory(ctx, requested=()):
             pack["load_errors"].append(f"content/{parts[3]}/{parts[4][:-3]}: unusable id")
     for pack in packs.values():
         pack["load_errors"].sort()
+        _location_climates(ctx, pack)
     return [packs[mid] for mid in sorted(packs)]
 
 

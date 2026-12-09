@@ -11,7 +11,7 @@ from grimoire.app.appapi import AppApi
 from grimoire.app.adapters.rules.rolls import configure
 from grimoire.core.identity import ChatRef
 from grimoire.chatstore import ChatLibrary
-from grimoire.mechanics.v1 import released_packs
+from grimoire.migrate_v1 import released_packs
 from grimoire.textapi import ApiRefused, TextApi
 from import_fixtures import CAMPAIGN_ID, Env
 from card_fixtures import SCENARIO, encode, land

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import replace
 import secrets
 
 from grimoire.adjudication.model import PROSE_MAX
@@ -11,7 +10,8 @@ from grimoire.chats.codec import scope_from_payload
 from grimoire.core import DIRECTOR
 from grimoire.core.identity import SourceRef
 from grimoire.mechanics.v1 import dice, outcomes
-from grimoire.mechanicsstore.v1_pack import _hash_json, _read, _record, stage_revision
+from grimoire.mechanicsstore.v1_pack import _hash_json, current_revision
+from grimoire.mechanicsstore.v1_receipts import list_receipts, read_receipt, stage_receipt
 from grimoire.mechanicsstore.v1_rules import check_inputs
 from grimoire.mechanicsstore.v1_scene import eligible_checks
 from grimoire.mechanicsstore.v1_sheets import authorize_actor_sheet, binding_ref, compiled_rules, resolve_binding, sheet_ref
@@ -42,10 +42,7 @@ def campaign_checks(ctx, campaign, scene, audience):
         manifest = stored.manifest
         if manifest.owner != ctx.owner or manifest.extra.get("rules_archive") != archive:
             raise ValueError("the rules archive owner differs")
-        for base, revision in manifest.head_refs().items():
-            if base.kind != "rules-roll":
-                continue
-            data = _read(ctx.store, base.at(revision), base, ctx.owner)
+        for data in list_receipts(ctx.store, manifest, "rules-roll", ctx.owner, answer["rules_problems"]):
             roll = data["roll"]
             if roll["chat"].split("#")[0] != str(campaign):
                 continue
@@ -73,7 +70,7 @@ def campaign_checks(ctx, campaign, scene, audience):
                 continue
             kind, holder = coordinates.split("/")
             base = sheet_ref(archive, str(campaign), kind, holder, None)
-            head = manifest.heads.get(f"{base.kind}/{base.entity_id}")
+            head = current_revision(ctx.store, manifest, base, ctx.owner)
             if head is None:
                 continue
             pin = base.at(head)
@@ -104,16 +101,6 @@ def _coordinates(ctx, args):
         raise ValueError("choose the exact reviewed sheet revision")
     request = segment(args, "request_id")
     return chat, actor, pin, SourceRef(pin.source, "rules-roll", "r-" + _hash_json([str(campaign), request])[:24])
-
-
-def _receipt(ctx, base):
-    source = ctx.store.read_source(base.source)
-    head = source.manifest.heads.get(f"{base.kind}/{base.entity_id}")
-    if head is not None:
-        return source, _read(ctx.store, base.at(head), base, ctx.owner)
-    if ctx.store.check_definition(base) != "missing_entity":
-        raise ValueError("the recorded check has no current head")
-    return source, None
 
 
 def _intent(ctx, args, chat, actor, pin):
@@ -166,7 +153,8 @@ def named_roll(ctx, args, draw=None):
         requested = _hash_json({key: value for key, value in args.items() if key != "review"})
         token = args.get("review")
         with ctx.store.read_pass():
-            source, previous = _receipt(ctx, address)
+            source = ctx.store.read_source(address.source)
+            previous = read_receipt(ctx.store, source.manifest, address, ctx.owner)
             if previous is not None:
                 if previous["requested"] != requested or draw is not None and previous["review"] != token:
                     raise ValueError("this request id already belongs to another reviewed check")
@@ -190,11 +178,8 @@ def named_roll(ctx, args, draw=None):
                                                     outcomes.roll_scope(result))
             roll = {**intent, "request_id": args["request_id"], "result": result, "outcome": tier or result["outcome"],
                     "tier": tier, "warnings": warnings}
-            record = _record(address, {"requested": requested, "review": token, "roll": roll}, ctx.owner)
             txn = ctx.store.transaction()
-            heads = dict(source.manifest.heads)
-            stage_revision(ctx.store, txn, heads, record, ctx.owner)
-            txn.put(replace(source.manifest, heads=heads), source.etag)
+            stage_receipt(ctx.store, txn, address, {"requested": requested, "review": token, "roll": roll}, ctx.owner)
             txn.commit(ctx.handle)
             held.pop(token, None)
             return {"roll": roll, "done": {"drawn": True}}

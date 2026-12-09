@@ -4,16 +4,18 @@ import json
 
 from grimoire.cards import ENTITY_SCHEMA, LOREBOOK_SCHEMA
 from grimoire.chats.codec import scope_from_payload
+from grimoire.context import MAX_ENTRY_TEXT, MAX_KEYS, safe_text, valid_key
 from grimoire.core.entity import EntityDefinition
 from grimoire.core.entity_codec import definition_to_payload
 from grimoire.core.facets import FacetSet, Spatial
 from grimoire.core.identity import ScopeRef, SourceRef, validate_segment
 from grimoire.import_v1 import read_receipts
 from grimoire.import_v1._authored_records import KINDS
-from grimoire.migrate_v1._text import decode, parse_frontmatter, safe_id
+from grimoire.migrate_v1._text import decode, parse_frontmatter, safe_id, split_list
 from grimoire.store import RecordEnvelope, SourceManifest, StoreError
 
 from .v1_pack import _hash_json, _member_records, _record, open_pack, read_member, stage_revision
+from .v1_climates import climate_bytes
 from .v1_rules import effective_sheet
 from .v1_sheets import compiled_rules, read_sheet, resolve_binding, sheet_ref
 
@@ -26,13 +28,13 @@ _REF_FIELDS = {"items": {"holder": ("characters", "pcs", "groups", "locations")}
 _RELEASED_CLIMATES = {"boreal", "equatorial", "high-desert", "monsoon", "temperate-coastal", "temperate-interior"}
 
 
-def _fields(kind, meta):
+def _fields(kind, meta, climates):
     """The released instantiate routes copy only declared fields, and keep references symbolic."""
     fields = {key: meta[key] for key in _TEXT_FIELDS[kind] if key in meta}
     if kind == "locations":
         if "climate" in meta:
-            if meta["climate"] and meta["climate"] not in _RELEASED_CLIMATES:
-                raise ValueError("the sample names a climate outside the verified released registry")
+            if meta["climate"] and meta["climate"] not in _RELEASED_CLIMATES and meta["climate"] not in climates:
+                raise ValueError("the location's custom climate is missing or invalid in the pack's reviewed registry")
             fields["climate"] = meta["climate"]
         if fields.get("persistence") and not 0 <= float(fields["persistence"]) <= 1:
             raise ValueError("location persistence must be a number between zero and one")
@@ -40,16 +42,16 @@ def _fields(kind, meta):
         if key not in meta:
             continue
         fields[key] = meta[key]
-        if not fields[key].strip():
+        if not fields[key]:
             continue
         refs = [part.strip() for part in fields[key].split(",") if part.strip()]
         if not refs or len(refs) > 1 and key not in ("members", "habitat"):
             raise ValueError(f"invalid {kind} reference field: {key}")
         for item in refs:
             family, _, ident = item.partition(":")
-            if family not in kinds or not safe_id(ident) or len(ident.splitlines()) != 1:
+            if family not in kinds or not safe_id(ident) or ident.splitlines() != [ident]:
                 raise ValueError(f"invalid {kind} reference field: {key}")
-    return fields
+    return {key: value for key, value in fields.items() if value}
 
 
 def sample_scopes(store, archive, owner):
@@ -125,9 +127,10 @@ def instantiate_sample(store, handle, *, owner, pin, path, scope, holder, review
             raise ValueError("choose a pack content entry")
         kind = entry["kind"]
         meta, body = parse_frontmatter(decode(read_member(store, pack, path, owner=owner)))
-        if kind == "lore" and meta.get("keys", "").strip():
-            raise ValueError("instantiating lore requires the scope's authored activation rules")
-        fields = _fields(kind, meta)
+        fields = _fields(kind, meta, pack.climates)
+        climate = pack.climates.get(fields.get("climate"))
+        if climate:
+            climate_bytes(store, SourceRef.parse(climate), fields["climate"], owner)
         entity = SourceRef(source, KINDS[kind], holder, "r1")
         key = f"{entity.kind}/{holder}"
         origin = {"scope": scope, "pack": str(pin), "path": path, "family": kind}
@@ -163,6 +166,12 @@ def instantiate_sample(store, handle, *, owner, pin, path, scope, holder, review
                 raise ValueError("the sample's sheet is invalid")
         token = _hash_json([origin, str(entity), expected, sheet_type])
         answer = {"entity": str(entity), "name": entry["name"], "sheet_type": sheet_type, "review": token}
+        keys = split_list(meta.get("keys", ""))
+        if kind == "lore" and keys:
+            if len(set(keys)) > MAX_KEYS or not all(valid_key(key) for key in keys) or not safe_text(body, MAX_ENTRY_TEXT):
+                answer["activation_note"] = "The copy retains this lore. Edit its keys or text to fit the native lore reader before using it in a scene."
+            else:
+                answer["activation_note"] = "This lore can activate on a literal key in the current input of its play scope."
         if not commit:
             return answer
         if review != token:
@@ -177,13 +186,14 @@ def instantiate_sample(store, handle, *, owner, pin, path, scope, holder, review
             txn.put(replace(mechanics.manifest, heads=heads), mechanics.etag)
         if kind == "lore":
             schema = LOREBOOK_SCHEMA
-            payload = {"name": entry["name"], "entries": [{"keys": [], "content": body, "enabled": True}]}
+            payload = {"name": entry["name"], "entries": [
+                {"keys": keys, "content": body, "enabled": True}]}
         else:
             schema = ENTITY_SCHEMA
             facets = FacetSet((Spatial(),)) if kind == "locations" else FacetSet(())
             payload = definition_to_payload(EntityDefinition(entity, entry["name"], "individual", facets, body))
         payload["rules_sample"] = {**origin, "review": token, "sheet": sheet, "keys": meta.get("keys", ""),
-                                   "fields": fields}
+                                   "fields": fields, **({"climate": climate} if climate else {})}
         txn.put(RecordEnvelope(entity, payload, name=entry["name"], owner=owner, extra={"schema": schema}), None)
         samples = dict(target.extra.get("rules_samples", {}))
         samples[key] = scope

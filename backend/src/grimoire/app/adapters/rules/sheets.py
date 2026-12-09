@@ -3,6 +3,7 @@ import base64
 
 from grimoire.core.identity import InstanceRef, SourceRef
 from grimoire.mechanicsstore.v1_binding import change_binding
+from grimoire.mechanicsstore.v1_pack import current_revision
 from grimoire.mechanicsstore.v1_sheets import _scope_marker, binding_ref, change_sheet, edit_sheet, read_sheet, scope_sheets
 from grimoire.store import StoreError
 from grimoire.textapi import ApiRefused
@@ -50,7 +51,7 @@ def scoped_sheet(ctx, args, operation):
                 ref = edit_sheet(ctx.store, ctx.handle, ref, args.get("type"), args.get("fields"), owner=ctx.owner, cache=cache)
                 detail = read_sheet(ctx.store, ref, owner=ctx.owner, cache=cache)
             manifest = ctx.store.read_source(ref.source).manifest
-            return {"ref": str(ref), "is_current": manifest.heads[f"{ref.kind}/{ref.entity_id}"] == ref.revision,
+            return {"ref": str(ref), "is_current": current_revision(ctx.store, manifest, ref.unpinned(), ctx.owner) == ref.revision,
                     **{key: detail[key] for key in ("path", "scope", "kind", "holder", "pack", "sheet", "field_definitions", "defaults", "creation_rules", "advancement", "presentation")}}
     except (TypeError, ValueError, KeyError, StoreError) as error:
         raise ApiRefused("sheet_unavailable", str(error)) from error

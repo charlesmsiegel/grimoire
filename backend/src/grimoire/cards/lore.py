@@ -147,7 +147,11 @@ def _book(book: Mapping[str, object]) -> Iterator[LoreEntry | SkippedEntry]:
 def read_lorebook(payload: Mapping[str, object], *, scope_verified: bool = False) -> list[LoreEntry | SkippedEntry]:
     """``grimoire.lorebook/1``: a character card's embedded lorebook, a separate lorebook file, or a
     standalone V3 lorebook, as the importer stored it."""
-    if imported(payload):
+    if "rules_sample" in payload:
+        if not scope_verified:
+            return []
+        entries = payload.get("entries")
+    elif imported(payload):
         if not policy_matches(payload) or payload["v1_record"].get("family") != "lore":
             return []
         policy = payload["v1_access"]
@@ -155,20 +159,21 @@ def read_lorebook(payload: Mapping[str, object], *, scope_verified: bool = False
                 or policy["activation"] != "literal_keys"):
             return []
         entries = policy.get("authored_entries")
-        if not isinstance(entries, (list, tuple)) or len(entries) > MAX_ENTRIES:
-            return []
-        result = []
-        for position, raw in enumerate(entries[:MAX_ENTRIES]):
-            if (not isinstance(raw, Mapping) or set(raw) - {"keys", "content", "enabled", "settings"}
-                    or type(raw.get("enabled", True)) is not bool
-                    or raw.get("settings", {}) not in ({}, {"constant": False})
-                    or not _all_keys(raw.get("keys"))):
-                continue
-            entry = _entry(position, raw)
-            if isinstance(entry, LoreEntry):
-                result.append(replace(entry, literal_keys=True))
-        return result
-    return list(_book(payload))
+    else:
+        return list(_book(payload))
+    if not isinstance(entries, (list, tuple)) or len(entries) > MAX_ENTRIES:
+        return []
+    result = []
+    for position, raw in enumerate(entries):
+        if (not isinstance(raw, Mapping) or set(raw) - {"keys", "content", "enabled", "settings"}
+                or type(raw.get("enabled", True)) is not bool
+                or raw.get("settings", {}) not in ({}, {"constant": False})
+                or not _all_keys(raw.get("keys"))):
+            continue
+        entry = _entry(position, raw)
+        if isinstance(entry, LoreEntry):
+            result.append(replace(entry, literal_keys=True))
+    return result
 
 
 def read_scenario(payload: Mapping[str, object]) -> list[LoreEntry]:

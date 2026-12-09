@@ -11,7 +11,7 @@ from grimoire.app.appapi import AppApi
 from grimoire.core.identity import SourceRef
 from grimoire.import_v1.authored_scope import campaign_authored_records
 from grimoire.mechanicsstore.v1_pack import open_pack, read_member
-from grimoire.mechanics.v1 import released_packs
+from grimoire.migrate_v1 import released_packs
 from grimoire.textapi import ApiRefused, TextApi
 from import_fixtures import CAMPAIGN_ID, SALTMARCH, Env
 from scene_fixtures import Table, secure
@@ -33,6 +33,8 @@ def sample_library(tmp_path):
         write(env.v1, "modules/pool-basic/content/items/trail-marker.md", frontmatter([
             ("name", "Trail marker"), ("keys", "path, light"), ("rarity", "common"), ("color", "amber")], "A beacon."))
         write(env.v1, "modules/pool-basic/content/lore/watch.md", frontmatter([("name", "Watch notes")], "Keep the bell dry."))
+        write(env.v1, "modules/pool-basic/content/lore/harbor.md",
+              frontmatter([("keys", "Black-Eyed")], "The bronze gull is watching."))
         env.rescan()
         plan = env.plan()
         pin = plan.review()["mapping"]["rules_packs"][0]["ref"]
@@ -112,6 +114,14 @@ def test_sheetless_sample_retains_authored_keys_and_declared_item_fields(samples
     assert payload["rules_sample"]["fields"] == {"rarity": "common"}
 
 
+def test_sample_field_copy_drops_an_empty_value_and_rejects_an_unusable_reference():
+    from grimoire.mechanicsstore.v1_samples import _fields
+
+    assert _fields("items", {"item_type": "", "holder": ""}, {}) == {}
+    with pytest.raises(ValueError, match="holder"):
+        _fields("items", {"holder": " "}, {})
+
+
 def test_lore_without_a_trigger_becomes_an_editable_untriggered_lorebook(samples):
     table, app, pin = samples
     args = {"pack": pin, "path": "content/lore/watch.md", "scope": SALTMARCH,
@@ -121,6 +131,34 @@ def test_lore_without_a_trigger_becomes_an_editable_untriggered_lorebook(samples
     book = table.store.read(SourceRef.parse(saved["entity"])).envelope
     assert book.address.kind == "lorebook" and book.payload["entries"][0]["content"].strip() == "Keep the bell dry."
     assert not book.payload["entries"][0]["keys"]
+
+
+def test_keyed_lore_copy_reaches_only_its_campaign_and_literal_trigger(sample_library):
+    from grimoire.chats import Launch
+    from grimoire.core.identity import ScopeRef
+    from import_fixtures import WINIFRED_REF
+    from scene_fixtures import ANA, say
+    from test_quickstart import quick
+
+    folder, pin = sample_library
+    with Table(folder, [say("A bell rings.")] * 3) as table:
+        api = AppApi(TextApi(table.store, table.authority, owner=OWNER))
+        args = {"pack": pin, "path": "content/lore/harbor.md", "scope": "campaign:" + CAMPAIGN_ID,
+                "id": "gull", "audience": "director"}
+        review = api.call("rules.sample_plan", args)
+        assert "literal key" in review["activation_note"]
+        result = api.call("rules.instantiate", {**args, "review": review["review"]})
+        ref = SourceRef.parse(result["entity"])
+        qs = quick(table)
+        for scope, words, wanted in ((None, "Black-Eyed", False), (ScopeRef(CAMPAIGN_ID), "black eyed", False),
+                                     (ScopeRef(CAMPAIGN_ID), "Black-Eyed", True)):
+            chat = qs.chats.start_chat(Launch("premise", premise="At sea."), persona=WINIFRED_REF, scope=scope,
+                                       attach=[(ref, "lorebook")]).commit().chat
+            table.runner.seat(chat, ANA)
+            ana = table.player()
+            table.runner.post(chat, ana, f'"See the {words} gull."')
+            table.runner.generate(chat, ana, director=True)
+            assert ("The bronze gull is watching." in table.harness.prompts()[-1]) == wanted
 
 
 def test_rules_page_creates_and_opens_the_native_sample(sample_library, browser):
@@ -189,6 +227,80 @@ print(json.dumps([record["meta"]["name"], record["body"], sheet["sheet_type"], s
         sheet = api.call("rules.open_sheet", {"scope": SALTMARCH, "ref": result["sheet"], "audience": "director"})["sheet"]
         assert (entity.name, entity.payload["description"].strip(), sheet["sheet_type"], sheet["fields"]) == (
             name, body.strip(), sheet_type, fields)
+
+
+def test_location_copy_uses_only_a_released_validated_custom_climate(release_sources, tmp_path):
+    from grimoire.import_v1.catalog import Catalog
+    from image_fixtures import handle
+
+    preset = release_sources / "grimoire/store/climates/presets/boreal.json"
+    climate = {**json.loads(preset.read_bytes()), "id": "cove", "name": "Cove"}
+    original = (json.dumps(climate, indent=2) + "\r\n").encode()
+    env = Env(tmp_path)
+    try:
+        write(env.v1, "climates/cove.json", original)
+        write(env.v1, "climates/broken.json", '{"id":"broken","name":"Broken"}')
+        write(env.v1, "climates/elsewhere.json", json.dumps({**climate, "id": "elsewhere"}))
+        for name in ("cove", "broken"):
+            write(env.v1, "modules/coast/content/locations/" + name + ".md",
+                  frontmatter([("name", name), ("climate", name)], "A dry shore."))
+        write(env.v1, "modules/coast/module.md", frontmatter([("name", "Coast")]))
+        write(env.v1, "modules/coast/sheets.json", "{}")
+        write(env.v1, "modules/coast/content/lore/watch.md", frontmatter([("keys", "gull, Black-Eyed")], "A bell rings."))
+        home = tmp_path / "review-home"
+        home.mkdir()
+        catalog = Catalog(env.store, home=home, environ={})
+        fingerprint = catalog.refresh(env.v1, "fixture")["generation"]
+        plan = catalog.plan("fixture", fingerprint, {"worlds": ["saltmarch"], "packs": ["coast"]},
+                            handle=handle(), owner=OWNER)
+        mapping = plan.review()["mapping"]["rules_packs"][0]
+        pin = mapping["ref"]
+        assert [entry["path"] for entry in mapping["climates"]] == ["climates/cove.json"]
+        old = env.v1.rename(tmp_path / "disconnected")
+        plan.apply()
+        folder = env.store.root
+    finally:
+        env.store.close()
+    # Independently query the genuine registry on the exact isolated input.
+    account = tmp_path / "account"
+    account.mkdir()
+    tagged = copytree(old, tmp_path / "tagged-copy")
+    variables = {**os.environ, "PYTHONPATH": str(release_sources), "GRIMOIRE_HOME": str(tagged), "HOME": str(account),
+                 "USERPROFILE": str(account), "LOCALAPPDATA": str(account / "local")}
+    driver = """
+import json, os
+from pathlib import Path
+from grimoire.routes.worlds._mechanics import post_world_instantiate
+from grimoire.store import climates, entities, proclock
+proclock._user_home = lambda: Path(os.environ["HOME"])
+rid = post_world_instantiate("saltmarch", "lore", "coast", "watch")["id"]
+lore = entities.read_entity(Path(os.environ["GRIMOIRE_HOME"])/"worlds"/"saltmarch", "lore", rid)
+print(json.dumps([sorted(c["id"] for c in climates.list_climates() if c["custom"]), lore["meta"]["keys"], lore["body"]]))
+"""
+    oracle = subprocess.run([os.environ.get("GRIMOIRE_V021_PYTHON") or sys.executable, "-B", "-c", driver],
+                            env=variables, cwd=tmp_path, text=True, capture_output=True, timeout=60)
+    assert oracle.returncode == 0, oracle.stderr
+    names, keys, body = json.loads(oracle.stdout)
+    assert names == ["cove", "elsewhere"]
+    secure(folder)
+    with Table(folder) as table:
+        api = AppApi(TextApi(table.store, table.authority, owner=OWNER))
+        args = {"pack": pin, "path": "content/locations/cove.md", "scope": SALTMARCH, "id": "bay", "audience": "director"}
+        review = api.call("rules.sample_plan", args)
+        saved = api.call("rules.instantiate", {**args, "review": review["review"]})
+        entity = table.store.read(SourceRef.parse(saved["entity"])).envelope
+        assert entity.payload["rules_sample"]["fields"]["climate"] == "cove"
+        from grimoire.mechanicsstore.v1_climates import climate_bytes
+        pointer = SourceRef.parse(entity.payload["rules_sample"]["climate"])
+        assert climate_bytes(table.store, pointer, "cove", OWNER) == original
+        with pytest.raises(ApiRefused, match="climate"):
+            api.call("rules.sample_plan", {**args, "id": "shoal", "path": "content/locations/broken.md"})
+        pack = open_pack(table.store, SourceRef.parse(pin), owner=OWNER)
+        assert set(pack.climates) == {"cove"}
+        lore = {**args, "id": "watch", "path": "content/lore/watch.md"}
+        result = api.call("rules.instantiate", {**lore, "review": api.call("rules.sample_plan", lore)["review"]})
+        entry = table.store.read(SourceRef.parse(result["entity"])).envelope.payload["entries"][0]
+        assert (list(entry["keys"]), entry["content"].strip()) == ([k.strip() for k in keys.split(",")], body.strip())
 
 
 def test_copy_reopens_with_its_editable_sheet_after_authenticated_transfer(sample_library, tmp_path):

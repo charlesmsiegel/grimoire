@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from grimoire.core.identity import ScopeRef, SourceRef
-from grimoire.mechanicsstore.v1_pack import _digest, _member_records, _record, make_records, pack_ref
+from grimoire.mechanicsstore.v1_pack import _digest, _head_ref, _member_records, _record, make_records, pack_ref
 from grimoire.mechanicsstore.v1_sheets import binding_ref, sheet_ref
 from grimoire.store import SourceManifest, StoredDefinition
 from grimoire.store.jsonfmt import etag
@@ -60,7 +60,9 @@ def plan_packs(plan, manifest, read):
                 plan._put(target)
             heads.setdefault(head_key, root.revision)
             originals.setdefault(head_key, root.revision)
-            plan.pack_mapping.append({"legacy_id": origin, "ref": str(root), "origin": source_kind, "files": len(pack["members"])})
+            climates = [{"path": row["path"], "sha256": row["sha256"]} for row in pack.get("climates", ())]
+            plan.pack_mapping.append({"legacy_id": origin, "ref": str(root), "origin": source_kind,
+                                      "files": len(pack["members"]), **({"climates": climates} if climates else {})})
             continue
         _discard(plan, candidates)
     _plan_scope_records(plan, manifest, read, heads)
@@ -109,6 +111,8 @@ def _returns_to_pending_pack(plan, head, claimed, record, module):
     if not claimed or not module or not record.payload.get("pack"):
         return False
     base = record.address.unpinned()
+    if plan.store.check_source(_head_ref(base).source) != "missing_source":
+        return False
     if not head or str(base.at(head)) != claimed:
         return False
     previous = plan.store.check_definition(base.at(head))

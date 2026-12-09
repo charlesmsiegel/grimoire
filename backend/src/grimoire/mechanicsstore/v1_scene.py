@@ -9,7 +9,7 @@ from grimoire.core.identity import SourceRef
 from grimoire.import_v1.authored_scope import campaign_authored_records
 from grimoire.store import StoreError
 
-from .v1_pack import open_pack
+from .v1_pack import current_revision, open_pack
 from .v1_rules import rule_body
 from .v1_sheets import authorize_actor_sheet, binding_ref, compiled_rules, read_sheet, resolve_binding, sheet_ref
 
@@ -115,7 +115,7 @@ def _scene_rules(store, scene, owner, actor, heard, seed):
     summaries, types = [], set()
     for kind, ident, name, who in holders:
         base = sheet_ref(archive, str(chat.scope), kind, ident, None)
-        head = source.manifest.heads.get(f"{base.kind}/{base.entity_id}")
+        head = current_revision(store, source.manifest, base, owner)
         if not head:
             continue
         ref = base.at(head)

@@ -195,9 +195,14 @@ class Scope:
             if mid in packs:
                 self.packs.add(mid)
                 self.related[header].update(row["path"] for row in packs[mid]["members"])
+                self.related[header].update(row["path"] for row in packs[mid].get("climates", ()))
             elif _text.safe_id(mid):
                 self.evidence.add(f"modules/{mid}/module.md")
         for mid in self.packs:
+            for path in packs[mid].get("climate_paths", ()):
+                self.evidence.add(path)
+            for climate in packs[mid].get("climates", ()):
+                self.members.add(climate["path"])
             if packs[mid].get("origin", "user") == "user":
                 self.members.add(packs[mid]["path"], tree=True)
             else:

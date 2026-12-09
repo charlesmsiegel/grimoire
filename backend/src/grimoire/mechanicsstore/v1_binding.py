@@ -4,7 +4,7 @@ from dataclasses import replace
 from grimoire.chats.codec import scope_from_payload
 from grimoire.core.identity import ScopeRef, SourceRef
 
-from .v1_pack import _hash_json, _read, _record, open_pack, stage_revision
+from .v1_pack import _hash_json, _read, _record, current_revision, open_pack, publish_head, stage_immutable
 from .v1_sheets import _check_scope, _manifest, _scope_marker, binding_ref, compiled_rules, resolve_binding, sheet_ref
 
 
@@ -51,7 +51,8 @@ def change_binding(store, handle, scope, setting, pin, *, owner, commit=False, r
         requested, effective = _selection(store, owner, archive, scope, setting, pin, {})
         desired = {scope: (base, {"scope": scope, "legacy_scope": marker["legacy_id"], "setting": setting,
                                   "requested": requested, "pack": effective})}
-        existing = manifest.head_refs()
+        existing = {ref: current_revision(store, manifest, ref, owner) for ref in manifest.head_refs()
+                    if ref.kind in ("rules-sheet", "rules-binding")}
         if scope.startswith("world:"):
             for ref, head in existing.items():
                 if ref.kind != "rules-binding":
@@ -100,10 +101,19 @@ def change_binding(store, handle, scope, setting, pin, *, owner, commit=False, r
                 raise ValueError("The binding or one of its sheets changed. Review the selection again.")
             heads = dict(manifest.heads)
             txn = store.transaction()
+            updated = False
             for record in changes:
-                if existing.get(record.address.unpinned()) != record.address.revision:
-                    stage_revision(store, txn, heads, record, owner)
+                ref = record.address.unpinned()
+                if existing.get(ref) == record.address.revision:
+                    continue
+                updated = True
+                stage_immutable(store, txn, record, owner)
+                if ref in existing:
+                    publish_head(store, txn, record.address, owner)
+                else:
+                    heads[f"{ref.kind}/{ref.entity_id}"] = record.address.revision
             if heads != manifest.heads:
                 txn.put(replace(manifest, heads=heads), source.etag)
+            if updated:
                 txn.commit(handle)
         return proposal

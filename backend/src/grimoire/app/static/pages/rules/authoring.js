@@ -631,7 +631,8 @@ function sampleCopy(root, ctx, pack, path, entry) {
       const saved = await ctx.api("rules.instantiate", { ...args, review: planned.review });
       if (gate.current(turn)) status.replaceChildren(ui.link("Open " + planned.name, "source", [saved.entity]));
     }), { kind: "primary" });
-    status.replaceChildren(ui.el("p", {}, planned.entity + (planned.sheet_type ? " · Sheet: " + planned.sheet_type : "")), save);
+    status.replaceChildren(ui.el("p", {}, planned.entity + (planned.sheet_type ? " · Sheet: " + planned.sheet_type : "")),
+      ...(planned.activation_note ? [ui.el("p", {}, planned.activation_note)] : []), save);
   };
   root.append(ui.el("section", { class: "g-stack" }, ui.el("h3", {}, "Create a copy"), where.node, id.node,
     ui.button("Review copy", () => ctx.act(open)), status));

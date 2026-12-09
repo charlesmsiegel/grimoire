@@ -1,4 +1,5 @@
 """Normal import and native Rules page on a temporary installation, with V1 unplugged."""
+import json
 import re
 
 from review_fixtures import secured
@@ -11,13 +12,14 @@ def test_selected_pack_opens_in_rules_and_preserves_its_original(tmp_path, brows
 
     old = tmp_path / "old"
     write(old, "modules/signal/module.md", frontmatter([("name", "Signal book")]))
-    write(old, "modules/signal/sheets.json", "{}")
+    write(old, "modules/signal/sheets.json", json.dumps({"sheet_types": {"lamp": {
+        "kind": "items", "fields": [{"key": "fuel", "type": "number"}]}}}))
     write(old, "modules/signal/rules/bell.md", "One bell.")
     encoded = b"---\r\nname: Harbor lantern\r\nkeys: light, night\r\ncolor: amber\r\n---\r\nA warm light.\r\n"
     write(old, "modules/signal/content/items/lantern.md", encoded)
     write(old, "modules/signal/content/items/lantern.sheet.json", '{"sheet_type":"lamp","fields":{"fuel":3}}')
     unreadable = b"\xff\x00\r\n"
-    write(old, "modules/signal/rules/broken.md", unreadable)
+    write(old, "modules/signal/theme.json", unreadable)
     folder = secured(tmp_path / "new")
     with serve(folder) as address:
         page = page_at(browser, address)
@@ -55,7 +57,7 @@ def test_selected_pack_opens_in_rules_and_preserves_its_original(tmp_path, brows
             page.get_by_role("button", name="Download original file", exact=True).click()
         assert dl.value.path().read_bytes() == encoded
         page.get_by_role("link", name="Pack files").click()
-        page.get_by_role("link", name="rules/broken.md").click()
+        page.get_by_role("link", name="theme.json", exact=True).click()
         expect(page.get_by_text("This file cannot be displayed as UTF-8.", exact=True)).to_be_visible()
         with page.expect_download() as dl:
             page.get_by_role("button", name="Download original file", exact=True).click()
@@ -64,14 +66,13 @@ def test_selected_pack_opens_in_rules_and_preserves_its_original(tmp_path, brows
         page.get_by_role("link", name="module.md", exact=True).click()
         page.get_by_label("module.md", exact=True).fill("---\nname: Lantern signals\n---\n")
         page.get_by_role("button", name="Save new revision").click()
-        expect(page.get_by_role("heading", name="Lantern signals", exact=True)).to_be_visible()
+        page.get_by_role("heading", name="Lantern signals", exact=True).wait_for()
         page.evaluate("location.hash = '#/rules'")
         expect(page.get_by_role("link", name="Lantern signals", exact=True)).to_be_visible()
         page.close()
 
 
 def test_world_source_edits_a_typed_sheet_after_disconnecting_v1(tmp_path, browser):
-    import json
     from playwright.sync_api import expect
 
     old = tmp_path / "old"

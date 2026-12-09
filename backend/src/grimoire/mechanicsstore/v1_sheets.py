@@ -1,6 +1,5 @@
 """Read the distinct world/module and campaign/holder mechanics records from the replicated library."""
 from collections.abc import Mapping
-from dataclasses import replace
 import json
 import uuid
 
@@ -11,7 +10,8 @@ from grimoire.mechanics.v1 import economy
 from grimoire.mechanics.v1.display import sheet_presentation
 from grimoire.mechanics.v1.fields import assembled_fields
 from grimoire.mechanics.v1.sheet import default_fields
-from .v1_pack import _hash_json, _member_records, _read, _record, member_bytes, open_pack, stage_revision
+from .v1_pack import _hash_json, _member_records, _read, _record, current_revision, member_bytes, open_pack, publish_head, stage_immutable
+from .v1_receipts import read_receipt, stage_receipt
 from .v1_rules import compile_pack, effective_sheet
 
 
@@ -85,10 +85,10 @@ def scope_sheets(store, scope, *, owner):
                 if row["legacy_id"] == ledger:
                     actors.setdefault(row["v1_ref"], set()).add(row["ref"])
         rows = []
-        for base, revision in manifest.head_refs().items():
+        for base in manifest.head_refs():
             if base.kind != "rules-sheet":
                 continue
-            ref = base.at(revision)
+            ref = base.at(current_revision(store, manifest, base, owner))
             data = _read(store, ref, base, owner)
             if data["scope"] == scope:
                 _check_scope(store, data, archive, owner)
@@ -106,13 +106,23 @@ def resolve_binding(store, archive, scope, *, owner, cache=None):
     with store.read_pass():
         base = binding_ref(archive, scope)
         manifest = _manifest(store, base.source, owner)
-        head = manifest.heads.get(f"{base.kind}/{base.entity_id}")
+        head = current_revision(store, manifest, base, owner)
         if head is None:
             raise ValueError("no imported rules binding for this scope")
         data = _read(store, base.at(head), base, owner)
         _check_scope(store, data, archive, owner)
         if data["scope"] != scope:
             raise ValueError("rules binding belongs to another scope")
+        if scope.startswith("campaign:") and data["setting"] == "inherit":
+            campaign = ScopeRef.parse(scope)
+            record = store.read(campaign).record
+            world = scope_from_payload(campaign, record.schema, record.payload).world
+            if world and binding_ref(archive, world.source) in manifest.head_refs():
+                parent = resolve_binding(store, archive, world.source, owner=owner, cache=cache)
+                if parent.get("requested_pack", parent["pack"]) != data["pack"]:
+                    return {**data, "pack": None, "requested_pack": data["pack"],
+                            "errors": ["The world default and campaign inheritance changed independently. "
+                                       "Review the inherited binding to reconcile the campaign and its sheets."]}
         if data["pack"]:
             ref = SourceRef.parse(data["pack"])
             if ref.source != base.source or not ref.pinned:
@@ -130,7 +140,10 @@ def read_sheet(store, ref, *, owner, cache=None):
         archive = manifest.extra["rules_archive"]
         base = ref.unpinned()
         if not ref.pinned:
-            ref = base.at(manifest.heads[f"{base.kind}/{base.entity_id}"])
+            revision = current_revision(store, manifest, base, owner)
+            if not revision:
+                raise ValueError("The sheet has no current revision.")
+            ref = base.at(revision)
         data = _read(store, ref, base, owner)
         _check_scope(store, data, archive, owner)
         if base != sheet_ref(archive, data["scope"], data["kind"], data["holder"], data["module_scope"]):
@@ -227,18 +240,15 @@ def edit_sheet(store, handle, expected, sheet_type, fields, *, owner, cache=None
 
 def _publish_sheet(store, handle, base, data, document, owner, operation=None):
     raw = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8") + b"\n"
-    source = store.read_source(base.source)
     txn = store.transaction()
-    heads = dict(source.manifest.heads)
-    for member in _member_records(base, data["path"], "sheet_current", raw, owner):
-        stage_revision(store, txn, heads, member, owner)
+    for member in _member_records(base, data["path"], "sheet_current", raw, owner, immutable=True):
+        stage_immutable(store, txn, member, owner)
     record = _record(base, {**data, "current": str(member.address), "role": "sheet_current"}, owner)
-    stage_revision(store, txn, heads, record, owner)
+    stage_immutable(store, txn, record, owner)
+    publish_head(store, txn, record.address, owner)
     if operation is not None:
         op_base, requested, review = operation
-        receipt = _record(op_base, {"input": requested, "review": review, "result": str(record.address)}, owner)
-        stage_revision(store, txn, heads, receipt, owner)
-    txn.put(replace(source.manifest, heads=heads), source.etag)
+        stage_receipt(store, txn, op_base, {"input": requested, "review": review, "result": str(record.address)}, owner)
     txn.commit(handle)
     return record.address
 
@@ -253,9 +263,8 @@ def change_sheet(store, handle, pin, actor, request_id, operation, value, *, own
         op = SourceRef(base.source, "sheet-action", "a-" + _hash_json([str(base), request_id])[:24])
         requested = _hash_json([str(pin), str(actor), operation, value])
         manifest = _manifest(store, base.source, owner)
-        key = f"{op.kind}/{op.entity_id}"
-        if key in manifest.heads:
-            previous = _read(store, op.at(manifest.heads[key]), op, owner)
+        previous = read_receipt(store, manifest, op, owner)
+        if previous is not None:
             if previous["input"] != requested or (commit and previous["review"] != review):
                 raise ValueError("this request id has already been used for another sheet action")
             recorded = SourceRef.parse(previous["result"])
@@ -263,8 +272,6 @@ def change_sheet(store, handle, pin, actor, request_id, operation, value, *, own
                 raise ValueError("this action names another sheet")
             detail = read_sheet(store, recorded, owner=owner, cache=cache)
             return {"ref": str(recorded), "sheet": detail["sheet"], "review": previous["review"], "recorded": True}
-        if store.check_definition(op) != "missing_entity":
-            raise ValueError("this sheet action has no current head")
         detail = authorize_actor_sheet(store, pin, actor, owner=owner, cache=cache)
         rules = compiled_rules(store, detail["pack"], owner, cache)
         before = detail["sheet"]

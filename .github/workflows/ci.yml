@@ -35,7 +35,8 @@ jobs:
         shell: bash
         run: |
           revision=e4c4ec4abacd0beb87fc9f1cdd06e6787d5a88ce
-          git fetch --depth=1 origin "$revision"
+          upstream_v2=07a0a249f97eae4999f3ad99d8c8f1d5c3a41828
+          git fetch --depth=1 origin "$revision" "$upstream_v2"
           mkdir "$RUNNER_TEMP/v1-release"
           git archive "$revision" backend | tar -x -C "$RUNNER_TEMP/v1-release"
           python -m venv "$RUNNER_TEMP/v1-python"
