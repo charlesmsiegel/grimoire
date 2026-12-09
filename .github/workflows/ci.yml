@@ -77,6 +77,24 @@ jobs:
           python -m pytest -q backend/tests/test_v1_collection_release.py backend/tests/test_joint_focus_scope.py \
             backend/tests/test_response_retirement.py backend/tests/test_import_v1_art_originals.py
 
+      - name: Exercise imported mechanics in Chromium
+        if: matrix.shard == 'rest-late'
+        shell: bash
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          export CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          test -x "$CHROMIUM"
+          python -m pytest -q --junitxml="$RUNNER_TEMP/mechanics-browser.xml" \
+            backend/tests/test_v1_mechanics_browser.py \
+            backend/tests/test_v1_rules_samples.py::test_rules_page_creates_and_opens_the_native_sample
+          python - "$RUNNER_TEMP/mechanics-browser.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          assert len(cases) >= 4 and all(case.find("skipped") is None for case in cases)
+          PY
+
   # 061's local recognizer and 083's performances: the acoustic tests run only where pocketsphinx and an ffmpeg
   # with Flite are installed (docs/SPEECH.md, docs/VOICE_CASTING.md), so this job installs both and fails if they
   # are skipped.

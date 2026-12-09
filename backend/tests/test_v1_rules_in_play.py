@@ -21,6 +21,7 @@ from scene_fixtures import MARA_VOICE, SERAPHINE_CARD, SERAPHINE_DIR, STORM, Tab
 from store_helpers import OWNER
 from test_app_rules import _ask
 from test_v1_mechanics_release import release_sources
+from test_v1_rules_old_v2 import HISTORY_UPSTREAM, UPSTREAM, load_previous_client
 from v1_fixture import CAMPAIGN, SID, frontmatter, sha, write
 
 
@@ -152,12 +153,13 @@ def test_global_scan_depth_zero_excludes_earlier_imported_lines(tmp_path):
         assert "Marker for earlier." not in table.harness.prompts()[0]
 
 
-def test_mechanics_context_is_added_to_an_already_imported_chat_without_rewriting_it(tmp_path):
+@pytest.mark.parametrize("revision", [UPSTREAM, HISTORY_UPSTREAM])
+def test_mechanics_context_is_added_to_an_already_imported_chat(tmp_path, revision):
     from grimoire.import_v1.catalog import Catalog
     from import_fixtures import ARCHIVE
-    from test_v1_rules_old_v2 import HISTORY_UPSTREAM, load_previous_client
+    from grimoire.play.historical_pages import history_record
 
-    sources = load_previous_client(tmp_path, HISTORY_UPSTREAM)
+    sources = load_previous_client(tmp_path, revision)
     seed = tmp_path / "seed"
     seed.mkdir()
     _, chat = _scene_library(seed, scan_depth=0)
@@ -189,13 +191,18 @@ with LibraryStore.open(Path(root)) as store:
     assert run.returncode == 0, run.stderr
     secure(root)
     with Table(root, [say("Yes."), say("Certainly.")], voices=MARA_VOICE) as table:
-        before = table.store.read(chat).etag
+        before = table.store.read(chat)
         app = AppApi(TextApi(table.store, table.authority, owner=OWNER))
         catalog = Catalog(table.store, home=home, environ={})
         found = catalog.refresh(v1, ARCHIVE)
-        catalog.plan(ARCHIVE, found["generation"], {"whole_library": True},
-                     handle=app.api.owner_handle, owner=OWNER).apply()
-        assert table.store.read(chat).etag == before
+        plan = catalog.plan(ARCHIVE, found["generation"], {"whole_library": True},
+                            handle=app.api.owner_handle, owner=OWNER)
+        assert plan.review()["mapping"]["scenes"][0]["history_status"] == "complete"
+        plan.apply()
+        current = table.store.read(chat)
+        assert history_record(current.record, chat) is not None
+        if revision == HISTORY_UPSTREAM:
+            assert current.etag == before.etag
         v1.rename(seed / "offline")
         table.runner.seat(chat, OWNER)
         table.runner.post(chat, table.owner, '"I wait."')

@@ -1453,9 +1453,8 @@ class ImportPlan:
                 pin = str(scene.history.source.original_ref(scene.ref))
                 if self.scene_mapping.get(scene.ref, {}).get("original") != pin:
                     continue
-                marker = scene.extras[MARKER]
-                scene_mechanics[pin] = {"location": marker.get("current_location"),
-                                        "scan_depth": marker["mechanics_scan_depth"]}
+                scene_mechanics[pin] = {"location": scene.mechanics_location,
+                                        "scan_depth": campaign.mechanics_scan_depth}
         if scene_mechanics:
             self._review["scene_mechanics"] = scene_mechanics
             coverage_changed |= scene_mechanics != previous_mechanics

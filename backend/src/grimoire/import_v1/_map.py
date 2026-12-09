@@ -166,6 +166,7 @@ class Scene:
     response_players: list[str] | None = None
     stage_location: str | None = None
     stage_players: tuple[str, ...] = ()
+    mechanics_location: str | None = None
 
 
 @dataclass
