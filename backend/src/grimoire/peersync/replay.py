@@ -329,7 +329,8 @@ class StepBuffer:
                         raise PeerRefused('stale', f'campaign {campaign} semantic sources changed: {why}')
                 replacements = {h['path']: b for h, b in ops if h.get('op') == 'put' and isinstance(b, bytes)}
                 removed = [h['path'] for h, _ in ops if h.get('op') == 'delete']
-                if (replacements or removed) and semantic.validate_transition(store, replacements, removed):
+                if (replacements or removed) and semantic.validate_transition(
+                        store, replacements, removed, resolving=self.resolving):
                     raise PeerRefused('semantic_review', 'scene or ledger requires semantic review')
                 for campaign, relations, files, blocked in units:
                     try:

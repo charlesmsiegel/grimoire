@@ -32,6 +32,7 @@ from grimoire.store.replica import (
 )
 
 from . import bookkeeping, deletion, keeps as kept_record, knowledge as merge, units as ledger_units, semantic
+from . import history as scene_history
 from .art import art_needs, art_unmet
 from .decide import archive_candidate, decide, derive_base
 from .documents import ArchiveView, KeepsView, PendingView, parse_keeps, syncable
@@ -295,6 +296,7 @@ def _plan(left: LibraryStore, right: LibraryStore, handles: Mapping[str, object]
     _group_knowledge(plan)
     for device in pair:
         _admit_deletes(plan, device, [p for p in doomed[device] if p not in plan.held])
+    _check_agreed_history(plan)
     for device in pair:
         _plan_keeps(plan, device)
     for device in pair:  # the whole planned commit, once: interactions between units are caught here
@@ -308,6 +310,26 @@ def _plan(left: LibraryStore, right: LibraryStore, handles: Mapping[str, object]
             if error is not None:
                 raise SyncInterrupted(f"the planned writes for {device} conflict with each other: {error}")
     return plan
+
+
+def _check_agreed_history(plan: SyncPlan) -> None:
+    """Matching chat or original-index bytes cannot certify missing or corrupt children."""
+    anchors = {path for path in plan.agreed if "/chats/" in path or "/scene-file/" in path
+               or "/v1-direction/" in path or scene_history.is_direction_manifest(path)}
+    if not anchors:
+        return
+    uncertain = {device: scene_history.uncertain_pages(plan.scans[device]) for device in plan.devices}
+    for device in plan.devices:
+        updates = {copy.path: copy.data for copy in plan.copies[device] if copy.data is not None}
+        removed = {d.path for d in plan.deletes[device]}
+        errors = scene_history.invalid_changes(plan.scans[device].files, updates, removed, inspect=anchors,
+                                               uncertain=uncertain[device])
+        for path in anchors.intersection(errors):
+            plan.conflicts.setdefault(path, Conflict(path, "head_dependency", errors[path]))
+            plan.agreed.discard(path)
+            plan.held.add(path)
+        if len(plan.agreed) == len(plan.paths) and uncertain[device] == uncertain[plan.other(device)]:
+            break  # Every path agrees, so the other device has the same inputs.
 
 
 def _check_archive_size(pair: tuple[str, str], paths: tuple[str, ...]) -> None:
@@ -511,6 +533,7 @@ def _dependencies(plan: SyncPlan, dest: str, copies: list[Copy]) -> tuple[list[C
     A path blocked on either side is never read as present or absent: the dependency is unmet.
     Holding one copy can unmeet another's dependency, so this repeats until nothing changes.
     """
+    uncertain = scene_history.uncertain_pages(plan.scans[dest])
     kept = list(copies)
     held: dict[str, str] = {}
     dest_files = plan.scans[dest].files  # type: ignore[attr-defined]
@@ -524,8 +547,11 @@ def _dependencies(plan: SyncPlan, dest: str, copies: list[Copy]) -> tuple[list[C
 
         def final_etag(path: str) -> str | None:
             return by_path[path].etag if path in by_path else _etag_on(plan, dest, path)
-        newly = {}
+        writes = {c.path: c.data for c in kept if c.data is not None}
+        newly = scene_history.invalid_changes(dest_files, writes, uncertain=uncertain)
         for copy in kept:
+            if copy.path in newly:
+                continue
             semantic_need = semantic.unmet(copy.path, copy.data, final)
             if semantic_need:
                 newly[copy.path] = semantic_need
@@ -1155,6 +1181,13 @@ def _commit_data(plan: SyncPlan, device: str, handle: object, approvals: Mapping
                  or semantic.changed(plan, copies, applied.published, deletes, applied.deleted))  # both locked
         if stale is not None:
             raise SyncInterrupted(stale, _report(plan, applied))
+        written = {c.path: c.data for c in copies if c.data is not None}
+        removed = [d.path for d in deletes]
+        if scene_history.needs_check(written, removed):
+            scan = plan.stores[device].scan()
+            problems = scene_history.invalid_changes(scan.files, written, removed, uncertain=scene_history.uncertain_pages(scan))
+            if problems:
+                raise SyncInterrupted(next(iter(problems.values())), _report(plan, applied))
         _recheck_deletes(plan, device, copies, deletes)
         if deletes:
             deletion.confirm_with_peer(plan.stores[plan.other(device)], [delete.path for delete in deletes])

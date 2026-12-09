@@ -170,7 +170,7 @@ def post_together(runner, chat: ChatRef, contributions: Iterable[Contribution]) 
             return last  # the same submission retried: it is already saved
         raise _refuse("turn_open", "the last turn is still open: keep a take, or pass it")
     record = TurnRecord(chat, number, "post", posts[0], device=device, follows=_follows(last), also=posts[1:])
-    runner._write(record, None, after=scene.turns.last)
+    runner._write(record, None, after=scene.turns.last, cast_revision=scene.future_revision)
     return record
 
 

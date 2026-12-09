@@ -324,7 +324,9 @@ def test_declining_another_family_s_portrayal_never_drops_an_appearance_from_its
     skip = frozenset({legacy(f"worlds/{OLD}/pcs/mara/ghost.md")})
     review = env.plan(Selection({OLD: SALTMARCH}, {"the-drowned-ledger": CAMPAIGN_ID}, skip)).review()
     assert ("cast_not_imported", "characters/mara") in reasons(review)
-    assert review["mapping"]["scenes"] == []
+    scene, = review["mapping"]["scenes"]
+    assert scene["history_status"] == "cast_review_required" and not scene["cast"]
+    assert SourceRef.parse(scene["original"]).pinned
 
 
 def test_declining_a_collided_portrayal_lets_its_scenes_go_on_without_it(tmp_path):

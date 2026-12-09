@@ -17,7 +17,7 @@ from grimoire.effects import EffectCodecError, EndorsementRecord, proposal_from_
 
 from .review import review_from_payload, review_to_payload
 
-from .model import (_DEVICE, Against, CallRecord, Intention, IntentionOption, Label, Post, SceneLine, SceneRefused,
+from .model import (_DEVICE, Against, AuthoredDirection, CallRecord, Intention, IntentionOption, Label, Post, SceneLine, SceneRefused,
                     SetAside, Take, TurnEffect, TurnRecord, Waiver, turn_id)
 
 TURN_SCHEMA = "grimoire.scene-turn/1"
@@ -32,7 +32,7 @@ _TURN_KEYS = frozenset({"chat", "number", "origin", "post", "takes", "paused", "
 #: proposed for (035 milestone 2); an older build keeps either as an unknown field when it rewrites the turn.
 #: ``intentions`` (039's choices, 035 milestone 2) is written only on a turn a director NPC with an agenda was
 #: briefed in; a turn without it read as none.
-_OPTIONAL_TURN_KEYS = frozenset({"device", "follows", "set_aside", "labels", "effects", "intentions"})
+_OPTIONAL_TURN_KEYS = frozenset({"device", "follows", "set_aside", "labels", "effects", "intentions", "owner_direction_v1"})
 _SET_ASIDE_KEYS = frozenset({"chosen", "by"})
 _IDENTITY_KEYS = frozenset({"schema", "address", "campaign_id", "ref"})
 _POST_KEYS = frozenset({"submitted_by", "actor", "kind", "text", "audience", "channel", "addressees", "withheld"})
@@ -91,6 +91,11 @@ def turn_to_payload(record: TurnRecord) -> dict[str, object]:
         "set_aside": None if record.set_aside is None else {"chosen": record.set_aside.chosen,
                                                              "by": record.set_aside.by},
     })
+    if record.direction is not None:
+        direction = record.direction
+        payload["owner_direction_v1"] = {"request_id": direction.request_id, "turn": direction.turn, "expected": direction.expected,
+                                "text": direction.text, "author": direction.author, "take": direction.take,
+                                "revision": direction.revision}
     if record.labels:
         payload["labels"] = [_label(label) for label in record.labels]
     if record.effects:
@@ -253,6 +258,14 @@ def turn_from_payload(address: TurnRef, schema: str, payload: object) -> TurnRec
     try:
         mark = None if data.get("set_aside") is None else _mapping(data["set_aside"], "set_aside", _SET_ASIDE_KEYS)
         set_aside = None if mark is None else SetAside(mark["chosen"], mark["by"])  # type: ignore[arg-type]
+        direction = None
+        if "owner_direction_v1" in data:
+            fields = dict(_mapping(data["owner_direction_v1"], "owner_direction_v1",
+                                   {"request_id", "turn", "expected", "text", "author", "take", "revision"}))
+            revision = fields.pop("revision")
+            direction = AuthoredDirection(**fields)
+            if direction.revision != revision:
+                raise _invalid("The director instruction differs from its reviewed revision.")
         return TurnRecord(chat, number, data["origin"],  # type: ignore[arg-type]
                           None if data["post"] is None else _decode_post(data["post"]),
                           tuple(_decode_take(item, address) for item in _list(data["takes"], "takes")),
@@ -262,7 +275,7 @@ def turn_from_payload(address: TurnRef, schema: str, payload: object) -> TurnRec
                           tuple(_decode_effect(item, address) for item in _list(data.get("effects", []), "effects")),
                           tuple(_decode_intention(item) for item in _list(data.get("intentions", []), "intentions")),
                           tuple(_decode_post(item) for item in _list(data.get("also", []), "also")),
-                          extras=extras)
+                          extras=extras, direction=direction)
     except SceneRefused:
         raise
     except (ValueError, TypeError) as error:

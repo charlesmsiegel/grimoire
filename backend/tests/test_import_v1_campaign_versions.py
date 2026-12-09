@@ -5,7 +5,9 @@ from dataclasses import replace
 
 import pytest
 
-from grimoire.archaeologystore import read_transcript
+from grimoire.history_original import read_original
+from grimoire.play.historical_pages import history_record
+from grimoire.recovered_history import history_page_from_payload
 from grimoire.chats import NOT_WITNESSED
 from grimoire.core.entity_codec import instance_from_payload
 from grimoire.core.identity import ChatRef, InstanceRef, LegacyId, PlacementRef, ScopeRef, SourceRef
@@ -132,19 +134,25 @@ def _verify_native_scene(env, defs):
     seraphine = view.instances[_actor("seraphine")].envelope
     evidence = instance_from_payload(_actor("seraphine"), "grimoire.entity/0", seraphine.payload).extras["v1"]
     assert evidence["provenance"] == "override" and evidence["campaign_copy"]["text"] == OVERRIDE
-    pages, problems = read_transcript(env.store, chat_ref)
-    assert problems == ()
-    posts = [p for page in pages for p in page.posts]
-    assert [(p.source["v1_post_id"], p.speaker.role, p.speaker.label, p.text) for p in posts] == [
+    history = history_record(view.chats[chat_ref].record, chat_ref)
+    raw = (env.v1 / CAMPAIGN / "scenes" / (SID + ".md")).read_bytes()
+    assert read_original(env.store, chat_ref, history.source, OWNER) == raw
+    pages = env.store.chat_transcript(chat_ref)
+    assert not pages.problems
+    posts = []
+    for ref, record in pages.records.items():
+        page = history_page_from_payload(ref, record.record.schema, record.record.payload)
+        assert page.source_sha256 == sha(raw) and record.record.payload["audience"] == "unknown"
+        posts.extend(page.posts)
+    assert [(p.original_id, p.role, p.label, p.text) for p in posts] == [
         ("0" * 30 + "11", "user", "Winifred", "I knock on the door."),
         ("0" * 30 + "12", "assistant", "Mara", "The door opens."),
         ("0" * 30 + "13", "assistant", "Seraphine", "Someone waits inside."),
     ]
-    assert all(p.source["content_sha256"] == sha(p.text) and p.audience == "unknown"
-               and p.speaker.actor is None for p in posts)
+    assert [(p.ordinal, p.excluded) for p in posts] == [(0, False), (1, False), (2, False)]
 
 
-def test_mixed_cast_recovers_each_authored_version_and_only_the_resolved_scene(env):
+def test_mixed_cast_recovers_each_authored_version_and_gates_only_the_incomplete_scene(env):
     _mixed_cast(env)
     env.rescan()
     result = env.plan().apply()
@@ -183,7 +191,10 @@ def test_mixed_cast_recovers_each_authored_version_and_only_the_resolved_scene(e
         frozenset(str(defs[f"{WINIFRED}/{v}.md"]) for v in ("default", "captain")),
     }
     assert _scene_blockers(result.review) == {(f"{CAMPAIGN}/scenes/{BLOCKED}.md", "characters/heron")}
-    assert [s["legacy_id"] for s in result.review["mapping"]["scenes"]] == [_legacy(f"{CAMPAIGN}/scenes/{SID}.md")]
+    assert {s["legacy_id"]: s["history_status"] for s in result.review["mapping"]["scenes"]} == {
+        _legacy(f"{CAMPAIGN}/scenes/{SID}.md"): "complete",
+        _legacy(f"{CAMPAIGN}/scenes/{BLOCKED}.md"): "cast_review_required",
+    }
     assert result.review["provider_calls"] == 0
     _verify_native_scene(env, defs)
     assert env.plan().preview() == {}
@@ -193,7 +204,15 @@ def _apply_previous_mapper(plan, monkeypatch):
     # Earlier releases imported only world portrayals. Exercise the real verification,
     # transaction and receipt with that one mapper limitation and the original selection.
     from grimoire.import_v1._map import _Mapper
+    from grimoire.import_v1 import _history_publish
+    publish = _history_publish.publish
+
+    def only_complete(plan, scene, ordinary, desired, incomplete):
+        if not incomplete:
+            return publish(plan, scene, ordinary, desired, False)
+
     with monkeypatch.context() as patch:
+        patch.setattr(_history_publish, "publish", only_complete)
         patch.setattr(_Mapper, "campaign_versions", lambda self, campaign, row: None)
         return plan().apply().review
 
@@ -289,8 +308,15 @@ def test_declining_local_locked_version_excludes_only_that_seat(env):
     defs = _definitions(review)
     assert skipped not in defs and f"{MARA}/default.json" in defs
     assert _scene_blockers(review) == {(f"{CAMPAIGN}/scenes/{BLOCKED}.md", "characters/heron")}
-    recovered, = review["mapping"]["scenes"]
-    assert set(recovered["cast"]) == {str(_actor("seraphine")), str(_actor("winifred"))}
+    scenes = {s["legacy_id"]: s for s in review["mapping"]["scenes"]}
+    assert set(scenes) == {_legacy(f"{CAMPAIGN}/scenes/{key}.md") for key in (SID, BLOCKED)}
+    row = scenes[_legacy(f"{CAMPAIGN}/scenes/{SID}.md")]
+    ref = ChatRef.parse(row["chat"])
+    history = history_record(env.store.read(ref).record, ref)
+    assert row["history_status"] == "cast_review_required" and not row["cast"]
+    assert {a.ref: a.availability for a in history.appearances} == {
+        "characters/mara": "deselected", "pcs/winifred": "available", "characters/seraphine": "available",
+    }
 
 
 def test_rescanned_local_versions_preserve_imported_pins_and_a_deleted_portrayal(env):
@@ -328,7 +354,9 @@ def test_sole_new_actor_with_occupied_id_still_imports_its_authored_version(env,
     txn.commit(handle())
     result = plan().apply()
     assert f"{directory}/default.json" in _definitions(result.review)
-    assert result.review["mapping"]["scenes"] == []
+    recovered, = result.review["mapping"]["scenes"]
+    assert recovered["history_status"] == "cast_review_required" and not recovered["cast"]
+    assert SourceRef.parse(recovered["original"]).pinned
     assert ("actor_exists", "/".join(address_parts(occupied))) in {
         (row["reason"], row.get("detail")) for row in result.review["unresolved"]}
     assert _scene_blockers(result.review) == {(f"{CAMPAIGN}/scenes/{SID}.md", str(occupied))}
@@ -351,7 +379,12 @@ def test_receipt_recovery_with_unavailable_campaign_or_cast_source_publishes_no_
         txn.commit(handle())
     plan = env.plan()
     assert not LOCAL_VERSIONS.intersection(_definitions(plan.review()))
-    assert plan.review()["mapping"]["scenes"] == []
+    scenes = plan.review()["mapping"]["scenes"]
+    if conflict == "scope_removed":
+        assert not scenes
+    else:
+        assert {s["legacy_id"] for s in scenes} == {_legacy(f"{CAMPAIGN}/scenes/{sid}.md") for sid in (SID, BLOCKED)}
+        assert all(s["history_status"] == "cast_review_required" and not s["cast"] for s in scenes)
     reason = "campaign_scope_removed" if conflict == "scope_removed" else "source_exists"
     assert reason in {r["reason"] for r in plan.review()["unresolved"]}
     plan.apply()

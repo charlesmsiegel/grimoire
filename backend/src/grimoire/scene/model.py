@@ -23,6 +23,7 @@ from grimoire.core.scene_text import MAX_SCENE_TEXT
 from grimoire.core.identity import ChatRef, InstanceRef, SourceRef, TurnRef, validate_segment
 from grimoire.core.inference import TOKEN_FIELDS, CallAttempt, CallId, InferenceStage, TokenUsage
 from grimoire.effects import EffectProposal, EndorsementRecord
+from grimoire.principals import is_human
 from grimoire.goals import MAX_APPROACHES, MAX_CONDITIONS, MAX_GOALS, MAX_LIMITS, OUTCOMES
 
 #: How a turn opened: a player's post, the table asking the cast to go on (no post), a card or scenario's
@@ -767,6 +768,32 @@ class Intention:
 
 
 @dataclass(frozen=True, slots=True)
+class AuthoredDirection:
+    """An owner's reviewed instruction for one turn and one take, written before its model call."""
+
+    request_id: str
+    turn: str
+    expected: str
+    text: str
+    author: str
+    take: int = 1
+
+    def __post_init__(self) -> None:
+        try:
+            validate_segment(self.request_id, "direction.request_id")
+            validate_segment(self.turn, "direction.turn")
+        except ValueError as error:
+            raise _fail("invalid_field", str(error)) from error
+        _text(self.text, "director instruction", limit=2000)
+        if not valid_digest(self.expected) or not is_human(self.author) or type(self.take) is not int or self.take != 1:
+            raise _fail("invalid_field", "A direction names an owner, the reviewed turn revision and its first take.")
+
+    @property
+    def revision(self) -> str:
+        return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
 class TurnRecord:
     """One turn of one chat: ``post`` (or none), its takes, and whether the table closed it.
 
@@ -797,6 +824,7 @@ class TurnRecord:
     intentions: tuple[Intention, ...] = ()
     also: tuple[Post, ...] = ()
     extras: dict[str, object] = field(default_factory=dict, compare=False)
+    direction: AuthoredDirection | None = None
 
     def __post_init__(self) -> None:
         if type(self.chat) is not ChatRef:
@@ -816,6 +844,13 @@ class TurnRecord:
         object.__setattr__(self, "takes", tuple(self.takes))
         if not all(type(take) is Take for take in self.takes):
             raise _fail("invalid_field", "a turn's takes are Take values")
+        if self.direction is not None:
+            direction = self.direction
+            if (type(direction) is not AuthoredDirection or direction.turn != self.turn_id or not self.takes
+                    or (self.takes[0].state == "running" and self.takes[0].by != direction.author)
+                    or self.takes[0].origin != "generated"
+                    or not any(c.stage == InferenceStage.DIRECTOR_GENERATION for c in self.takes[0].calls)):
+                raise _fail("invalid_field", "The authored direction must belong to this turn's director take.")
         if [take.take for take in self.takes] != list(range(1, len(self.takes) + 1)):
             raise _fail("invalid_field", "takes are numbered 1, 2, ... in order")
         if sum(take.state == "kept" for take in self.takes) > 1:

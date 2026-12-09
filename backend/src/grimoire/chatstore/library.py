@@ -62,6 +62,16 @@ ReuseMap = Mapping[tuple[str, tuple[str, str, str]], InstanceRef]
 _ALLOCATION_ATTEMPTS = 16
 
 
+def _display_chat(view, ref, stored):
+    from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA
+
+    if stored.record.schema == RECOVERED_CHAT_SCHEMA:
+        from grimoire.history_cast import projection
+
+        return projection(view, ref, stored)[0]
+    return chat_from_payload(ref, stored.record.schema, stored.record.payload)
+
+
 def campaign_taken_ids(store: LibraryStore, campaign_id: str, *,
                        spent: Collection[tuple[str, str, str]] = ()) -> frozenset[str]:
     """Every instance id a new individual in this campaign must not take: the one reservation set.
@@ -465,7 +475,7 @@ class ChatLibrary:
         if stored is None:
             self.store.read(chat)  # raises what is wrong: RecordNotFound, MalformedRecord, UnsupportedFormat ...
             raise RecordNotFound(str(chat))  # it appeared since the load: never report a stale view
-        record = chat_from_payload(chat, stored.record.schema, stored.record.payload)
+        record = _display_chat(view, chat, stored)
         problems: list[str] = []
         scope, scope_etag = None, None
         found = view.scopes.get(chat.scope)
@@ -487,10 +497,21 @@ class ChatLibrary:
         entries = []
         for ref, stored in view.chats.items():
             try:
-                record = chat_from_payload(ref, stored.record.schema, stored.record.payload)
+                record = _display_chat(view, ref, stored)
             except ChatCodecError:
                 record = None
-            entries.append(nav_entry(ref, record))
+            entry = nav_entry(ref, record)
+            if record is None:
+                from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, recovered_chat_from_payload
+
+                if stored.record.schema == RECOVERED_CHAT_SCHEMA:
+                    try:
+                        history = recovered_chat_from_payload(ref, stored.record.schema, stored.record.payload)
+                    except ValueError:
+                        pass
+                    else:
+                        entry = replace(entry, label=history.label, problem=None)
+            entries.append(entry)
         scopes = []
         for ref, stored in view.scopes.items():
             try:

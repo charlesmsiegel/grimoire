@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -45,22 +44,21 @@ from grimoire.store import (
     StoredDefinition, StoreError, TakenIdsUnlisted, UnstorableIdentifier, etag,
 )
 from grimoire.store.import_publication import ImportOperation, PreparedPreview, review_digest
-from grimoire.store.jsonfmt import MAX_FILE_BYTES, render, thaw
-from grimoire.transcripts import (
-    TRANSCRIPT_SCHEMA, Post, Speaker, TranscriptError, TranscriptPage, Variant, page_to_payload, paginate,
-)
+from grimoire.store.jsonfmt import thaw
+from grimoire.transcripts import TRANSCRIPT_SCHEMA
+from grimoire.recovered_history import HISTORY_PAGE_SCHEMA, RECOVERED_CHAT_SCHEMA
 from grimoire.store.layout import address_parts, manifest_parts
 from grimoire.store.replica import CanonicalRecord
 
-from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Scene, Selection, desired_state
+from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Selection, desired_state
+from ._scene_identity import SceneClaims, identity_evidence
 from .authored_refs import updated_evidence
 from ._receipts import (
-    PAGE_KIND, PAGE_NAME, RECEIPT_ENTITY, RECEIPT_KIND, RECEIPT_SCHEMA, logical_payload, receipt_records, unavailable,
+    RECEIPT_ENTITY, RECEIPT_KIND, RECEIPT_SCHEMA, ReceiptHistory, receipt_records, unavailable,
 )
 
 #: the ``format`` a V0.2.1 scene's transcript pages name in their origin (036)
 V1_SCENE_FORMAT = "grimoire-v0.2.1-scene"
-_PAGE_BUDGET = MAX_FILE_BYTES // 2
 WRITE, PRESENT, KEPT, REMOVED = "write", "present", "kept", "removed"
 _USABLE = frozenset({WRITE, PRESENT, KEPT})
 
@@ -84,11 +82,6 @@ def _digest(value: object) -> str:
     """A digest of what a target is meant to hold, independent of when it was written."""
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
     return "sha256:" + hashlib.sha256(text.encode("ascii")).hexdigest()
-
-
-def _measure_post(post: Post) -> int:
-    probe = TranscriptPage(TranscriptRef("probe", "probe", 1), (post,))
-    return len(render({"post": page_to_payload(probe)["posts"][0]}))
 
 
 def _render(store: LibraryStore, envelope: object) -> bytes:
@@ -143,6 +136,14 @@ def _has_archive_evidence(store: LibraryStore, archive_id: str) -> bool:
                 return isinstance(origin, Mapping) and LegacyId.parse(origin.get("legacy_id")).archive_id == archive_id
             except ValueError:
                 return False
+        if kind == "transcript" and actual == HISTORY_PAGE_SCHEMA:
+            try:
+                return LegacyId.parse(envelope.extra.get("v1_scene")).archive_id == archive_id
+            except ValueError:
+                return False
+        if kind == "chat" and actual == RECOVERED_CHAT_SCHEMA and isinstance(envelope.payload, Mapping):
+            origin = envelope.payload.get("source")
+            return isinstance(origin, Mapping) and origin.get("archive_id") == archive_id
         if actual != schema or not isinstance(envelope.payload, Mapping):
             return False
         marker = envelope.payload.get(slot)
@@ -169,35 +170,21 @@ def _current_receipt(store: LibraryStore, archive_id: str) -> Receipts:
         return Receipts(0, {}, None, None)
     if isinstance(found, str):
         raise ImportRefused(f"the receipts of {archive_id} cannot be read ({found})", "receipt_unavailable")
-    if found.manifest.extra.get(MARKER) != {"archive_id": archive_id, "receipts": True}:
-        raise ImportRefused(f"{source} exists but holds no import receipts", "receipt_unavailable")
-    declared = found.manifest.heads.get(f"{RECEIPT_KIND}/{RECEIPT_ENTITY}", "")
-    if not re.fullmatch(r"r[1-9][0-9]*", declared):
-        raise unavailable()
-    run = int(declared[1:])
-    entities = store.source_entities(source)
-    for revision in entities.get((RECEIPT_KIND, RECEIPT_ENTITY), ()):
-        if not re.fullmatch(r"r[1-9][0-9]*", revision) or int(revision[1:]) > run:
-            raise unavailable()
-    for kind, entity in entities:
-        if kind == PAGE_KIND:
-            match = PAGE_NAME.fullmatch(entity)
-            if not match or int(match[1]) > run:
-                raise unavailable()
-    head = store.check_definition(SourceRef(source, RECEIPT_KIND, RECEIPT_ENTITY, declared))
-    if not isinstance(head, StoredDefinition):
-        raise ImportRefused(f"the receipts of {archive_id} cannot be read ({head})", "receipt_unavailable")
-    fields = logical_payload(store, head)
-    return Receipts(run, dict(fields["written"]), found.etag, head.etag, thaw(fields["mapping"]),
+    receipts = ReceiptHistory(archive_id, found.manifest, store.source_entities(source), store.check_definition)
+    head, fields = receipts.read(receipts.head)
+    return Receipts(receipts.run, dict(fields["written"]), found.etag, head.etag, thaw(fields["mapping"]),
                     dict(fields.get("desired", {})), _report_of(fields))
 
 
 def _report_of(fields: Mapping) -> dict:
     """The newest run's report from its receipt payload: each ``REPORT_KEYS`` list, and when it was applied."""
     report: dict = {"run": fields.get("run")}
-    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope", "reference_evidence"):
+    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope", "reference_evidence", "scene_identities"):
         if key in fields:
             report[key] = thaw(fields[key])
+    selection = fields.get("selection", {})
+    if isinstance(selection, Mapping) and isinstance(selection.get("skip"), (list, tuple)):
+        report["selection_skip"] = list(selection["skip"])
     if type(fields.get("applied_at")) is str:
         report["applied_at"] = fields["applied_at"]
     unreadable = []
@@ -278,6 +265,14 @@ class ImportPlan:
     digests: dict[str, str] = field(default_factory=dict)  # this run's writes: path -> desired digest
     relied_scopes: dict[str, str] = field(default_factory=dict)  # existing campaign -> scope its writes need
     bound: dict[str, set[InstanceRef]] = field(default_factory=dict)  # campaign -> actors this run's new chats bind
+    readmissions: dict[ChatRef, str] = field(default_factory=dict)
+    history_expected: dict[str, str] = field(default_factory=dict)
+    scene_mapping: dict[ChatRef, dict] = field(default_factory=dict)
+    scene_claims: SceneClaims = field(init=False)
+    direction_entities: dict[str, set] = field(default_factory=dict)
+    direction_absences: dict[str, set] = field(default_factory=dict)
+    local_scene_state: dict[str, set[str] | None] = field(default_factory=dict)
+    upgrading: set[ChatRef] = field(default_factory=set)
     transcripts: dict[object, int] = field(default_factory=dict)  # chat -> pages this run plans for it (036)
     _paired: dict[str, frozenset[InstanceRef]] = field(default_factory=dict)
     _played: dict[InstanceRef, SourceRef] = field(default_factory=dict)  # actor -> revision ``_plays`` found
@@ -345,6 +340,7 @@ class ImportPlan:
 
     def plan_records(self) -> None:
         """Finish each dependency before using it in another record's identity or pin."""
+        self.scene_claims = SceneClaims(self.receipts)
         independent = {s: info for s, info in self.desired.sources.items() if "campaign_id" not in info}
         for source, info in independent.items():
             empty = info.get("empty_plot_overlay")
@@ -686,6 +682,9 @@ class ImportPlan:
         elif ours and self.store.read_exact(scope_path) is not None and not self._ours(cid, marker):
             self._unresolve(legacy, "campaign_exists", cid)  # this archive's, but imported from another V1 campaign
             return
+        elif ours and self.store.read_exact(scope_path) is not None and self.store.read(ScopeRef(cid)).record.owner != self.owner:
+            self._unresolve(legacy, "campaign_owner_mismatch", cid)
+            return
         elif not ours:
             if self._ours(cid, marker):
                 raise ImportRefused(f"campaign {cid} was imported from {self.archive_id}, but its receipt is gone: "
@@ -818,20 +817,27 @@ class ImportPlan:
         return actor.definition if isinstance(found, str) else found.ref  # type: ignore[union-attr]
 
     def _plan_chats(self, campaign: Campaign) -> None:
+        from ._history_publish import publish
         seen: set[InstanceRef] = set()
         actors = {actor.ref: actor for actor in campaign.actors}
+        admitted = []
         for scene in campaign.scenes:
+            try:
+                if not self.scene_claims.anchor(scene, self, campaign):
+                    continue
+            except (ValueError, TypeError, KeyError, UnstorableIdentifier):
+                self._unresolve(scene.legacy_id, "scene_provenance_unverified")
+                continue
+            admitted.append(scene)
+            desired = _digest({"label": scene.label, "extras": scene.extras})
+            if scene.history.status != "complete":
+                publish(self, scene, None, desired, True)
+                continue
             bindings, persona, dropped = [], None, []
-            # with a usable player the chat has its persona: another player is only ever a second one
-            ok = {ref: self._bindable(actors[ref], scene.legacy_id) for ref in scene.cast}
-            player = any(actors[ref].role == "player" and ok[ref] for ref in scene.cast)
             for ref in scene.cast:
                 actor = actors[ref]
-                if not ok[ref]:
-                    if actor.role == "player" and player:
-                        self._unresolve(scene.legacy_id, "second_persona", str(ref))
-                    else:
-                        dropped.append(str(ref))
+                if not self._bindable(actor, scene.legacy_id):
+                    dropped.append(str(ref))
                     continue
                 prior = CAMPAIGN_CONTINUITY if ref in seen else NOT_WITNESSED
                 # pinned to the revision the campaign plays (the imported one, or what a reviewed rebase took):
@@ -839,112 +845,28 @@ class ImportPlan:
                 plays = self._plays(actor)
                 binding = NewBinding(plays, "character", plays.revision, ref, prior)
                 if actor.role == "player":
-                    if persona is not None:  # V2 chats have one persona: the chat starts with the first
-                        self._unresolve(scene.legacy_id, "second_persona", str(ref))
-                        continue
                     persona = replace(binding, role="persona")
                     continue
                 bindings.append(binding)
             for ref in dropped:
                 self._unresolve(scene.legacy_id, "cast_not_imported", ref)
-            if dropped and _path_of(scene.ref) not in self.receipts.written:
-                continue  # a chat's cast is fixed when it starts: it waits until all of it is imported
             if persona is not None:
                 bindings.append(persona)
-            seen.update(binding.actor for binding in bindings)
             npc = next((b for b in bindings if b.role == "character"), None)
             launch = (Launch("character", npc.ref) if npc is not None
                       else Launch("premise", premise=scene.label or scene.extras[MARKER]["sid"]))
             try:
-                record = replace(ChatRecord.start(scene.ref, launch, self.at, tuple(bindings), scene.label),
-                                 extras=scene.extras)
+                record = ChatRecord.start(scene.ref, launch, self.at, tuple(bindings), scene.label)
             except ChatModelError as error:
                 self._unresolve(scene.legacy_id, "scene_unmapped", getattr(error, "reason", str(error)))
                 continue
             envelope = ScopeRecord(scene.ref, CHAT_SCHEMA, chat_to_payload(record), owner=self.owner)
-            if self._rendered(_path_of(scene.ref), "chat", scene.legacy_id, envelope) is None:
-                continue
-            # what the V1 scene holds, never what V2 could bind today, so a V2 change is not a V1 change
-            desired = _digest({"label": scene.label, "extras": scene.extras})
-            target = self._decide(_path_of(scene.ref), "chat", scene.legacy_id, None, envelope, desired)
-            if target.outcome in (PRESENT, KEPT):
-                self._cast_bound(scene.ref, scene.legacy_id, [b.actor for b in bindings])
-            elif target.outcome == WRITE:
+            publish(self, scene, envelope, desired, bool(dropped))
+            if self.scene_mapping.get(scene.ref, {}).get("history_status") == "complete":
+                seen.update(binding.actor for binding in bindings)
                 self.bound.setdefault(campaign.campaign_id, set()).update(b.actor for b in bindings)
-            self._put(target)
-            path = _path_of(scene.ref)
-            # pages only for the scene as the chat was imported: a changed scene is v1_changed, and its
-            # rows (and texts) are no longer what the chat records
-            imported_as = path not in self.receipts.written or self.receipts.desired.get(path, desired) == desired
-            if target.outcome in _USABLE and scene.texts is not None and imported_as:
-                self._plan_transcript(scene)
 
-    def _plan_transcript(self, scene: Scene) -> None:
-        """The scene's posts as transcript pages (036): exact V1 text, label-only speakers, no audience.
-
-        A page is create-only: a V1 scene that gained posts since it was imported is ``v1_changed`` and its
-        pages stay as written (none are added). A chat imported before 036 gets its pages on the next run,
-        if its scene is still as imported. Pages are decided per chat, all or none: if any page is neither
-        absent nor exactly as this run would write it, or the chat already holds a page past this split or one
-        no reader can check, none is written (``transcript_exists``)."""
-        marker = scene.extras[MARKER]
-        posts = []
-        try:
-            for number, (row, text) in enumerate(zip(marker["posts"], scene.texts or ()), start=1):
-                role = "system" if row["synthetic"] else "user" if row["role"] == "user" else "assistant"
-                source = {"v1_index": row["index"], "v1_post_id": row["post_id"],
-                          "content_sha256": row["content_sha256"]}
-                posts.append(Post(f"p{number:06d}", Speaker(role, None, row["speaker"]),
-                                  (Variant(text, None, {"field": "content"}),), 0, source=source))
-        except TranscriptError as error:  # a post no page can record exactly (a speaker label too long, say)
-            self._unresolve(scene.legacy_id, "transcript_unrepresentable", f"{scene.ref}: {error}")
-            return
-        if not posts:
-            return
-        origin = {"format": V1_SCENE_FORMAT, "legacy_id": scene.legacy_id, "sha256": marker["sha256"]}
-        try:
-            groups = paginate(posts, _measure_post, _PAGE_BUDGET)
-        except (TranscriptError, InvalidEnvelope) as error:  # a post past what any page could hold
-            self._unresolve(scene.legacy_id, "too_large", f"{scene.ref}: {error}")
-            return
-        try:  # a page past this split, or one no reader can check, would join the chat's history unreviewed
-            existing = self.store.chat_transcript(scene.ref)
-        except (StoreError, ValueError, OSError) as error:
-            self._unresolve(scene.legacy_id, "transcript_exists", f"{scene.ref}: {type(error).__name__}")
-            return
-        beyond = [problem.path for problem in existing.problems]
-        beyond += [str(ref) for ref in existing.records if ref.seq > len(groups)]
-        if beyond:
-            self._unresolve(scene.legacy_id, "transcript_exists", min(beyond))
-            return
-        planned = []
-        for seq, group in enumerate(groups, start=1):
-            ref = TranscriptRef(scene.ref.campaign_id, scene.ref.chat_id, seq)
-            envelope = ScopeRecord(ref, TRANSCRIPT_SCHEMA, page_to_payload(TranscriptPage(ref, group, origin)),
-                                   owner=self.owner)
-            path = _path_of(ref)
-            rendered = self._rendered(path, "transcript", scene.legacy_id, envelope)
-            if rendered is None:
-                return
-            desired = _digest({"origin": origin, "seq": seq, "posts": [p.source for p in group]})
-            if not self._page_fits(path, rendered, desired):
-                self._unresolve(scene.legacy_id, "transcript_exists", path)
-                return
-            planned.append((path, rendered, envelope, desired))
-        self.transcripts[scene.ref] = len(groups)  # rechecked by apply: no page may join past them
-        for path, rendered, envelope, desired in planned:
-            self._put(self._decide(path, "transcript", scene.legacy_id, rendered, envelope, desired))
-
-    def _page_fits(self, path: str, rendered: bytes, desired: str) -> bool:
-        """Whether a planned page is absent (and never written) or already exactly this run's page."""
-        prior = self.receipts.written.get(path)
-        try:
-            current = self.store.read_exact(path)
-        except (StoreError, ValueError, OSError):
-            return False
-        if prior is not None:
-            return current is not None and etag(current) == prior and self.receipts.desired.get(path) == desired
-        return current is None or current == rendered
+        campaign.scenes = admitted
 
     def _bindable(self, actor, legacy_id: str) -> bool:  # type: ignore[no-untyped-def]
         """Whether a chat can bind ``actor`` to its V1 definition (a V2 edit may have re-sourced it)."""
@@ -1073,7 +995,9 @@ class ImportPlan:
     def _batch_of(self, receipt: Iterable[tuple[object, str | None]] = ()) -> ImageBatch:
         batch = ImageLibrary(self.store, self.handle, owner=self.owner).change()
         for envelope in self.puts:
-            batch.put(envelope, self.source_expected.get(_path_of(envelope)) if isinstance(envelope, SourceManifest) else None)  # type: ignore[arg-type]
+            expected = (self.source_expected.get(_path_of(envelope)) if isinstance(envelope, SourceManifest)
+                        else self.history_expected.get(_path_of(envelope.address)))
+            batch.put(envelope, expected)  # type: ignore[arg-type]
         for scope, image_id, data, provenance in self.images:
             batch.add_image(scope, image_id, data, provenance)
         for subject, slot, placement in self.places:
@@ -1104,9 +1028,9 @@ class ImportPlan:
                                    "derives_from": str(actor.definition), "control": actor.control,
                                    "role": actor.role})
             for scene in campaign.scenes:
-                if usable(_path_of(scene.ref)):
+                if scene.ref in self.scene_mapping:
                     scenes.append({"legacy_id": scene.legacy_id, "chat": str(scene.ref),
-                                   "sha256": scene.extras[MARKER]["sha256"], "cast": [str(c) for c in scene.cast]})
+                                   "sha256": scene.history.source.sha256, **self.scene_mapping[scene.ref]})
         images = [{"legacy_id": p.legacy_id, "ref": str(ref)} for ref, p in desired.pictures.items()
                   if usable(_path_of(ref))]
         placements = [{"legacy_id": p.legacy_id, "ref": str(PlacementRef(p.subject, p.slot)),
@@ -1149,13 +1073,15 @@ class ImportPlan:
         overlays_changed = self._record_overlay_reviews()
         writes = sorted(path for path, target in self.targets.items() if target.outcome == WRITE)
         outcomes = {path: target.outcome for path, target in sorted(self.targets.items())}
+        from ._scene_history import pending_consumers
+
         self._review = {
             "archive_id": self.archive_id, "source_fingerprint": self.fingerprint, "provider_calls": 0,
             "selection": self.selection.describe(), "writes": writes, "outcomes": outcomes,
             "mapping": self._mapping(), "unresolved": self.desired.unresolved + self.unresolved,
             "not_imported": self.desired.not_imported, "skipped": sorted(self.desired.skipped),
             "flags": self.desired.flags, "manifest_unresolved": list(manifest.get("unresolved", ())),
-            "losses": list(manifest.get("losses", ())),
+            "losses": [pending_consumers(loss) for loss in manifest.get("losses", ())],
         }
         if self.source_origin:
             self._review["source_origin"] = self.source_origin
@@ -1167,7 +1093,10 @@ class ImportPlan:
                                     self.archive_id)
         if evidence:
             self._review["reference_evidence"] = evidence
-        coverage_changed = overlays_changed or evidence != previous
+        identities = identity_evidence(self, manifest)
+        if identities:
+            self._review["scene_identities"] = identities
+        coverage_changed = overlays_changed or evidence != previous or identities != self.receipts.report.get("scene_identities", {})
         for source, info in self.desired.sources.items():
             if "plot_sha256" not in info or not self._source_usable(source):
                 continue
@@ -1230,8 +1159,10 @@ class ImportPlan:
                    "mapping": mapping, "run_mapping": self._review["mapping"]}
         receipt = RecordEnvelope(self.receipt, json.loads(json.dumps(payload)), name=f"V1 import, run {run}",
                                  owner=self.owner, extra={"schema": RECEIPT_SCHEMA})
+        heads = dict(self.store.read_source(source).manifest.heads) if self.receipts.run else {}
+        heads[f"{RECEIPT_KIND}/{RECEIPT_ENTITY}"] = f"r{run}"
         manifest_envelope = SourceManifest(source, self.owner, "V1 import receipts",
-                                           {f"{RECEIPT_KIND}/{RECEIPT_ENTITY}": f"r{run}"},
+                                           heads,
                                            extra={MARKER: {"archive_id": self.archive_id, "receipts": True}})
         records = receipt_records(receipt)
         for record in records:
@@ -1337,6 +1268,14 @@ class ImportPlan:
                           if chats.get(ref) != current.get(ref)]
                 if moved:
                     raise StaleWrite([(path, "chat changed since the plan") for path in moved])
+            from ._history_publish import local_state
+            for source, keys in self.direction_absences.items():
+                if keys.intersection(store.source_entities(source)):
+                    raise StaleWrite([(source, "a historical direction changed since the plan")])
+            current_scene_state = {}
+            for chat in self.upgrading:
+                if local_state(store, chat, current_scene_state):
+                    raise StaleWrite([(_path_of(chat), "history acquired local state since the plan")])
             for chat, count in sorted(self.transcripts.items(), key=lambda item: str(item[0])):
                 found = store.chat_transcript(chat)  # a page added since the plan would join this history
                 beyond = [problem.path for problem in found.problems]
@@ -1379,6 +1318,9 @@ def plan_import(store: LibraryStore, source, manifest: Mapping, *, handle: objec
     with open_verified(source, manifest, destination=store.root, environ=environ, home=home,
                        _options=_options) as verified:
         chosen = selection if selection is not None else Selection.proposed(manifest)
+        if selection is None:
+            prior = read_receipts(store, manifest["archive_id"])
+            chosen = replace(chosen, skip=frozenset(prior.report.get("selection_skip", prior.report.get("skipped", ()))))
         from .catalog import Catalog, origin
         from grimoire.migrate_v1 import migration_roots
         from ._catalog_files import identity
@@ -1400,6 +1342,8 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
     archive = manifest["archive_id"]
     with store.read_pass(), _no_unstorable():
         receipts = read_receipts(store, archive)
+        if receipts.run and store.read_source(receipt_source(archive)).manifest.owner != owner:
+            raise ImportRefused("This import archive belongs to a different owner.", "receipt_owner_mismatch")
         if expected_receipts is not None and (receipts.manifest_etag, receipts.head_etag) != expected_receipts:
             raise ImportRefused("Another import changed this archive. Preview the selection again.", "stale_receipt")
         if receipts.report.get("source_origin") not in (None, source_origin):

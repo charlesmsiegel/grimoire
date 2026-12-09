@@ -4,7 +4,9 @@
 // record of its own except the composer's unsent text, a draft that survives leaving the chat and is cleared
 // only once posted. Everything shown from the library (card text, model output) is set as text, never as markup.
 
+import { historicalChat } from "./recovered.js";
 import { makeReferenceIntent } from "./reference-intent.js";
+import { makeDirection } from "./direction.js";
 import { makeDictation } from "./dictate.js";
 import { makeVoice } from "./voice.js";
 import { makeStaging } from "./staging.js";
@@ -54,6 +56,28 @@ export async function mount(root, ctx) {
     keys: null, stopped: false,
     // a start that stopped before it finished, as Start Chat was told (?unfinished=), until continue answers
     unfinished: ctx.query.get("unfinished") };
+  const panelBody = el("div", { class: "chat-panel-body" });
+  // The panel's tabs. Each has something to show for every chat; a tab that might have nothing is left out here.
+  const PANEL_TABS = [
+    { value: "cast", label: "Cast", draw: castTab },
+    ...(ctx.has("play.story") ? [{ value: "story", label: "Story", draw: (scene) => story.tab(scene) }] : []),
+    { value: "details", label: "Details", draw: detailsTab },
+  ];
+  const panelName = "Cast and " + PANEL_TABS[PANEL_TABS.length - 1].label.toLowerCase();
+  const tabs = ui.segments("Side panel", PANEL_TABS, { value: page.tab, onchange: (value) => { page.tab = value; drawPanel(); } });
+  tabs.node.classList.add("chat-tabs");
+  const panel = el("aside", { class: "chat-panel", "aria-label": panelName },
+    el("button", { type: "button", class: "g-button g-linklike chat-panel-close", onclick: () => setPanel(false) }, "Close panel"),
+    tabs.node, panelBody);
+  const panelToggle = el("button", { type: "button", class: "chat-scene-button chat-panel-toggle", "aria-expanded": "false",
+    onclick: () => setPanel(!page.panelOpen) }, panelName);
+  const frame = el("div", { class: "chat-frame" }, panel);
+  root.append(frame);
+  const initial = await ctx.api("open", { chat });
+  if (ctx.signal.aborted) return;
+  if (initial.recovered_history && (!initial.recovered_history.playable || ctx.query.get("history") === "1")) {
+    return historicalChat(root, ctx, initial);
+  }
   // Answer only where the app serves generate and a model is set up: no button pretends to work.
   const generates = () => ctx.has("generate") && Boolean(ctx.library && ctx.library.generation);
   // Posting with a typed mode is the play adapter's; the core post is 044's, with no mode.
@@ -91,6 +115,11 @@ export async function mount(root, ctx) {
   const attach = makeAttach(ctx, chat, { field: composer.node, run, redraw: redrawPictures });
   const staging = makeStaging(ctx, chat, { log });
   foot.prepend(makeReferenceIntent(ctx, chat, { composer, attach }));
+  const direction = generates() && makeDirection(ctx, chat, {
+    canPost: () => Boolean(page.scene && composer.value.trim() && composerState(page.scene,
+      replyState(page.scene, { writing: page.writing, failure: page.failure }), { asks: generates() }).canPost),
+    post: () => post(false), reopen: open, run });
+  if (direction) foot.prepend(direction);
   // 073: what an NPC might say to a line, beside the composer and never in the story (./imagine.js)
   const imagine = makeImagine(ctx, chat,
     { composer, generates, mode: () => (posting === "play.post" ? page.mode : "auto") });  // read as Post reads it
@@ -117,25 +146,10 @@ export async function mount(root, ctx) {
       if (ask && generates() && !scene.state.waiting.length) await answer();
     } });
   if (table.node) foot.prepend(table.node);
-  const panelBody = el("div", { class: "chat-panel-body" });
-  // The panel's tabs. Each has something to show for every chat; a tab that might have nothing is left out here.
-  const PANEL_TABS = [
-    { value: "cast", label: "Cast", draw: castTab },
-    ...(ctx.has("play.story") ? [{ value: "story", label: "Story", draw: (scene) => story.tab(scene) }] : []),
-    { value: "details", label: "Details", draw: detailsTab },
-  ];
-  const panelName = "Cast and " + PANEL_TABS[PANEL_TABS.length - 1].label.toLowerCase();
-  const tabs = ui.segments("Side panel", PANEL_TABS, { value: page.tab, onchange: (value) => { page.tab = value; drawPanel(); } });
-  tabs.node.classList.add("chat-tabs");
-  const panel = el("aside", { class: "chat-panel", "aria-label": panelName },
-    el("button", { type: "button", class: "g-button g-linklike chat-panel-close", onclick: () => setPanel(false) }, "Close panel"),
-    tabs.node, panelBody);
-  const panelToggle = el("button", { type: "button", class: "chat-scene-button chat-panel-toggle", "aria-expanded": "false",
-    onclick: () => setPanel(!page.panelOpen) }, panelName);
   // The story so far (story.js): the recap under the scene bar, the Story tab and bookmarks.
   const story = makeStory(ctx, chat, { run, rows, tint, redraw: () => { if (page.scene && !page.busy) render(page.scene); },
     afterJump: () => setPanel(false) });
-  root.append(el("div", { class: "chat-frame" }, el("div", { class: "chat-column" }, bars, sceneBar, story.recap, el("div", { class: "chat-stage" }, staging.node, log), foot), panel));
+  frame.prepend(el("div", { class: "chat-column" }, bars, sceneBar, story.recap, el("div", { class: "chat-stage" }, staging.node, log), foot));
 
   function setPanel(open) {
     page.panelOpen = open;
@@ -199,7 +213,7 @@ export async function mount(root, ctx) {
     }
   }
 
-  async function post() {
+  async function post(autoReply = true) {
     const typed = composer.value;
     const text = typed.trim();
     if (!text || !page.scene) return;
@@ -217,7 +231,8 @@ export async function mount(root, ctx) {
     // a typed table request ("Grimoire, pause") writes no new turn: nobody is asked to answer it
     const last = scene.turns[scene.turns.length - 1];
     const posted = scene.turns.length > before && last && last.post && last.open;
-    if (generates() && posted && !scene.state.waiting.length) await answer();
+    if (autoReply && generates() && posted && !scene.state.waiting.length) await answer();
+    return posted && !scene.state.waiting.length;
   }
 
   function render(scene, { bottom = false } = {}) {
@@ -356,6 +371,7 @@ export async function mount(root, ctx) {
         el("span", {}, member.persona ? short + " · you" : short)));
     }
     sceneBar.replaceChildren(chips, story.button, panelToggle);
+    if (scene.recovered_history) sceneBar.append(ui.link("V1 scene history", "chat", [chat], { history: "1" }));
     backdrop.draw(sceneBar);
   }
 
@@ -799,7 +815,7 @@ export async function mount(root, ctx) {
   drawModes();
   // who plays at this device and the parts held, read once before the chat is drawn; without it no shared turn
   try { await table.load(); } catch (error) { if (error.reason === "left") throw error; }
-  render(await call("open", {}), { bottom: true });
+  render(initial, { bottom: true });
   if (scrolls.has(chat)) log.scrollTop = scrolls.get(chat);  // back where the person left it
   foundTurn.start(rows);  // after restoring scroll, open the turn found by search just once
   loadEntry();

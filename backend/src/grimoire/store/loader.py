@@ -144,6 +144,8 @@ class LibraryView:
     chats: Mapping[ChatRef, StoredScopeRecord] = field(default_factory=lambda: MappingProxyType({}))
     #: relation records (017); an empty mapping where a library has none
     relations: Mapping[RelationRef, StoredScopeRecord] = field(default_factory=lambda: MappingProxyType({}))
+    # Physical revision names include unheaded and unreadable files omitted by the definition index.
+    source_revisions: Mapping[str, Mapping[EntityKey, tuple[str, ...]]] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -1327,7 +1329,9 @@ def _load(access: Access) -> LibraryView:
     return LibraryView(index, MappingProxyType(sources), MappingProxyType(instances), tuple(problems),
                        tuple(broken), tuple(sorted(reported_excluded)), dropped_refs,
                        scopes=MappingProxyType(campaigns.scopes), chats=MappingProxyType(campaigns.chats),
-                       relations=MappingProxyType(campaigns.relations))
+                       relations=MappingProxyType(campaigns.relations),
+                       source_revisions=MappingProxyType({name: MappingProxyType({
+                           key: tuple(revs) for key, revs in scan.revisions.items()}) for name, scan in scans.items()}))
 
 
 def _broken(index: DefinitionIndex, links: list[DefinitionLink], excluded: set[str],

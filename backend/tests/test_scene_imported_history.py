@@ -78,16 +78,6 @@ def import_st(table):
     return plan.chat
 
 
-def add_v1_post(folder, speaker: dict, text: str) -> None:
-    """A post appended to the V1 chat's page, as 026 writes them (V0.2.1's narrator has no label)."""
-    (page,) = pages_of(folder, V1_CHAT)
-    envelope = json.loads(page.read_text(encoding="utf-8"))
-    posts = envelope["payload"]["posts"]
-    posts.append({"id": f"p{len(posts) + 1:06d}", "speaker": speaker, "variants": [{"text": text}], "active": 0,
-                  "audience": "unknown"})
-    page.write_text(json.dumps(envelope), encoding="utf-8")
-
-
 def test_a_migrated_v1_scene_chat_plays_on_from_its_imported_posts(tmp_path):
     folder = v1_library(tmp_path)
     assert len(pages_of(folder, V1_CHAT)) == 1
@@ -147,9 +137,8 @@ def test_a_sillytavern_chat_is_heard_by_its_imported_cast_and_not_by_a_card_atta
 
 
 def test_v1_narration_is_the_tables_and_never_an_npcs(tmp_path):
-    folder = v1_library(tmp_path)
     secret = "Unseen by Mara, Seraphine pockets the key."
-    add_v1_post(folder, {"role": "assistant"}, secret)  # V0.2.1's **Grimoire:** narrator
+    folder = v1_library(tmp_path, append_scene="**Grimoire:** " + secret)
     with Table(folder, [say("Counted."), say("The lamps.")], voices=MARA_VOICE) as table:
         runner, ana = table.runner, table.player()
         runner.seat(V1_CHAT, ANA)

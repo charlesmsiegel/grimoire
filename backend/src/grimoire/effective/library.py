@@ -18,6 +18,8 @@ from grimoire.core.entity_codec import ENTITY_SCHEMA, CodecError, definition_fro
 from grimoire.core.identity import ChatRef, InstanceRef, SourceRef
 from grimoire.core.portrayal import Explain, PortrayalError
 from grimoire.core.snapshot import EffectiveSnapshot, SelectedSource, SourceSelection
+from grimoire.history_cast import projection
+from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA
 from grimoire.store import LibraryView, RecordNotFound, StoredDefinition
 from grimoire.store.layout import classify
 
@@ -163,6 +165,7 @@ class ChatSnapshot:
     scope_etag: str | None
     snapshot: EffectiveSnapshot
     problems: tuple[str, ...] = ()
+    future_cast: dict | None = None
 
 
 def _unreadable(view: LibraryView) -> set[object]:
@@ -188,7 +191,11 @@ def chat_snapshot(view: LibraryView, chat_ref: ChatRef) -> ChatSnapshot:
     stored = view.chats.get(chat_ref)
     if stored is None:
         raise RecordNotFound(str(chat_ref))
-    chat = chat_from_payload(chat_ref, stored.record.schema, stored.record.payload)
+    future_cast = None
+    if stored.record.schema == RECOVERED_CHAT_SCHEMA:
+        chat, future_cast = projection(view, chat_ref, stored)
+    else:
+        chat = chat_from_payload(chat_ref, stored.record.schema, stored.record.payload)
     unreadable = _unreadable(view)
     problems: list[str] = []
     scope: PlayScope | None = None
@@ -213,7 +220,7 @@ def chat_snapshot(view: LibraryView, chat_ref: ChatRef) -> ChatSnapshot:
     problems += scenario_problems
     snapshot = EffectiveSnapshot(view.index, selection, decode=entity_decoder,
                                  explain=explainer(view), instances=instances)
-    return ChatSnapshot(chat, stored.etag, scope, scope_etag, snapshot, tuple(problems))
+    return ChatSnapshot(chat, stored.etag, scope, scope_etag, snapshot, tuple(problems), future_cast)
 
 
 def _instance(view: LibraryView, ref: InstanceRef, unreadable: set[object]) -> tuple[EntityInstance, str] | str:

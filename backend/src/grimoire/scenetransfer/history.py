@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 
 from grimoire.core.identity import ChatRef, InstanceRef
 from grimoire.scene import TurnRecord
-from grimoire.scene.transcript import NARRATOR, imported_speaker
+from grimoire.scene.transcript import NARRATOR, WitnessedPage, imported_speaker
 from grimoire.transcripts import MAX_LABEL, Post, Speaker, TranscriptPage, Variant
 
 #: an item's ``heard_by`` when no actor heard it (narration, a notice, a hidden post): the table's only
@@ -78,13 +78,14 @@ def page_items(chat: ChatRef, pages: Sequence[TranscriptPage], imported_cast: It
     cast = frozenset(imported_cast)
     found = []
     for page in sorted(pages, key=lambda each: each.ref.seq):
-        for post in page.posts:
+        for index, post in enumerate(page.posts):
             copied = replace(post, source={"copied_from": {"chat": str(chat), "page": page.ref.seq,
                                                            "post": post.post_id}, "source": post.source})
             voice = imported_speaker(post, names, player)
             voice = None if voice is None else _label(voice)
+            listeners = page.witnesses[index] if isinstance(page, WitnessedPage) else cast
             found.append(HistoryItem(f"page {page.ref.seq} {post.post_id}", copied,
-                                     TABLE_ONLY if voice is None else cast, voice))
+                                     TABLE_ONLY if voice is None else listeners, voice))
     return tuple(found)
 
 

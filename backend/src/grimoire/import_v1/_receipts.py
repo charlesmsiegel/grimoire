@@ -8,7 +8,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import replace
 
-from grimoire.core.identity import SourceRef
+from grimoire.core.identity import ChatRef, LegacyId, SourceRef
+from grimoire.recovered_history import HistorySource
 from grimoire.store import InvalidEnvelope, LibraryStore, RecordEnvelope, StoredDefinition
 from grimoire.store.envelope import record_document
 from grimoire.store.jsonfmt import DocumentTooLarge, MAX_FILE_BYTES, etag, is_etag, parse_segments, render, thaw
@@ -103,7 +104,8 @@ def receipt_records(receipt: RecordEnvelope) -> tuple[RecordEnvelope, ...]:
     return (*pages, index)
 
 
-def _paged_payload(store: LibraryStore, ref: SourceRef, fields: Mapping, archive: str, run: int) -> Mapping:
+def _paged_payload(lookup, root: StoredDefinition, fields: Mapping, archive: str, run: int) -> Mapping:
+    ref = root.ref
     pages = fields.get("pages")
     count, length = fields.get("page_count"), fields.get("byte_length")
     if (not isinstance(pages, (tuple, list)) or type(count) is not int or count != len(pages) or count < 1
@@ -117,9 +119,9 @@ def _paged_payload(store: LibraryStore, ref: SourceRef, fields: Mapping, archive
         if (not isinstance(descriptor, Mapping) or set(descriptor) != {"ref", "etag"}
                 or descriptor["ref"] != str(address) or not is_etag(descriptor["etag"])):
             raise unavailable()
-        stored = store.check_definition(address)
+        stored = lookup(address)
         if (not isinstance(stored, StoredDefinition) or stored.etag != descriptor["etag"]
-                or stored.envelope.extra != {"schema": PAGE_SCHEMA}):
+                or stored.envelope.owner != root.envelope.owner or stored.envelope.extra != {"schema": PAGE_SCHEMA}):
             raise unavailable()
         page = stored.envelope.payload
         if (not isinstance(page, Mapping) or page.get("archive_id") != archive or type(page.get("run")) is not int
@@ -148,14 +150,52 @@ def _paged_payload(store: LibraryStore, ref: SourceRef, fields: Mapping, archive
     return payload
 
 
-def logical_payload(store: LibraryStore, stored: StoredDefinition) -> Mapping:
+class ReceiptHistory:
+    """One archive's explicit head and physical revisions, captured by the store or its read-only view."""
+
+    def __init__(self, archive, source, entities, lookup):
+        self.owner = source.owner
+        self.root = SourceRef(f"import:{archive}", RECEIPT_KIND, RECEIPT_ENTITY)
+        self.lookup = lookup
+        if source.extra.get(MARKER) != {"archive_id": archive, "receipts": True}:
+            raise unavailable()
+        self.head = source.heads.get(f"{RECEIPT_KIND}/{RECEIPT_ENTITY}", "")
+        if not re.fullmatch(r"r[1-9][0-9]*", self.head):
+            raise unavailable()
+        self.run = int(self.head[1:])
+        runs = entities.get((RECEIPT_KIND, RECEIPT_ENTITY), ())
+        if len(runs) != self.run or self.head not in runs or any(not re.fullmatch(r"r[1-9][0-9]*", r) or int(r[1:]) > self.run for r in runs):
+            raise unavailable()
+        self.pages = {}
+        for (kind, name), revisions in entities.items():
+            if kind == PAGE_KIND:
+                match = PAGE_NAME.fullmatch(name)
+                if not match or int(match[1]) > self.run or set(revisions) != {"r1"}:
+                    raise unavailable()
+                self.pages.setdefault(int(match[1]), set()).add(int(match[2]))
+
+    def read(self, revision):
+        ref = self.root.at(revision)
+        stored = self.lookup(ref)
+        if not isinstance(stored, StoredDefinition) or stored.ref != ref or stored.envelope.owner != self.owner:
+            raise unavailable()
+        fields = resolved_payload(self.lookup, stored)
+        count = stored.envelope.payload["page_count"] if stored.envelope.extra.get("schema") == INDEX_SCHEMA else 0
+        physical = self.pages.get(fields["run"], ())
+        if len(physical) != count or any(n > count for n in physical):
+            raise unavailable()
+        return stored, fields
+
+
+def resolved_payload(lookup, stored: StoredDefinition) -> Mapping:
+    """Decode the same immutable receipt from either the active store or a captured library view."""
     archive, run = _identity(stored.ref)
     fields = stored.envelope.payload
     schema = stored.envelope.extra.get("schema")
     if not _matches(fields, archive, run):
         raise unavailable()
     if schema == INDEX_SCHEMA:
-        fields = _paged_payload(store, stored.ref, fields, archive, run)
+        fields = _paged_payload(lookup, stored, fields, archive, run)
     elif schema != RECEIPT_SCHEMA:
         raise unavailable()
     if not _matches(fields, archive, run):
@@ -165,6 +205,23 @@ def logical_payload(store: LibraryStore, stored: StoredDefinition) -> Mapping:
             or not isinstance(mapping, Mapping) or not all(isinstance(rows, (tuple, list))
             and all(isinstance(row, Mapping) for row in rows) for rows in mapping.values())):
         raise unavailable()
+    proofs = fields.get("scene_identities", {})
+    if not isinstance(proofs, Mapping):
+        raise unavailable()
+    for key, proof in proofs.items():
+        if (not isinstance(proof, Mapping) or set(proof) - {"admitted_run"} != {"campaign", "identity", "legacy_id", "sha256", "unique", "base"}
+                or "admitted_run" in proof and (type(proof["admitted_run"]) is not int or not 1 <= proof["admitted_run"] <= run)
+                or type(proof["unique"]) is not bool or not (is_etag(proof["base"]) or
+                proof["base"] is None and not proof["unique"])):
+            raise unavailable()
+        try:
+            ChatRef.parse(key)
+            legacy = LegacyId.parse(proof["legacy_id"])
+            HistorySource(archive, proof["campaign"], legacy.path, proof["sha256"], 0, proof["identity"])
+        except (ValueError, TypeError):
+            raise unavailable() from None
+        if legacy.archive_id != archive or proof["unique"] and not proof["identity"]:
+            raise unavailable()
     return fields
 
 
@@ -182,9 +239,8 @@ def read_receipt_payload(store: LibraryStore, ref: SourceRef) -> dict:
     archive, _ = _identity(ref)
     with store.read_pass():
         source = store.check_source(ref.source)
-        if isinstance(source, str) or source.manifest.extra.get(MARKER) != {"archive_id": archive, "receipts": True}:
+        if isinstance(source, str):
             raise unavailable()
-        stored = store.check_definition(ref)
-        if not isinstance(stored, StoredDefinition):
-            raise unavailable()
-        return thaw(logical_payload(store, stored))
+        receipts = ReceiptHistory(archive, source.manifest, store.source_entities(ref.source), store.check_definition)
+        _, head = receipts.read(receipts.head)
+        return thaw(head if ref.revision == receipts.head else receipts.read(ref.revision)[1])

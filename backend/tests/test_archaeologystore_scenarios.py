@@ -406,22 +406,49 @@ def v1_posts(env) -> list:
     return parse_posts(body, ["Winifred"])[0]
 
 
+def legacy_chat_without_pages(plan, scene, ordinary, desired, incomplete):
+    """The pre-Sprint-036 fixture format had a /1 chat, a receipt, and no transcript pages."""
+    from grimoire.store.layout import address_parts
+    if ordinary is None:
+        from dataclasses import replace
+        from grimoire.chats import CHAT_SCHEMA, ChatRecord, chat_to_payload
+        from grimoire.store import ScopeRecord
+        prior = ChatRecord.start(scene.ref, Launch("premise", premise=scene.label), plan.at, (), scene.label)
+        ordinary = ScopeRecord(scene.ref, CHAT_SCHEMA, chat_to_payload(replace(prior, extras=scene.extras)), plan.owner)
+    else:
+        from dataclasses import replace
+        ordinary = replace(ordinary, payload={**ordinary.payload, **scene.extras})
+    target = plan._decide("/".join(address_parts(scene.ref)), "chat", scene.legacy_id, None, ordinary, desired)
+    plan._put(target)
+    plan.scene_mapping[scene.ref] = {"cast": [str(ref) for ref in scene.cast]}
+
+
+def prior_without_pages(monkeypatch):
+    from grimoire.import_v1 import _history_publish
+    monkeypatch.setattr(_history_publish, "publish", legacy_chat_without_pages)
+
+
+def v1_pages(store):
+    from grimoire.recovered_history import history_page_from_payload
+    found = store.chat_transcript(V1_CHAT)
+    assert not found.problems
+    return tuple(history_page_from_payload(ref, stored.record.schema, stored.record.payload)
+                 for ref, stored in found.records.items())
+
+
 def test_a_v1_scene_keeps_its_exact_posts_as_a_transcript_with_provenance(env):
     result = env.plan().apply()
-    pages, problems = read_transcript(env.store, V1_CHAT)
-    assert problems == () and len(pages) == 1
+    pages = v1_pages(env.store)
+    assert len(pages) == 1
     posts = pages[0].posts
     expected = v1_posts(env)
     assert [p.text for p in posts] == [post.content for post in expected]
-    assert [(p.speaker.role, p.speaker.label) for p in posts] == [
+    assert [(p.role, p.label) for p in posts] == [
         ("user", "Winifred"), ("assistant", "Mara"), ("assistant", "Seraphine")]
-    # never matched to an actor by name, and no audience inferred
-    assert all(p.speaker.actor is None and p.audience == "unknown" for p in posts)
-    assert [p.source["v1_post_id"] for p in posts] == [post.post_id for post in expected]
+    assert [p.original_id for p in posts] == [post.post_id for post in expected]
     stored = env.store.read(V1_CHAT).record
-    chat_posts = chat_from_payload(V1_CHAT, stored.schema, stored.payload).extras["v1_import"]["posts"]
-    assert [p.source["content_sha256"] for p in posts] == [row["content_sha256"] for row in chat_posts]
-    assert pages[0].origin["format"] == "grimoire-v0.2.1-scene" and pages[0].origin["sha256"]
+    chat = chat_from_payload(V1_CHAT, stored.schema, stored.payload)
+    assert pages[0].source_sha256 == chat.extras["v1_import"]["sha256"]
     path = "/".join(("campaigns", CAMPAIGN_ID, "transcripts", V1_CHAT.chat_id, "0000000001.json"))
     assert path in result.review["writes"]
     assert tree_unchanged(env)
@@ -441,15 +468,14 @@ def test_a_rerun_finds_the_transcript_present(env):
 
 
 def test_a_chat_imported_before_036_gets_its_transcript_on_the_next_run(env, monkeypatch):
-    from grimoire.import_v1 import _plan
-    monkeypatch.setattr(_plan.ImportPlan, "_plan_transcript", lambda self, scene: None)
+    prior_without_pages(monkeypatch)
     env.plan().apply()
     assert read_transcript(env.store, V1_CHAT)[0] == ()
     monkeypatch.undo()
     review = env.plan().review()
     assert [path for path in review["writes"] if "/transcripts/" in path]
     env.plan().apply()
-    assert len(read_transcript(env.store, V1_CHAT)[0][0].posts) == 3
+    assert len(v1_pages(env.store)[0].posts) == 3
 
 
 def test_a_v1_scene_changed_since_import_keeps_its_pages_and_is_reported(env):
@@ -457,26 +483,26 @@ def test_a_v1_scene_changed_since_import_keeps_its_pages_and_is_reported(env):
     scene = env.v1 / CAMPAIGN / "scenes" / f"{SID}.md"
     scene.write_text(scene.read_text(encoding="utf-8") + '\n**Mara:** <!-- grimoire-response {"post_id": '
                      '"00000000000000000000000000000014"} -->\nThe tide is in.\n', encoding="utf-8")
-    before = read_transcript(env.store, V1_CHAT)[0]
+    before = v1_pages(env.store)
     review = env.plan(manifest=env.rescan()).review()
     pages = [path for path in review["outcomes"] if "/transcripts/" in path]
     assert {("v1_changed", path) for path in pages} <= {(row["reason"], row.get("detail")) for row in review["unresolved"]}
-    assert review["writes"] == [] and read_transcript(env.store, V1_CHAT)[0] == before
+    assert review["writes"] == [] and v1_pages(env.store) == before
 
 
-def test_a_scene_whose_posts_do_not_match_the_review_imports_without_a_transcript(env, monkeypatch):
-    from grimoire.import_v1 import _map
+def test_a_scene_whose_posts_do_not_match_the_review_is_withheld(env, monkeypatch):
+    from grimoire.import_v1 import _scene_history
 
     def altered(body, players):  # a parser that disagrees with 011's reviewed rows
         posts, preamble = parse_posts(body, players)
         posts[0].content += " (changed)"
         return posts, preamble
 
-    monkeypatch.setattr(_map, "parse_posts", altered)
+    monkeypatch.setattr(_scene_history, "parse_posts", altered)
     review = env.plan().review()
     assert "transcript_unverified" in {row["reason"] for row in review["unresolved"]}
     assert not [path for path in review["writes"] if "/transcripts/" in path]
-    assert [path for path in review["writes"] if "/chats/" in path]  # the chat itself still imports
+    assert not [path for path in review["writes"] if "/chats/" in path]  # no verified manuscript
 
 
 INSERTED = ('**Mara:** <!-- grimoire-response {"post_id": "00000000000000000000000000000010"} -->\nA bell rings.\n\n')
@@ -490,8 +516,7 @@ def insert_first_post(env) -> None:
 
 
 def test_a_chat_imported_before_036_whose_scene_changed_gets_no_transcript(env, monkeypatch):
-    from grimoire.import_v1 import _plan
-    monkeypatch.setattr(_plan.ImportPlan, "_plan_transcript", lambda self, scene: None)
+    prior_without_pages(monkeypatch)
     env.plan().apply()
     monkeypatch.undo()
     insert_first_post(env)
@@ -501,16 +526,15 @@ def test_a_chat_imported_before_036_whose_scene_changed_gets_no_transcript(env, 
 
 
 def test_a_scene_that_grows_past_a_page_boundary_writes_no_shifted_page(env, monkeypatch):
-    from grimoire.import_v1 import _plan
-    real = _plan.paginate
-    monkeypatch.setattr(_plan, "paginate", lambda posts, measure, budget: real(posts, measure, budget, max_posts=3))
+    from grimoire.import_v1 import _history_publish
+    monkeypatch.setattr(_history_publish, "MAX_POSTS_PER_PAGE", 3)
     env.plan().apply()
-    before = read_transcript(env.store, V1_CHAT)[0]
+    before = v1_pages(env.store)
     insert_first_post(env)
     plan = env.plan(manifest=env.rescan())
     assert not [path for path in plan.review()["writes"] if "/transcripts/" in path]
     plan.apply()
-    assert read_transcript(env.store, V1_CHAT)[0] == before
+    assert v1_pages(env.store) == before
 
 
 def test_a_foreign_first_page_blocks_the_whole_transcript(env, monkeypatch):
@@ -518,19 +542,16 @@ def test_a_foreign_first_page_blocks_the_whole_transcript(env, monkeypatch):
     from grimoire.core.identity import TranscriptRef
     from grimoire.store import ScopeRecord
     from grimoire.transcripts import TRANSCRIPT_SCHEMA, Post, Speaker, TranscriptPage, Variant, page_to_payload
-    real = _plan.paginate
-    monkeypatch.setattr(_plan, "paginate", lambda posts, measure, budget: real(posts, measure, budget, max_posts=2))
-    planner = _plan.ImportPlan._plan_transcript
-    monkeypatch.setattr(_plan.ImportPlan, "_plan_transcript", lambda self, scene: None)
+    prior_without_pages(monkeypatch)
     env.plan().apply()  # the chat, imported without pages
-    monkeypatch.setattr(_plan.ImportPlan, "_plan_transcript", planner)
+    monkeypatch.undo()
     ref = TranscriptRef(V1_CHAT.campaign_id, V1_CHAT.chat_id, 1)
     page = TranscriptPage(ref, (Post("p1", Speaker("user"), (Variant("someone else's"),), 0),))
     txn = env.store.transaction()
     txn.put(ScopeRecord(ref, TRANSCRIPT_SCHEMA, page_to_payload(page), owner=OWNER), None)
     txn.commit(owner_handle())
     review = env.plan().review()
-    assert "transcript_exists" in {row["reason"] for row in review["unresolved"]}
+    assert "scene_transcript_changed" in {row["reason"] for row in review["unresolved"]}
     assert not [path for path in review["writes"] if "/transcripts/" in path]  # not page 2 behind it either
 
 
@@ -539,10 +560,9 @@ def test_a_foreign_page_past_the_planned_split_blocks_the_whole_transcript(env, 
     from grimoire.core.identity import TranscriptRef
     from grimoire.store import ScopeRecord
     from grimoire.transcripts import TRANSCRIPT_SCHEMA, Post, Speaker, TranscriptPage, Variant, page_to_payload
-    planner = _plan.ImportPlan._plan_transcript
-    monkeypatch.setattr(_plan.ImportPlan, "_plan_transcript", lambda self, scene: None)
+    prior_without_pages(monkeypatch)
     env.plan().apply()  # the chat, imported without pages
-    monkeypatch.setattr(_plan.ImportPlan, "_plan_transcript", planner)
+    monkeypatch.undo()
     ref = TranscriptRef(V1_CHAT.campaign_id, V1_CHAT.chat_id, 2)  # the import plans page 1 only
     page = TranscriptPage(ref, (Post("p1", Speaker("user"), (Variant("someone else's"),), 0),))
     txn = env.store.transaction()
@@ -550,7 +570,7 @@ def test_a_foreign_page_past_the_planned_split_blocks_the_whole_transcript(env, 
     txn.commit(owner_handle())
     plan = env.plan()
     review = plan.review()
-    assert "transcript_exists" in {row["reason"] for row in review["unresolved"]}
+    assert "scene_transcript_changed" in {row["reason"] for row in review["unresolved"]}
     assert not [path for path in review["writes"] if "/transcripts/" in path]
     plan.apply()
     assert [ref.seq for ref in env.store.chat_transcript(V1_CHAT).records] == [2]
@@ -561,10 +581,9 @@ def test_a_page_added_between_plan_and_apply_makes_the_apply_stale(env, monkeypa
     from grimoire.core.identity import TranscriptRef
     from grimoire.store import ScopeRecord, StaleWrite
     from grimoire.transcripts import TRANSCRIPT_SCHEMA, Post, Speaker, TranscriptPage, Variant, page_to_payload
-    planner = _plan.ImportPlan._plan_transcript
-    monkeypatch.setattr(_plan.ImportPlan, "_plan_transcript", lambda self, scene: None)
+    prior_without_pages(monkeypatch)
     env.plan().apply()  # the chat, imported without pages
-    monkeypatch.setattr(_plan.ImportPlan, "_plan_transcript", planner)
+    monkeypatch.undo()
     plan = env.plan()
     assert [path for path in plan.review()["writes"] if "/transcripts/" in path]  # page 1 is planned
     ref = TranscriptRef(V1_CHAT.campaign_id, V1_CHAT.chat_id, 2)
@@ -583,7 +602,7 @@ def test_a_v1_scene_saved_with_crlf_line_ends_gets_its_transcript(env):
     plan = env.plan(manifest=env.rescan())
     assert "transcript_unverified" not in {row["reason"] for row in plan.review()["unresolved"]}
     plan.apply()
-    texts = [post.variants[0].text for page in read_transcript(env.store, V1_CHAT)[0] for post in page.posts]
+    texts = [post.text for page in v1_pages(env.store) for post in page.posts]
     assert texts and not any("\r" in text for text in texts)  # as V1 read it: universal newlines
 
 
@@ -595,19 +614,18 @@ def test_a_v1_post_past_the_store_limit_leaves_the_scene_without_a_transcript(en
             + "w" * (9 * 1024 * 1024) + "\n\n")
     scene.write_text(text[:at] + huge + text[at:], encoding="utf-8")
     review = env.plan(manifest=env.rescan()).review()
-    assert "too_large" in {row["reason"] for row in review["unresolved"]}
+    assert "transcript_unrepresentable" in {row["reason"] for row in review["unresolved"]}
+    assert any("/scene-file/" in path for path in review["writes"])
     assert not [path for path in review["writes"] if "/transcripts/" in path]
 
 
 
-def test_a_v1_speaker_label_past_the_limit_leaves_the_scene_without_a_transcript(env):
+def test_a_long_v1_speaker_label_round_trips_in_a_historical_page(env):
     scene = env.v1 / CAMPAIGN / "scenes" / f"{SID}.md"
     text = scene.read_text(encoding="utf-8")
     at = text.index("**Winifred:**")
     long = ("**Mara (" + "m" * 1200 + '):** <!-- grimoire-response {"post_id": "00000000000000000000000000000010"} -->\n'
             "A bell rings.\n\n")
     scene.write_text(text[:at] + long + text[at:], encoding="utf-8")
-    review = env.plan(manifest=env.rescan()).review()  # reported, not raised
-    assert "transcript_unrepresentable" in {row["reason"] for row in review["unresolved"]}
-    assert not [path for path in review["writes"] if "/transcripts/" in path]
-    assert [path for path in review["writes"] if path.endswith(f"/chats/{V1_CHAT.chat_id}.json")]  # the chat still imports
+    env.plan(manifest=env.rescan()).apply()
+    assert v1_pages(env.store)[0].posts[0].label == "Mara (" + "m" * 1200 + ")"

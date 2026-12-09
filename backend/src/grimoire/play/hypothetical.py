@@ -132,6 +132,9 @@ def imagine(runner, chat: ChatRef, by, speaker: InstanceRef, text: object,  # ty
     try:
         try:
             with span("provider", calls=len(plan.calls)):
+                if scene.future_revision is not None:
+                    with runner.store.lock:
+                        runner._check_reviewed_cast(chat, scene.future_revision)
                 outcome = runner.runtime.run_turn(meter, briefs, controls=scene.controls, scene_voices=silent,
                                                   hears=_hearing(scene, rooms))
         except Exception as error:  # the attempts are on the meter: the answer reports them, as a take would
@@ -144,7 +147,10 @@ def imagine(runner, chat: ChatRef, by, speaker: InstanceRef, text: object,  # ty
         record_calls(meter)
     if take.lines:
         try:  # 016 again, on the screened lines, against the table and its configuration as they stand now
-            runner._check_now(chat, principal, take.lines)
+            with runner.store.lock:
+                if scene.future_revision is not None:
+                    runner._check_reviewed_cast(chat, scene.future_revision)
+                runner._check_now(chat, principal, take.lines)
         except SceneRefused as refused:
             take = _held_back(take, refused.reason)
     return Hypothetical(chat, speaker, post, take, dict(scene.names))

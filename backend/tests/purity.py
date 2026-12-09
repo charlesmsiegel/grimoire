@@ -81,6 +81,9 @@ ADAPTERS = frozenset({"grimoire.adjudicationstore", "grimoire.app", "grimoire.ar
                       "grimoire.character_growth",
                       # Encounter decisions (090) write only through the owning native chat's store transaction.
                       "grimoire.encounterstore",
+                      # V1 history wire codecs and the store adapters for original bytes and cast decisions.
+                      "grimoire.recovered_history", "grimoire.history_directions",
+                      "grimoire.history_original", "grimoire.history_cast",
                       "grimoire.mysterystore",
                       "grimoire.progress", "grimoire.prompthistory",
                       "grimoire.import_v1", "grimoire.investigationstore", "grimoire.judgepanel", "grimoire.ledgers", "grimoire.library", "grimoire.mechanicsstore", "grimoire.mediaapi", "grimoire.migrate_v1",
@@ -262,7 +265,7 @@ PURE_PACKAGES = (
     # Played chat turns (035): posts, takes, labellings (029's factor and stake values), proposed effects (021's
     # proposal and endorsement values and the proposal's codec), recorded 039 intentions (039's caps and outcomes),
     # who heard what, and their codec; the runner is an adapter.
-    PurePackage("grimoire.scene", ("grimoire.scene", "grimoire.core", "grimoire.core.inference",
+    PurePackage("grimoire.scene", ("grimoire.scene", "grimoire.core", "grimoire.core.inference", "grimoire.principals",
                                    "grimoire.comms", "grimoire.generation", "grimoire.transcripts",
                                    "grimoire.adjudication", "grimoire.effects", "grimoire.goals")),
     # Read-only investigation jobs (082): actions, evidence checks, the bounded job loop and the built-in auditor.

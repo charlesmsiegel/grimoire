@@ -14,6 +14,11 @@ from collections.abc import Mapping
 from grimoire.changesets import unified
 from grimoire.core.identity import ChatRef, ImageRef, InstanceRef, PlacementRef, ScopeRef, SourceRef
 
+from grimoire.history_original import is_attachment_kind
+from grimoire.recovered_history import HISTORY_PAGE_SCHEMA
+from grimoire.store.jsonfmt import JsonError, parse_strict
+from grimoire.store.layout import classify
+
 from .proposals import MAX_SHOWN_DIFF, MAX_SHOWN_TEXT
 
 _REFS = (SourceRef, InstanceRef, ChatRef, ImageRef, PlacementRef, ScopeRef)
@@ -57,6 +62,34 @@ def _text(data: bytes | None) -> str | None:
         return None
 
 
+def _history_attachment(path: str, old: bytes | None, new: bytes) -> bool:
+    found = classify(tuple(path.split("/")))
+    if found is None:
+        return False
+    kind, ref = found
+    if kind == "definition":
+        return is_attachment_kind(ref.source, ref.kind)
+    if kind == "chat" and old is not None:
+        # A released chat may include speaker labels from comments in its scanner proof.
+        try:
+            previous = parse_strict(old)
+        except JsonError:
+            return True
+        payload = previous.get("payload") if isinstance(previous, Mapping) else None
+        proof = payload.get("v1_import") if isinstance(payload, Mapping) else None
+        return isinstance(proof, Mapping) and "posts" in proof
+    if kind != "transcript":
+        return False
+    for data in (new, old):
+        if data is not None:
+            try:
+                if parse_strict(data).get("schema") == HISTORY_PAGE_SCHEMA:
+                    return True
+            except JsonError:
+                return True
+    return False
+
+
 def file_views(preview: Mapping[str, bytes], current, diffs: Mapping[str, str] | None = None) -> list[dict]:
     """One row per written file, in path order: its exact size and sha256, its text when it is small UTF-8,
     whether it replaces a file (``action``: ``create``, ``replace``, ``unchanged`` or ``write`` when the
@@ -72,6 +105,10 @@ def file_views(preview: Mapping[str, bytes], current, diffs: Mapping[str, str] |
             old, action = None, "write"
         except Exception as error:  # noqa: BLE001 - a store refusal (a look-alike spelling) is shown, never raised
             old, action = None, f"unreadable:{type(error).__name__}"
+        if _history_attachment(path, old, new):
+            rows.append({"path": path, "action": action, "size": len(new), "sha256": hashlib.sha256(new).hexdigest(),
+                         "text": None, "diff": None, "binary": False})
+            continue
         text = _text(new)
         row = {"path": path, "action": action, "size": len(new), "sha256": hashlib.sha256(new).hexdigest(),
                "text": text, "binary": text is None and _text(new[:MAX_SHOWN_TEXT]) is None}

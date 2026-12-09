@@ -59,8 +59,11 @@ from grimoire.sync.turns import open_conflicts
 
 from .errors import ApiRefused
 from .fields import field, parse_ref
+from .steering import OPS as STEERING_OPS
+from .future_cast import OPS as CAST_OPS
 from .table import OPS as TABLE_OPS, drafts_view
 from .continuity import configure_extractor
+from . import recovered
 from .navcache import Basis, NavigationCache
 from .workspace import basis_of, workspace
 from .views import (
@@ -172,10 +175,14 @@ class TextApi:
         self._new_image = new_id
         self._lock = threading.RLock()
         self._ops: dict[str, Callable[[Mapping[str, object]], dict]] = {
+            "history.edit_direction": partial(recovered.edit_direction, self),
+            "history.page": partial(recovered.page, self), "history.original": partial(recovered.original, self),
             "library": self._library, "chats": self._chats, "chats.workspace": lambda args: workspace(self, args), "open": self._open, "continue": self._continue,
             "post": self._post, "generate": self._generate, "keep": self._keep, "pass": self._pass,
             "pause": self._pause, "resume": self._resume, "choose": self._choose, "add_art": self._add_art,
             "sync": self._sync, "resolve": self._resolve,
+            **{op: partial(run, self) for op, run in CAST_OPS.items()},
+            **{op: partial(run, self) for op, run in STEERING_OPS.items()},
             "continuity_review": self._continuity_review, **{op: partial(run, self) for op, run in TABLE_OPS.items()},
         }
 
@@ -357,9 +364,33 @@ class TextApi:
         return self._scene(self._chat(args))
 
     def _scene(self, chat: ChatRef) -> dict:
-        scene = self.runner.open(chat)
+        attachment_problem = None
+        try:
+            found = recovered.find_history(self.store, chat)
+        except recovered.AttachmentUnverified as error:
+            found = None
+            attachment_problem = {"code": error.reason, "detail": str(error)}
+        if found is not None:
+            history, current = found
+            if current.record.owner != self.owner:
+                raise ApiRefused("not_owner", "This history belongs to another owner.")
+            if current.record.schema == recovered.RECOVERED_CHAT_SCHEMA:
+                history, identity_problem = recovered.presented_history(self.store, history, current, self.runner.scenes.turns)
+                found = history, current
+                if history.future is None or identity_problem:
+                    return recovered.pending_scene(history, current.etag, identity_problem)
+        try:
+            scene = self.runner.open(chat)
+        except SceneRefused as error:
+            if found is None or current.record.schema != recovered.RECOVERED_CHAT_SCHEMA:
+                raise
+            reply = recovered.pending_scene(history, current.etag)
+            reply["problems"].append({"code": error.reason, "detail": str(error)})
+            return reply
         names = scene.names
         problems = [{"code": code, "detail": detail} for code, detail in scene.problems]
+        if attachment_problem:
+            problems.append(attachment_problem)
         label, scope, launch = None, None, None
         try:
             view = self.chats.open_chat(chat)
@@ -403,6 +434,7 @@ class TextApi:
         if scene.imported is not None:  # the whole imported chat, not the runner's 40-line prompt window
             history = [{"speaker": speaker, "text": text} for speaker, text in self._imported(chat)]
         return {
+            **({"recovered_history": recovered.summary(found[0], found[1].etag, playable=True)} if found else {}),
             "chat": str(chat), "label": label, "scope": scope, "launch": launch,
             "persona": None if scene.persona is None else {"actor": str(scene.persona),
                                                            "name": names.get(scene.persona)},

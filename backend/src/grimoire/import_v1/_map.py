@@ -15,7 +15,7 @@ import hashlib
 import json
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TypeVar
@@ -26,7 +26,8 @@ from grimoire.core.identity import (
     ChatRef, ImageRef, InstanceRef, LegacyId, OwnerRef, PlacementRef, ScopeRef, SourceRef, validate_segment, validate_source_id,
 )
 from grimoire.images import Expression, Focus, ImageModelError, Placement, slot_role, validate_placement
-from grimoire.migrate_v1 import _text, decode_v1_text, definition_candidate, parse_frontmatter, parse_posts, post_row, world_source
+from grimoire.migrate_v1 import _text, decode_v1_text, definition_candidate, parse_frontmatter, world_source
+from grimoire.recovered_history import HistoricalPost, RecoveredChat, chat_id_of
 from grimoire.store.errors import UnstorableIdentifier
 from grimoire.store.layout import address_parts, manifest_parts
 from grimoire.store.media import sniff
@@ -151,9 +152,9 @@ class Scene:
     label: str | None
     cast: list[InstanceRef]
     extras: dict
-    #: each post's exact text as V1 parses it (036), verified against 011's hashes; ``None`` when it
-    #: could not be verified (the chat is still imported, without its transcript)
-    texts: list[str] | None = None
+    history: RecoveredChat
+    historical_posts: tuple[HistoricalPost, ...]
+    original: bytes
 
 
 @dataclass
@@ -217,11 +218,6 @@ def image_id_of(v1_object_id: str) -> str:
 
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-
-
-def chat_id_of(campaign_legacy_id: str, scene_identity: str) -> str:
-    """A scene's chat id, from its campaign and the identity V1 keeps in it, so a renamed scene keeps its chat."""
-    return f"v1-{_sha(f'{campaign_legacy_id}#{scene_identity}')[:16]}"
 
 
 def _display(value: object, fallback: str) -> str:
@@ -570,17 +566,21 @@ class _Mapper:
         campaign = Campaign(row["id"], campaign_id, legacy, _display(row.get("name"), row["id"]), source)
         self.out.campaigns.append(campaign)
         if row.get("semantics") != "resolved" or status != "resolved":
-            self.unresolved(legacy, "campaign_semantics", "Actor and scene interpretations require verified parent and overlay.")
+            self.unresolved(legacy, "campaign_semantics", "Play bindings require a verified parent and campaign overlay.")
             if row.get("semantics") != "resolved":
                 for record in self.m["records"]:
                     if record["scope"] == "campaign" and record["scope_id"] == row["id"]:
                         self.unresolved(self.legacy(record["path"]), "overlay_pending", "Campaign inheritance is unverified.")
-            return
-        self.campaign_versions(campaign, row)
-        for appearance in row["appearances"]:
-            self.guarded(self.appearance, campaign, row, appearance, instances.get((row["id"], appearance["ref"])))
-        for scene in sorted(scenes.get(row["id"], ()), key=lambda s: s["order"]):
-            self.guarded(self.scene, campaign, scene)
+        else:
+            self.campaign_versions(campaign, row)
+            for appearance in row["appearances"]:
+                self.guarded(self.appearance, campaign, row, appearance, instances.get((row["id"], appearance["ref"])))
+        from ._scene_history import appearance_ledger, map_scene
+        ledger = appearance_ledger(self, row)
+        siblings = scenes.get(row["id"], ())
+        claims = Counter(scene.get("identity") for scene in siblings)
+        for scene in sorted(siblings, key=lambda s: s["order"]):
+            self.guarded(map_scene, self, campaign, row, scene, ledger, claims)
 
     def cast_source(self, campaign_id: str) -> str:
         return f"cast:{self.archive}:{campaign_id}"
@@ -675,72 +675,6 @@ class _Mapper:
                 _sha(text.replace("\r\n", "\n").replace("\r", "\n")) != version.get("v1_hash")):
             return None
         return {"legacy_id": self.legacy(path), "sha256": digest, "text": text}, path
-
-    def scene(self, campaign: Campaign, row: Mapping) -> None:
-        legacy = self.legacy(row["path"])
-        if self.skipped(legacy):
-            return
-        if row.get("authorship") != "resolved":
-            # 011 could not say who wrote its posts (unreadable, an unknown role, a malformed card)
-            self.unresolved(legacy, "scene_unresolved", str(row.get("authorship")))
-            return
-        if row.get("identity") is None:  # the chat id is the scene's V1 identity, so a rename keeps it
-            self.unresolved(legacy, "scene_no_identity")
-            return
-        if sum(1 for other in self.m["scenes"] if other.get("campaign") == row.get("campaign")
-               and other.get("identity") == row["identity"]) > 1:
-            self.unresolved(legacy, "scene_identity_duplicate", row["identity"])  # which one is the chat is unknown
-            return
-        v1 = next(r for r in self.m["campaigns"] if r["id"] == campaign.v1_id)
-        mapped = {actor.extras["v1"]["ref"] for actor in campaign.actors}
-        here = [a for a in v1["appearances"] if row["sid"] in (a.get("scenes") or ())]
-        # with a mapped player the scene has its persona: another player is only ever a second one
-        player = any(a["ref"] in mapped and a.get("role") == "player" for a in here)
-        missing = sorted(a["ref"] for a in here
-                         if a["ref"] not in mapped and (campaign.v1_id, a["ref"]) not in self.declined_appearances
-                         and not (player and a.get("role") == "player"))
-        if missing:  # a chat's cast is fixed when it starts: it waits until all of it is imported (or declined)
-            for ref in missing:
-                self.unresolved(legacy, "cast_not_imported", ref)
-            return
-        entry = self.entries.get(row["path"]) or {}
-        cast = [actor.ref for actor in campaign.actors
-                if row["sid"] in (self._scenes_of(campaign, actor) or ())]
-        posts = [{"post_id": post.get("post_id"), "index": post.get("index"), "role": post.get("role"),
-                  "speaker": post.get("speaker"), "synthetic": post.get("synthetic"),
-                  "content_sha256": post.get("content_sha256")} for post in row.get("posts", ())]
-        extras = {MARKER: {"legacy_id": legacy, "sha256": entry.get("sha256"), "sid": row["sid"],
-                           "identity": row.get("identity"), "number": row.get("number"),
-                           "title": row.get("title"), "posts": posts}}
-        label = _display(row.get("title"), row["sid"])
-        chat = ChatRef(campaign.campaign_id, chat_id_of(campaign.legacy_id, row["identity"]))
-        campaign.scenes.append(Scene(chat, legacy, label, cast, extras, self._scene_texts(legacy, row, entry)))
-
-    def _scene_texts(self, legacy: str, row: Mapping, entry: Mapping) -> list[str] | None:
-        """The scene's post texts (036), re-read and re-parsed as 011 parsed them, only if every post's index,
-        speaker, role, id and content hash match its row; otherwise ``None`` and ``transcript_unverified``."""
-        try:
-            data = self.read(row["path"])
-            if entry.get("sha256") is None or _sha(data) != entry["sha256"]:
-                raise ValueError("changed since the scan")
-            body = parse_frontmatter(decode_v1_text(data))[1]  # as 011 read it: universal newlines
-        except (ValueError, KeyError) as error:
-            self.unresolved(legacy, "transcript_unverified", type(error).__name__)
-            return None
-        players = row.get("players")
-        posts = parse_posts(body, list(players) if isinstance(players, (list, tuple)) else [])[0]
-        keys = ("index", "speaker", "role", "synthetic", "post_id", "content_sha256")
-        expected = [tuple(post.get(key) for key in keys) for post in row.get("posts", ())]
-        found = [tuple(post_row(post)[key] for key in keys) for post in posts]
-        if found != expected:
-            self.unresolved(legacy, "transcript_unverified", "posts_differ")
-            return None
-        return [post.content for post in posts]
-
-    def _scenes_of(self, campaign: Campaign, actor: Actor) -> list[str] | None:
-        row = next(r for r in self.m["campaigns"] if r["id"] == campaign.v1_id)
-        found = next((a for a in row["appearances"] if a["ref"] == actor.extras["v1"]["ref"]), None)
-        return None if found is None else found.get("scenes")
 
     # -- pictures --------------------------------------------------------------------------
     def pictures(self) -> None:

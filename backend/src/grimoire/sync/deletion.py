@@ -36,6 +36,7 @@ from grimoire.store.replica import pinned_by
 
 from . import bookkeeping, keeps as kept_record
 from .art import art_needs
+from .history import invalid_changes
 from .documents import keeps_name, syncable
 from .errors import SyncInterrupted
 
@@ -434,7 +435,7 @@ def orphaned(files: Mapping[str, bytes], blobs: Mapping[str, int], blocked: Iter
             provides = _provides(path)
             if provides is not None:
                 provided[provides[0]].add(provides[1])
-        newly = {}
+        newly = invalid_changes(files, {}, pending)
         for path in sorted(pending):
             if path in need_files:
                 newly[path] = f"{need_files[path]} still names it"

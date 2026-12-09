@@ -53,7 +53,7 @@ def test_a_scene_the_manifest_could_not_attribute_is_not_imported(env):
     manifest = env.rescan()
     assert manifest["status"] == "ready_for_review"
     review = env.plan(WITH_CAMPAIGN).review()
-    assert ("scene_unresolved", "unresolved") in reasons(review)
+    assert ("transcript_unverified", "Undecodable") in reasons(review)
     assert not any("/chats/" in path for path in review["writes"])
     assert f"{CAMPAIGN_DIR}instances/character/mara.json" in review["writes"]  # the rest still imports
 

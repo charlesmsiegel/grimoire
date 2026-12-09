@@ -22,6 +22,7 @@ from grimoire.store import LibraryStore, NameCollision, StaleWrite, StoreError, 
 from grimoire.store.layout import definition_parts, manifest_parts
 from grimoire.store.replica import CanonicalScan, pinned_by
 
+from .history import invalid_changes, uncertain_pages
 from . import bookkeeping, deletion, keeps as kept_record, knowledge as merge, session, semantic
 from .art import art_needs, art_unmet
 from .decide import archive_candidate, derive_base
@@ -158,6 +159,11 @@ def resolve(left: LibraryStore, right: LibraryStore, path: str, keep: str | None
                 resolved.append(head)
             elif ours != theirs:
                 raise ResolveRefused(f"{head} differs between the devices; resolve it first")
+    if kind != "blob":
+        desired = {done: scans[winner].files[done] for done in resolved}
+        reasons = invalid_changes(scans[receiver].files, desired, uncertain=uncertain_pages(scans[receiver]), resolving=path)
+        if reasons:
+            raise ResolveRefused(next(iter(reasons.values())))
     for done in resolved:  # every record resolve writes, head revisions included: sync's dependency rule
         if syncable(done) in ASSET_KINDS:
             continue  # art never pins a revision or names an actor (``_resolve_art`` checked its needs)
