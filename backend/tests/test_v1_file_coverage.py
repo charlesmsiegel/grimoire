@@ -11,7 +11,7 @@ from scene_fixtures import secure
 from store_helpers import OWNER
 from test_recovered_scene_import import CHAT, SCENE
 from test_v1_catalog_browser import browser, page_at, serve
-from textapi_fixtures import Device
+from textapi_fixtures import DESKTOP, Device, pair_devices, phone_library, serving
 from v1_fixture import CAMPAIGN, write
 
 
@@ -37,7 +37,12 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     finally:
         env.store.close()
     secure(folder)
-    with Device(folder) as device:
+    phone = phone_library(tmp_path / "phone")
+    pair_devices(folder, phone)
+    with Device(folder) as sender, serving(sender) as service:
+        with Device(phone, peers={DESKTOP: service.address}) as receiver:
+            assert receiver("sync", peer=DESKTOP)["status"] == "synced"
+    with Device(phone) as device:
         api = AppApi(device.api)
         page = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})
         assert page["total"] == 1
@@ -53,8 +58,8 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
         assert runtime["status"] == "pending" and "earlier-post key matching" in runtime["gates"]
         record = api.call("sources.read", {"ref": opened["ref"]})
         assert "An old agreement." in record["payload"]["entries"][0]["content"]
-    folder.joinpath(*address_parts(TranscriptRef(CHAT.campaign_id, CHAT.chat_id, 1))).unlink()
-    with Device(folder) as device:
+    phone.joinpath(*address_parts(TranscriptRef(CHAT.campaign_id, CHAT.chat_id, 1))).unlink()
+    with Device(phone) as device:
         page = AppApi(device.api).call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})
         outcomes = {use["operation"]: use["status"] for use in page["rows"][0]["uses"]}
         assert outcomes == {"read_transcript": "unavailable", "read_original": "verified"}
