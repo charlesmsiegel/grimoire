@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from shutil import copytree
 
 import pytest
@@ -28,7 +29,7 @@ def _header(old, path, key, value):
     write(old, path, text.replace("---\n", f"---\n{key}: {value}\n", 1))
 
 
-def _scene_library(tmp_path, *, binding="tide", location="jetty", scenario=False, scan_depth=None):
+def _scene_library(tmp_path, *, binding="tide", location="jetty", scenario=False, scan_depth=None, recover=False):
     env = Env(tmp_path)
     try:
         for path in (SERAPHINE_DIR, f"{CAMPAIGN}/characters/seraphine"):
@@ -60,7 +61,11 @@ def _scene_library(tmp_path, *, binding="tide", location="jetty", scenario=False
         ]:
             write(env.v1, f"{CAMPAIGN}/sheets/{subject}.json", json.dumps({"sheet_type": kind, "fields": fields}))
         env.rescan()
-        plan = env.plan()
+        if recover:
+            from test_import_v1_mapping import WITHOUT_SERAPHINE
+            plan = env.plan(replace(WITHOUT_SERAPHINE, packs=frozenset({"tide"})))
+        else:
+            plan = env.plan()
         mapping = plan.review()["mapping"]
         plan.apply()
         if scenario:
@@ -145,6 +150,82 @@ def test_global_scan_depth_zero_excludes_earlier_imported_lines(tmp_path):
         table.runner.post(chat, table.owner, '"I wait."')
         table.runner.generate(chat, table.owner, speakers=[mara])
         assert "Marker for earlier." not in table.harness.prompts()[0]
+
+
+def test_mechanics_context_is_added_to_an_already_imported_chat_without_rewriting_it(tmp_path):
+    from grimoire.import_v1.catalog import Catalog
+    from import_fixtures import ARCHIVE
+    from test_v1_rules_old_v2 import HISTORY_UPSTREAM, load_previous_client
+
+    sources = load_previous_client(tmp_path, HISTORY_UPSTREAM)
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _, chat = _scene_library(seed, scan_depth=0)
+    older = tmp_path / "older"
+    older.mkdir()
+    old = Env(older)
+    root, home, v1 = old.store.root, old.home, seed / "v1"
+    old.store.close()
+    driver = """
+import sys
+from pathlib import Path
+from grimoire.import_v1.catalog import Catalog
+from grimoire.store import LibraryStore
+from grimoire.security import Authorizer, Grant, Permission, ResourcePath
+root, source, home, archive = sys.argv[1:]
+owner = "human:owner"
+authority = Authorizer([owner])
+for name in ("sources", "campaigns", "assets"):
+    authority.add_grant(Grant(name, owner, frozenset({Permission.APPLY}), ResourcePath.parse(name), owner))
+with LibraryStore.open(Path(root)) as store:
+    catalog = Catalog(store, home=Path(home), environ={})
+    found = catalog.refresh(Path(source), archive)
+    catalog.plan(archive, found["generation"], {"whole_library": True},
+                 handle=authority.handle_for(owner, trusted=True), owner=owner).apply()
+"""
+    variables = {**os.environ, "PYTHONPATH": str(sources), "USERPROFILE": str(home)}
+    run = subprocess.run([sys.executable, "-B", "-c", driver, str(root), str(v1), str(home), ARCHIVE],
+                         cwd=tmp_path, env=variables, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr
+    secure(root)
+    with Table(root, [say("Yes."), say("Certainly.")], voices=MARA_VOICE) as table:
+        before = table.store.read(chat).etag
+        app = AppApi(TextApi(table.store, table.authority, owner=OWNER))
+        catalog = Catalog(table.store, home=home, environ={})
+        found = catalog.refresh(v1, ARCHIVE)
+        catalog.plan(ARCHIVE, found["generation"], {"whole_library": True},
+                     handle=app.api.owner_handle, owner=OWNER).apply()
+        assert table.store.read(chat).etag == before
+        v1.rename(seed / "offline")
+        table.runner.seat(chat, OWNER)
+        table.runner.post(chat, table.owner, '"I wait."')
+        table.runner.generate(chat, table.owner)
+        for prompt in table.harness.prompts():
+            assert "Marker for place." in prompt
+            assert "Marker for earlier." not in prompt
+
+
+def test_reviewed_recovered_cast_gets_the_same_scoped_rules(tmp_path):
+    from grimoire.core.authority import DIRECTOR
+    from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA
+    from scene_fixtures import MARA, WINIFRED
+    from test_recovered_future_cast import choices, control
+    from textapi_fixtures import Device
+
+    folder, chat = _scene_library(tmp_path, recover=True)
+    with Device(folder, [say("Yes.")]) as device:
+        assert device.table.store.read(chat).record.schema == RECOVERED_CHAT_SCHEMA
+        control(device, WINIFRED, OWNER)
+        control(device, MARA, DIRECTOR)
+        plan = device("history.cast_preview", chat=str(chat), bindings=choices(device))
+        device("history.cast_apply", chat=str(chat), **plan)
+        device.api.quick.continue_chat(chat, device.table.owner)
+        device.api.runner.post(chat, device.table.owner, '"I wait."')
+        device.api.runner.generate(chat, device.table.owner, speakers=[MARA])
+        [prompt] = device.prompts()
+        assert "Marker for always." in prompt
+        assert "Marker for place." in prompt
+        assert "Privately counts lanterns." in prompt
 
 
 def test_provider_rule_order_and_sheet_checks_match_tagged_context(release_sources, tmp_path):

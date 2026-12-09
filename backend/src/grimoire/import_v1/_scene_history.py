@@ -220,8 +220,7 @@ def map_scene(mapper: _Mapper, campaign: Campaign, parent, row, ledger, claims):
     locations = [part for part in header.get("location_history", "").split(",") if part]
     if locations:
         marker["current_location"] = locations[-1]
-    if campaign.mechanics_scan_depth != 8:
-        marker["mechanics_scan_depth"] = campaign.mechanics_scan_depth
+    marker["mechanics_scan_depth"] = campaign.mechanics_scan_depth
     campaign.scenes.append(Scene(chat, legacy, label, cast, {MARKER: marker}, history, historical, original,
                                  current_time=times[-1] if times else "", pcless=header.get("pcless") == "true",
                                  dismissed=dismissed,

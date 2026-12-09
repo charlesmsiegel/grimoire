@@ -6,8 +6,11 @@ from grimoire.chats.codec import chat_from_payload, scope_from_payload
 from grimoire.context.model import Origin
 from grimoire.context.pack import Candidate
 from grimoire.core.identity import SourceRef
+from grimoire.import_v1 import read_receipts
+from grimoire.import_v1._plan import receipt_source
 from grimoire.import_v1.authored_scope import campaign_authored_records
-from grimoire.store import StoreError
+from grimoire.play.historical_pages import history_record
+from grimoire.store import StoreError, StoredSource
 
 from .v1_pack import current_revision, open_pack
 from .v1_rules import rule_body
@@ -65,6 +68,22 @@ def _location(store, chat, latest, owner, director):
     return None
 
 
+def _scene_context(store, record, chat, archive, owner):
+    history = history_record(record, chat)
+    if history is not None and history.source.archive_id == archive:
+        source = store.check_source(receipt_source(archive))
+        if isinstance(source, StoredSource) and source.manifest.owner == owner:
+            pin = str(history.source.original_ref(chat))
+            context = read_receipts(store, archive).report.get("scene_mechanics", {}).get(pin)
+            if isinstance(context, Mapping):
+                return context.get("location"), context.get("scan_depth", 8)
+        return None, 8
+    origin = chat_from_payload(chat, record.schema, record.payload).extras.get("v1_import")
+    if not isinstance(origin, Mapping):
+        return None, 8
+    return origin.get("current_location"), origin.get("mechanics_scan_depth", 8)
+
+
 def scene_rules(store, scene, captured, owner, *, actor, heard, seed=None):
     """Private sheet values go only to their actor or the director. Each keyword window uses what they heard."""
     if captured.scope is None or not captured.scope.extras.get("v1_import"):
@@ -97,9 +116,7 @@ def _scene_rules(store, scene, owner, actor, heard, seed):
     record = store.read(chat).record
     if record.owner != owner:
         return ()
-    origin = chat_from_payload(chat, record.schema, record.payload).extras.get("v1_import") or {}
-    if not isinstance(origin, Mapping):
-        return ()
+    location, depth = _scene_context(store, record, chat, archive, owner)
     holders = []
     for who in scene.on_stage:
         if actor is not None and who != actor:
@@ -108,7 +125,7 @@ def _scene_rules(store, scene, owner, actor, heard, seed):
         if isinstance(source_ref, str) and source_ref.count("/") == 1:
             kind, ident = source_ref.split("/")
             holders.append((kind, ident, scene.names.get(who) or ident, who))
-    place = _location(store, chat, origin.get("current_location"), owner, actor is None)
+    place = _location(store, chat, location, owner, actor is None)
     if place and (actor is None or actor in scene.on_stage):
         holders.append(place)
 
@@ -138,7 +155,6 @@ def _scene_rules(store, scene, owner, actor, heard, seed):
             if options:
                 summaries.append((f"Available checks for {name}: " + ", ".join(label for _, label in options), sheet_origin))
 
-    depth = origin.get("mechanics_scan_depth", 8)
     recent = [line.text for line in heard[-depth:]] if type(depth) is int and depth > 0 else []
     if seed:
         recent.append(seed)

@@ -193,7 +193,8 @@ def _current_receipt(store: LibraryStore, archive_id: str) -> Receipts:
 def _report_of(fields: Mapping) -> dict:
     """The newest run's report from its receipt payload: each ``REPORT_KEYS`` list, and when it was applied."""
     report: dict = {"run": fields.get("run")}
-    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope", "reference_evidence", "scene_identities"):
+    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope",
+                "reference_evidence", "scene_identities", "scene_mechanics"):
         if key in fields:
             report[key] = thaw(fields[key])
     selection = fields.get("selection", {})
@@ -1445,6 +1446,19 @@ class ImportPlan:
         if reviewed_files:
             self._review["file_coverage"] = reviewed_files
         coverage_changed |= reviewed_files != prior_files
+        previous_mechanics = self.receipts.report.get("scene_mechanics", {})
+        scene_mechanics = dict(previous_mechanics)
+        for campaign in self.desired.campaigns:
+            for scene in campaign.scenes:
+                pin = str(scene.history.source.original_ref(scene.ref))
+                if self.scene_mapping.get(scene.ref, {}).get("original") != pin:
+                    continue
+                marker = scene.extras[MARKER]
+                scene_mechanics[pin] = {"location": marker.get("current_location"),
+                                        "scan_depth": marker["mechanics_scan_depth"]}
+        if scene_mechanics:
+            self._review["scene_mechanics"] = scene_mechanics
+            coverage_changed |= scene_mechanics != previous_mechanics
         for source, info in self.desired.sources.items():
             if not self._source_usable(source):
                 continue

@@ -18,18 +18,24 @@ from test_v1_rules_offline import _library
 
 
 UPSTREAM = "07a0a249f97eae4999f3ad99d8c8f1d5c3a41828"
+HISTORY_UPSTREAM = "2f79b2a405030ff23abc6b810784671f3ecd971c"
 
 
-def test_upstream_rules_reader_refuses_named_requests_and_cannot_rebind(tmp_path):
+def load_previous_client(tmp_path, revision=UPSTREAM):
     repo = Path(__file__).resolve().parents[2]
-    result = subprocess.run(["git", "cat-file", "-e", UPSTREAM + "^{commit}"], cwd=repo, capture_output=True)
+    result = subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"], cwd=repo, capture_output=True)
     if result.returncode and not os.environ.get("GRIMOIRE_REQUIRE_MECHANICS_ORACLE"):
         pytest.skip("requires the upstream V2 Git object")
     assert result.returncode == 0
     tree = tmp_path / "upstream"
-    archive = subprocess.check_output(["git", "archive", "--format=zip", UPSTREAM, "backend/src/grimoire"], cwd=repo)
+    archive = subprocess.check_output(["git", "archive", "--format=zip", revision, "backend/src/grimoire"], cwd=repo)
     with zipfile.ZipFile(io.BytesIO(archive)) as source:
         source.extractall(tree)
+    return tree / "backend/src"
+
+
+def test_upstream_rules_reader_refuses_named_requests_and_cannot_rebind(tmp_path):
+    sources = load_previous_client(tmp_path)
     folder, chat = _library(tmp_path)
     scope = {"scope": str(chat.scope), "audience": "director"}
     with Table(folder) as table:
@@ -66,7 +72,7 @@ with LibraryStore.open(Path(sys.argv[1])) as store:
 """
     account = tmp_path / "upstream-account"
     account.mkdir()
-    env = {**os.environ, "PYTHONPATH": str(tree / "backend/src"), "HOME": str(account), "USERPROFILE": str(account),
+    env = {**os.environ, "PYTHONPATH": str(sources), "HOME": str(account), "USERPROFILE": str(account),
            "GRIMOIRE_V2_HOME": str(account / "disposable")}
     run = subprocess.run([sys.executable, "-B", "-c", driver, str(folder), json.dumps([named, bind])],
                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=90)
