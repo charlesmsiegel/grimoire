@@ -122,6 +122,19 @@ def test_world_source_edits_a_typed_sheet_after_disconnecting_v1(tmp_path, brows
         with page.expect_download() as downloading:
             page.get_by_role("button", name="Download original sheet").click()
         assert downloading.value.path().read_bytes() == raw
+        page.get_by_role("button", name="Change rules pack").click()
+        page.get_by_label("Rules pack", exact=True).select_option("none")
+        page.get_by_role("button", name="Review rules change").click()
+        expect(page.get_by_role("link", name="Open bound rules pack")).to_be_visible()
+        page.get_by_role("button", name="Apply rules change").click()
+        expect(page.get_by_text("Mechanics disabled for this scope.", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Change rules pack").click()
+        select = page.get_by_label("Rules pack", exact=True)
+        candidate = select.locator("option").filter(has_text="Signal").get_attribute("value")
+        select.select_option(candidate)
+        page.get_by_role("button", name="Review rules change").click()
+        page.get_by_role("button", name="Apply rules change").click()
+        expect(page.get_by_role("link", name="Open bound rules pack")).to_be_visible()
         page.close()
 
 

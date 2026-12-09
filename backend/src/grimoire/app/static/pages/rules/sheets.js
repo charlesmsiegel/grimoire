@@ -14,7 +14,7 @@ export async function showSheets(root, ctx, scope) {
     root.append(ui.notice(ui.errorText(error), { kind: "bad" }));
     return;
   }
-  if (!listing.binding && !listing.sheets.length) return;
+  if (!listing.binding && !listing.sheets.length && !listing.can_bind) return;
   const title = "Rules sheets";
   const body = ui.el("div", { class: "g-stack" });
   const links = ui.el("div", { class: "g-row" });
@@ -27,6 +27,35 @@ export async function showSheets(root, ctx, scope) {
     if (binding.errors?.length) card.append(ui.notice(binding.errors.join("\n"), { kind: "bad" }));
     card.append(ui.el("p", {}, binding.requested && binding.requested !== "none"
       ? "Unavailable rules pack: " + binding.requested : "Mechanics disabled for this scope."));
+  }
+  if (listing.can_bind && ctx.has("rules.binding_plan") && ctx.has("rules.set_binding")) {
+    const editor = ui.el("div", { class: "g-stack" });
+    card.append(ui.button("Change rules pack", () => ctx.act(async () => {
+      const { packs } = await ctx.api("rules.binding_options", params);
+      const options = [{ value: "none", label: "Disable mechanics" }];
+      if (scope.startsWith("campaign:")) options.unshift({ value: "inherit", label: "Use world default" });
+      for (const pack of packs.filter(item => !item.problem)) {
+        options.push({ value: pack.ref, label: pack.name + " (" + pack.ref.split("@").at(-1) + ")" });
+      }
+      const review = ui.el("div", { class: "g-stack", "aria-live": "polite" });
+      const choice = ui.choice("Rules pack", options, { value: binding?.setting === "explicit" ? binding.pack : binding?.setting,
+        onchange: () => review.replaceChildren() });
+      editor.replaceChildren(choice.node, ui.button("Review rules change", () => ctx.act(async () => {
+        const value = choice.value;
+        const explicit = !["none", "inherit"].includes(value);
+        const requested = { ...params, setting: explicit ? "explicit" : value, pack: explicit ? value : null };
+        const plan = await ctx.api("rules.binding_plan", requested);
+        review.replaceChildren(ui.el("p", {}, "Effective pack: " + (plan.pack || "none")),
+          ui.el("ul", {}, plan.scopes.map(name => ui.el("li", {}, name))),
+          ui.el("p", {}, plan.sheets.length + " sheets will use this selection."),
+          ui.button("Apply rules change", () => ctx.act(async () => {
+            await ctx.api("rules.set_binding", { ...requested, review: plan.review });
+            const refreshed = ui.el("div", {});
+            card.replaceWith(refreshed);
+            await showSheets(refreshed, ctx, scope);
+          })));
+      })), review);
+    })), editor);
   }
   let selected = 0;
   for (const row of listing.sheets) {

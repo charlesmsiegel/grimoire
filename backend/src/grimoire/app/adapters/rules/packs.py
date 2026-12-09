@@ -8,10 +8,12 @@ from grimoire.store import StoreError
 from grimoire.textapi import ApiRefused
 
 
-def available(ctx):
+def available(ctx, *, source_id=None):
     rows = []
     with ctx.store.read_pass():
         for source in ctx.store.source_facts().prints:
+            if source_id is not None and source != source_id:
+                continue
             if not source.startswith("import:") or not source.endswith(":mechanics"):
                 continue
             stored = ctx.store.check_source(source)

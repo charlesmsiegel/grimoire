@@ -26,6 +26,9 @@ from .rolls import OPS as ROLL_OPS
 from .rolls import configure
 
 ADAPTER = Adapter("rules", owner="116", ops={**MODULE_OPS, **ROLL_OPS,
+                  "binding_options": lambda ctx, args: scoped_sheet(ctx, args, "binding_options"),
+                  "binding_plan": lambda ctx, args: scoped_sheet(ctx, args, "binding_plan"),
+                  "set_binding": lambda ctx, args: scoped_sheet(ctx, args, "set_binding"),
                   "sheet_change_plan": lambda ctx, args: scoped_sheet(ctx, args, "change_plan"),
                   "sheet_change": lambda ctx, args: scoped_sheet(ctx, args, "change"),
                   "scope_sheets": lambda ctx, args: scoped_sheet(ctx, args, "list"),

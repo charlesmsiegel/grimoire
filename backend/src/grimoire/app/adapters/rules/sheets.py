@@ -2,9 +2,11 @@
 import base64
 
 from grimoire.core.identity import InstanceRef, SourceRef
-from grimoire.mechanicsstore.v1_sheets import change_sheet, edit_sheet, read_sheet, scope_sheets
+from grimoire.mechanicsstore.v1_binding import change_binding
+from grimoire.mechanicsstore.v1_sheets import _scope_marker, binding_ref, change_sheet, edit_sheet, read_sheet, scope_sheets
 from grimoire.store import StoreError
 from grimoire.textapi import ApiRefused
+from .packs import available
 
 
 def scoped_sheet(ctx, args, operation):
@@ -12,6 +14,16 @@ def scoped_sheet(ctx, args, operation):
     if not isinstance(scope, str) or args.get("audience") != "director":
         raise ApiRefused("sheet_unavailable", "Open the director's sheet editor for this scope.")
     try:
+        if operation == "binding_options":
+            with ctx.store.read_pass():
+                owner, marker = _scope_marker(ctx.store, scope)
+                if owner != ctx.owner or not marker or not marker.get("archive_id"):
+                    raise ValueError("Open a scope belonging to this import.")
+                source = binding_ref(marker["archive_id"], scope).source
+                return {"packs": available(ctx, source_id=source)}
+        if operation in ("binding_plan", "set_binding"):
+            return change_binding(ctx.store, ctx.handle, scope, args.get("setting"), args.get("pack"),
+                                  owner=ctx.owner, commit=operation == "set_binding", review=args.get("review"))
         if operation == "list":
             return scope_sheets(ctx.store, scope, owner=ctx.owner)
         ref = SourceRef.parse(args.get("ref"))

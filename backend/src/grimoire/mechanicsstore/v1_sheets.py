@@ -98,7 +98,7 @@ def scope_sheets(store, scope, *, owner):
                 rows.append({"ref": str(ref), "kind": data["kind"], "holder": data["holder"],
                              "actor": next(iter(holders)) if len(holders) == 1 else None,
                              "module": data["module_scope"], "path": data["path"]})
-        return {"binding": active, "sheets": rows}
+        return {"binding": active, "sheets": rows, "can_bind": True}
 
 
 def resolve_binding(store, archive, scope, *, owner, cache=None):
