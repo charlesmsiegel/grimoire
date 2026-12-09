@@ -18,6 +18,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import TypeVar
 
 from grimoire.core.entity import EntityDefinition
@@ -176,6 +177,7 @@ class Campaign:
     world: str | None  # V2 source id, if bound
     actors: list[Actor] = field(default_factory=list)
     scenes: list[Scene] = field(default_factory=list)
+    mechanics_scan_depth: int = 8
 
 
 @dataclass
@@ -579,6 +581,20 @@ class _Mapper:
         from ._authored_overlay import map_overlays
         map_overlays(self)
 
+    @cached_property
+    def global_scan_depth(self) -> int:
+        """The released keyword window. Only this one count is copied from the verified config."""
+        config = self.entries.get("config.md")
+        if config:
+            try:
+                raw = self.read("config.md")
+                if _sha(raw) == config["sha256"]:
+                    meta, _ = parse_frontmatter(decode_v1_text(raw))
+                    return max(0, int(meta.get("context_scan_depth", "8").strip()))
+            except (KeyError, ValueError):
+                pass
+        return 8
+
     def campaign(self, row: Mapping, instances: Mapping, scenes: Mapping) -> None:
         campaign_id = self.sel.campaigns.get(row["id"])
         if campaign_id is None:
@@ -602,6 +618,11 @@ class _Mapper:
             self.unresolved(legacy, "campaign_world", "its world is not resolved or not imported")
             return
         campaign = Campaign(row["id"], campaign_id, legacy, _display(row.get("name"), row["id"]), source)
+        override = parse_frontmatter(decode_v1_text(data))[0].get("context_scan_depth", "")
+        if re.fullmatch(r"[0-9]{1,10}", override) and int(override) <= 2147483647:
+            campaign.mechanics_scan_depth = int(override)
+        else:
+            campaign.mechanics_scan_depth = self.global_scan_depth
         self.out.campaigns.append(campaign)
         if row.get("semantics") != "resolved" or status != "resolved":
             self.unresolved(legacy, "campaign_semantics", "Play bindings require a verified parent and campaign overlay.")

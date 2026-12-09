@@ -293,7 +293,7 @@ def _prepare(snapshot: object, knowledge: object, actor: object, as_of: object, 
 def _build(snapshot: EffectiveSnapshot, knowledge: Knowledge, actor: InstanceRef, held: ActorKnowledge,
            cast: tuple[InstanceRef, ...], excluded: frozenset[str], *, as_of: int, budget: Budget, scene_text: str,
            claims: ClaimSet | None, readers: Mapping[str, EntryReader], unpack: Unpack | None, count: TokenCounter,
-           literal_seed: str | None = None,
+           literal_seed: str | None = None, mechanics: tuple[Candidate, ...] = (),
            measurement: str, controller: str | None = None, notes: tuple[str, ...] = (),
            memory: MemoryDossier | None = None) -> ContextPack:
     """The pack over ``held``: the one projection its memory shows, ranks and triggers lore from.
@@ -311,6 +311,7 @@ def _build(snapshot: EffectiveSnapshot, knowledge: Knowledge, actor: InstanceRef
     scene = SceneWords([scene_text, *_perceived(shown), *remembered], literal_text=literal_seed)
     found, untriggered, problems = lore(snapshot, scene, readers, unpack, ACTOR_AUDIENCES)
     candidates += found
+    candidates.extend(mechanics)
     items, omitted = pack(candidates, budget, count)
     if not items or items[0].origin.kind != "identity":
         raise _fail("the budget cannot hold even the actor's name", "budget_too_small")
@@ -324,7 +325,7 @@ def _build(snapshot: EffectiveSnapshot, knowledge: Knowledge, actor: InstanceRef
 
 def pack_actor_context(snapshot: EffectiveSnapshot, knowledge: Knowledge, actor: InstanceRef, *, as_of: int,
                        budget: Budget, present: Iterable[InstanceRef] = (), scene_text: str = "",
-                       literal_seed: str | None = None,
+                       literal_seed: str | None = None, mechanics: tuple[Candidate, ...] = (),
                        claims: ClaimSet | None = None, readers: Mapping[str, EntryReader] | None = None,
                        unpack: Unpack | None = None, count: TokenCounter = estimate_tokens,
                        measurement: str = "estimated",
@@ -363,7 +364,7 @@ def pack_actor_context(snapshot: EffectiveSnapshot, knowledge: Knowledge, actor:
                                        unpack, count, measurement, claims, exclude_sections)
     held = actor_knowledge(knowledge, actor, as_of=as_of)
     return _build(snapshot, knowledge, actor, held, cast, excluded, as_of=as_of, budget=budget, scene_text=scene_text,
-                  literal_seed=literal_seed,
+                  literal_seed=literal_seed, mechanics=mechanics,
                   claims=claims, readers=readers, unpack=unpack, count=count, measurement=measurement, memory=memory)
 
 

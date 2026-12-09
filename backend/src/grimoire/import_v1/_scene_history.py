@@ -217,6 +217,11 @@ def map_scene(mapper: _Mapper, campaign: Campaign, parent, row, ledger, claims):
     response_players = sorted(players) if has_responses and not uncertain else None
     stage_tokens = {post.index: post.stage_token for post in parsed if post.with_stage_token}
     stage_location = next((value for value in reversed(header.get("location_history", "").split(",")) if value), None)
+    locations = [part for part in header.get("location_history", "").split(",") if part]
+    if locations:
+        marker["current_location"] = locations[-1]
+    if campaign.mechanics_scan_depth != 8:
+        marker["mechanics_scan_depth"] = campaign.mechanics_scan_depth
     campaign.scenes.append(Scene(chat, legacy, label, cast, {MARKER: marker}, history, historical, original,
                                  current_time=times[-1] if times else "", pcless=header.get("pcless") == "true",
                                  dismissed=dismissed,

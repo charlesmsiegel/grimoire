@@ -158,7 +158,7 @@ def read_sheet(store, ref, *, owner, cache=None):
                 "field_definitions": fields, "defaults": defaults, "ref": str(ref), "path": path, "scope": data["scope"], "kind": data["kind"], "holder": data["holder"],
                 "pack": data["pack"], "sheet": effective, "current": raw, "original": original}
 
-def authorize_actor_sheet(store, pin, actor, *, owner, cache=None):
+def authorize_actor_sheet(store, pin, actor, *, owner, cache=None, allow_invalid=False):
     """A matching name is insufficient. Verify the campaign's source, actual instance and original receipt."""
     from grimoire.import_v1 import read_receipts
 
@@ -187,7 +187,7 @@ def authorize_actor_sheet(store, pin, actor, *, owner, cache=None):
         if isinstance(found, str) or found.envelope.owner != owner:
             raise ValueError("the verified holder definition is unavailable")
         bind = resolve_binding(store, archive, data["scope"], owner=owner, cache=cache)
-        if not detail["pack"] or bind["pack"] != detail["pack"] or detail["sheet"]["errors"]:
+        if not detail["pack"] or bind["pack"] != detail["pack"] or (detail["sheet"]["errors"] and not allow_invalid):
             raise ValueError("no valid sheet and bound pack for this holder")
         return detail
 

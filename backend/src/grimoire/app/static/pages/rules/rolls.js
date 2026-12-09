@@ -49,10 +49,10 @@ export async function mountRolls(root, ctx, campaign) {
   const cards = el("div", { class: "rules-cards" });
   root.append(cards);
   if (audience === "director") await showSheets(root, ctx, "campaign:" + campaign);
-  const listCard = card(ui, "Recorded rolls");
-  const rollCard = card(ui, "Roll a check");
-  cards.append(rollCard, listCard);
   let state = await ctx.api("rules.rolls", { campaign, chat: chat || undefined, audience });
+  const listCard = card(ui, "Recorded rolls");
+  const rollCard = card(ui, state.campaign_mechanics ? "Freeform roll" : "Roll a check");
+  cards.append(rollCard, listCard);
   const native = el("section", { class: "g-stack" });
   root.append(native);
   const drawList = () => {
@@ -64,7 +64,14 @@ export async function mountRolls(root, ctx, campaign) {
     drawList();
   };
   drawList();
-  showRoller(rollCard, ctx, { campaign, chat, audience, complete: listing.complete }, state, reread);
+  const openRoller = () => showRoller(rollCard, ctx, { campaign, chat, audience, complete: listing.complete }, state, reread);
+  if (state.campaign_mechanics) {
+    const button = ui.button("Use freeform dice", () => {
+      button.remove();
+      openRoller();
+    });
+    rollCard.append(el("p", {}, "Choose a reference profile for this roll."), button);
+  } else openRoller();
 }
 
 function rollItem(ctx, roll) {
@@ -96,7 +103,7 @@ function showRoller(node, ctx, where, state, reread) {
   const { ui } = ctx;
   const { el } = ui;
   const { chat, audience, campaign } = where;
-  node.append(ui.unavailable("A ruleset pinned for this campaign", state.module_note));
+  if (!state.campaign_mechanics) node.append(ui.unavailable("A ruleset pinned for this campaign", state.module_note));
   if (!chat) {
     node.append(ui.empty(where.complete ? "This campaign has no chat in this library, so no one to roll for." : "None of this campaign's chats is among the most recent ones listed."));
     return;
@@ -178,7 +185,7 @@ function showRoller(node, ctx, where, state, reread) {
       const sent = JSON.stringify([actor, family, values]);
       if (!attempt || attempt.key !== sent) attempt = { key: sent, id: newRequestId() };
       const turn = gate.next();
-      const args = { campaign, chat, audience, actor, family, request_id: attempt.id, action: values.action, text: values.text };
+      const args = { campaign, chat, audience, actor, family, mode: "freeform", request_id: attempt.id, action: values.action, text: values.text };
       ctx.act(async () => {
         const answer = await ctx.api("rules.roll_plan", args);
         if (!gate.current(turn)) return true;

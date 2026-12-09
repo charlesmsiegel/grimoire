@@ -120,6 +120,21 @@ const ROLLS = { campaign: "c1", chat: CHAT, audience: "table", rolls: [], profil
   module_note: "Not pinned.", unavailable: [],
   actors: [{ actor: "campaign:c1/character/anya", name: "Anya Rook", role: "player" }] };
 
+test("an explicit mechanics-off campaign opens the reference roller only on request", async () => {
+  const root = ui.el("div", {});
+  const ctx = context(["c1"], { chat: CHAT }, async (op) => {
+    if (op === "rules.authoring") return AUTHORING;
+    if (op === "campaign.chats") return { complete: true, campaigns: [{ campaign: "c1", chats: [{ chat: CHAT }] }] };
+    if (op === "rules.rolls") return { ...ROLLS, campaign_mechanics: { setting: "none", pack: null } };
+    throw new Error("unexpected " + op);
+  });
+  await page.mount(root, ctx);
+  assert.ok(root.textContent.includes("Mechanics are off for this campaign."));
+  assert.ok(!root.textContent.includes("Fill in the example"));
+  button(root, "Use freeform dice").click();
+  assert.ok(root.textContent.includes("Fill in the example"));
+});
+
 test("a roll reviewed again with the same values keeps its request id; a changed one is a new request", async () => {
   const asked = [];
   const root = ui.el("div", {});

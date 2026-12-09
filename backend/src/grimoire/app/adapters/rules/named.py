@@ -13,6 +13,7 @@ from grimoire.core.identity import SourceRef
 from grimoire.mechanics.v1 import dice, outcomes
 from grimoire.mechanicsstore.v1_pack import _hash_json, _read, _record, stage_revision
 from grimoire.mechanicsstore.v1_rules import check_inputs
+from grimoire.mechanicsstore.v1_scene import eligible_checks
 from grimoire.mechanicsstore.v1_sheets import authorize_actor_sheet, binding_ref, compiled_rules, resolve_binding, sheet_ref
 from grimoire.store import StoreError
 from grimoire.store.jsonfmt import thaw
@@ -27,12 +28,13 @@ _MAX_REVIEWS = 256
 
 def campaign_checks(ctx, campaign, scene, audience):
     """List only the sheeted actors eligible to roll in this view, plus results its reader owns."""
-    answer = {"named_checks": [], "named_rolls": [], "rules_problems": []}
+    answer = {"named_checks": [], "named_rolls": [], "rules_problems": [], "campaign_mechanics": None}
     try:
         record = ctx.store.read(campaign).record
         marker = scope_from_payload(campaign, record.schema, record.payload).extras.get("v1_import")
         if not marker or record.owner != ctx.owner:
             return answer
+        answer["campaign_mechanics"] = {"setting": "unavailable", "pack": None}
         archive = marker["archive_id"]
         stored = ctx.store.check_source(f"import:{archive}:mechanics")
         if isinstance(stored, str):
@@ -49,18 +51,19 @@ def campaign_checks(ctx, campaign, scene, audience):
                 continue
             if audience == "director" or roll["backing"] and roll["backing"]["by"] == ctx.owner:
                 answer["named_rolls"].append(thaw(roll))
-        if scene is None:
-            return answer
         binding = binding_ref(archive, str(campaign))
         if f"{binding.kind}/{binding.entity_id}" not in manifest.heads:
             return answer
         cache = {}
         current = resolve_binding(ctx.store, archive, str(campaign), owner=ctx.owner, cache=cache)
+        answer["campaign_mechanics"] = {"setting": current["setting"], "pack": current["pack"]}
+        if scene is None:
+            return answer
         if not current["pack"]:
             answer["rules_problems"].extend(current.get("errors", ()))
             return answer
         rules = compiled_rules(ctx.store, current["pack"], ctx.owner, cache)
-        for actor in scene.cast:
+        for actor in scene.on_stage:
             controller = scene.controller(actor)
             if controller != ctx.owner and not (controller == DIRECTOR and audience == "director"):
                 continue
@@ -79,9 +82,7 @@ def campaign_checks(ctx, campaign, scene, audience):
             except (ValueError, KeyError, StoreError) as error:
                 answer["rules_problems"].append(str(error))
                 continue
-            groups = set(rules["sheets"]["sheet_types"][sheet["sheet_type"]].get("groups", ()))
-            checks = [[name, check.get("label", name)] for name, check in rules["checks"].items()
-                      if name != "_defaults" and set(check.get("requires", ())) <= groups]
+            checks = eligible_checks(rules, sheet)
             if checks:
                 answer["named_checks"].append({"actor": str(actor), "name": scene.names.get(actor) or holder,
                                                "sheet": str(pin), "yours": controller == ctx.owner, "checks": checks})
@@ -117,7 +118,7 @@ def _receipt(ctx, base):
 
 def _intent(ctx, args, chat, actor, pin):
     scene = hub_of(ctx).runner.open(chat)
-    if actor not in scene.cast:
+    if actor not in scene.on_stage:
         raise ValueError("the requested actor is outside this scene")
     controller = scene.controller(actor)
     audience = audience_of(args)

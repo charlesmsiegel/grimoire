@@ -3,6 +3,12 @@ import { newRequestId } from "./logic.js";
 export function namedChecks(root, ctx, state) {
   const { ui } = ctx;
   const parts = [];
+  if (state.campaign_mechanics) {
+    const binding = state.campaign_mechanics;
+    parts.push(ui.el("h2", { class: "g-heading" }, "Campaign mechanics"),
+      ui.el("p", {}, binding.pack ? "Bound module " + binding.pack :
+        binding.setting === "none" ? "Mechanics are off for this campaign." : "No active campaign module."));
+  }
   const results = state.named_rolls || [];
   if (results.length) {
     parts.push(ui.el("h2", { class: "g-heading" }, "Imported check results"), ui.el("ul", {}, results.map(roll =>

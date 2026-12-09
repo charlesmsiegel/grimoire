@@ -38,6 +38,7 @@ from threading import Lock
 from grimoire.adjudication.model import PROSE_MAX
 from grimoire.app.adapter import AdapterContext, Handler
 from grimoire.campaignapi import parse
+from grimoire.chats.codec import scope_from_payload
 from grimoire.core import DIRECTOR
 from grimoire.core.authority import PlayerContribution
 from grimoire.core.identity import ChatRef, InstanceRef
@@ -133,7 +134,7 @@ def roll_view(roll: RecordedRoll, owner: str, names: Mapping[InstanceRef, str]) 
     binding = request.binding
     contribution = roll.contribution
     resolution = roll.resolution()
-    return {"attempt": roll.attempt_id, "request": request.request_id, "actor": str(request.actor),
+    return {"mode": "freeform", "attempt": roll.attempt_id, "request": request.request_id, "actor": str(request.actor),
             "name": names.get(request.actor), "family": binding.family, "edition": binding.edition,
             "module": str(request.module.ref), "action": _fields(request.action),
             "dice": list(dice_for(request.action)), "faces": list(roll.faces), "result": _fields(roll.result),
@@ -211,6 +212,12 @@ def _request(ctx: AdapterContext, args: Mapping[str, object], *, reviewing: bool
     campaign = campaign_of(args)
     chat: ChatRef = chat_of(args, campaign)
     audience = audience_of(args)
+    mode = args.get("mode")
+    if mode != "freeform":
+        declaration = ctx.store.read(campaign).record
+        imported = scope_from_payload(campaign, declaration.schema, declaration.payload).extras.get("v1_import")
+        if imported or mode is not None:
+            raise ApiRefused("freeform_required", "Choose a campaign check or explicitly request a freeform roll.")
     scene = hub_of(ctx).runner.open(chat)
     actor = parse.actor_of(args.get("actor"), "actor", campaign.campaign_id)
     if actor not in scene.cast:
@@ -302,7 +309,7 @@ def _roll_plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
         if roll.attempt_id != attempt and roll.request.actor == request.actor and roll.contribution is not None
         and roll.contribution.scene_id == contribution.scene_id and roll.contribution.turn_id == contribution.turn_id
         and (audience == "director" or _whose(roll, ctx.owner) == "you")]
-    return {"plan": {"chat": str(chat), "audience": audience, "attempt": attempt_for(request, contribution),
+    return {"plan": {"mode": "freeform", "chat": str(chat), "audience": audience, "attempt": attempt_for(request, contribution),
                      "request": request.request_id, "actor": str(request.actor), "name": scene.names.get(request.actor),
                      "family": request.binding.family, "edition": request.binding.edition,
                      "module": str(request.module.ref), "action": _fields(request.action),
