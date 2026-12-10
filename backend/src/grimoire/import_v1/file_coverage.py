@@ -16,7 +16,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
     selected_campaigns = set(selection.campaigns)
     scene_paths = {row["path"] for row in manifest["scenes"] if row["campaign"] in selected_campaigns}
-    authored = {LegacyId.parse(row["legacy_id"]).path: row["ref"] for row in mapping["records"]}
+    authored = {LegacyId.parse(row["legacy_id"]).path: row["ref"] for row in mapping.get("records", ())}
     chosen = {"world": selection.worlds, "campaign": selected_campaigns}
     authored_paths = {row["path"] for row in manifest["records"] if row["scope_id"] in chosen.get(row["scope"], ())}
     pending = defaultdict(set)
