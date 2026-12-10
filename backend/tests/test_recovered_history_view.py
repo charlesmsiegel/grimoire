@@ -109,8 +109,9 @@ def test_owner_edits_synced_direction_and_reopens_unchanged_original_on_both_dev
 
 def test_original_of_previously_edited_chat_opens_via_its_receipt(tmp_path, monkeypatch):
     from dataclasses import replace
+    from grimoire.app.appapi import AppApi
     from image_fixtures import handle
-    from import_fixtures import Env
+    from import_fixtures import ARCHIVE, Env
     from scene_fixtures import V1_CHAT, secure
     from test_archaeologystore_scenarios import prior_without_pages
     from test_import_v1_mapping import WITHOUT_SERAPHINE
@@ -137,6 +138,11 @@ def test_original_of_previously_edited_chat_opens_via_its_receipt(tmp_path, monk
         result = screen("history.original", chat=str(V1_CHAT), page=1)
         assert base64.b64decode(result["data"]) == original
         assert result["sha256"] == sha256(original).hexdigest()
+        coverage = AppApi(screen.api).call("imports.v1_file_coverage", {
+            "archive_id": ARCHIVE, "path": f"{CAMPAIGN}/scenes/{SID}.md",
+        })
+        statuses = {use["operation"]: use["status"] for use in coverage["rows"][0]["uses"]}
+        assert statuses == {"read_transcript": "pending", "read_original": "verified"}
         assert not screen.prompts()
 
 

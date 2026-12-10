@@ -148,7 +148,7 @@ def _report_original(plan, scene, record, reason):
     if targets is not None:
         for item in targets:
             plan._put(item)
-        plan.scene_mapping[scene.ref] = _mapping(scene.history, record, reason)
+        plan.scene_mapping[scene.ref] = {**_mapping(scene.history, record, reason), "transcript_unavailable": reason}
         plan._unresolve(scene.legacy_id, reason, str(pin))
 
 

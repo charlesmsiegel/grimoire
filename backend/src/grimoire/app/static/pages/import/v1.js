@@ -26,6 +26,33 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     if (!value) archive.input.focus();
     return value;
   }
+  function fileEvidence(args) {
+    const entries = el("ul", {});
+    const progress = el("p", { role: "status" });
+    let offset = 0;
+    const next = button("Load file coverage", async () => {
+      if (offset === null) return;
+      const page = await ctx.api("imports.v1_file_coverage", { ...args, offset });
+      for (const row of page.rows) {
+        entries.append(el("li", {}, el("strong", {}, row.path),
+          el("p", { class: "g-muted" }, row.sha256 || "Digest unavailable"),
+          el("ul", {}, row.uses.map(use => el("li", {},
+            use.operation.replaceAll("_", " ") + " (" + use.status +
+            (use.reason ? ", " + use.reason.replaceAll("_", " ") : "") + ")")))));
+      }
+      offset = page.next_offset;
+      progress.textContent = page.total ? entries.children.length + " of " + page.total + " files"
+        : "No file coverage recorded for this import.";
+      next.textContent = "Load more file coverage";
+      next.hidden = offset === null;
+    });
+    return el("details", {}, el("summary", {}, "File coverage"), progress, entries, next);
+  }
+  function reportView(receipt) {
+    const report = receiptReport(receipt);
+    if (report) report.append(fileEvidence({ archive_id: receipt.archive_id, run: receipt.runs }));
+    return report;
+  }
   function providerPanel(found) {
     const policy = check("Include saved keys on this device");
     policy.input.checked = true;
@@ -128,6 +155,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
         summary: facts([["Archive", found.archive_id], ["Outcomes", r.outcome_counts], ["Model calls", r.provider_calls]]),
         notes: present(...dependencies,
           rows("Portrayal guidance", r.mapping?.portrayal_sidecars, portrayalFile),
+          r.file_coverage_total && proposal.proposal
+            ? fileEvidence({ archive_id: found.archive_id, proposal: proposal.proposal }) : null,
           rows("Mapped authored records", r.authored_records, row => row.legacy_id + " → " + row.ref),
           rows("Authored records with pending play behavior", r.authored_play_pending, pendingPlay),
           rows("Authored records with pending artwork", r.authored_art_pending, row => row.legacy_id),
@@ -135,7 +164,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
           rows("Flagged", r.flags), rows("Not carried over", r.losses), rows("Findings for this selection", r.findings)),
       }, async () => {
         const receipt = await ctx.api("imports.v1_receipts", { archive_id: found.archive_id });
-        if (version === sequence) out.append(...present(receiptReport(receipt)));
+        const report = reportView(receipt);
+        if (version === sequence && report) out.append(report);
       }));
     }
     whole.input.addEventListener("change", syncChoices);
@@ -185,7 +215,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     if (!id) return;
     const version = ++sequence;
     const receipt = await ctx.api("imports.v1_receipts", { archive_id: id });
-    if (version === sequence) show(receiptReport(receipt) || step("No import yet", el("p", {}, "No completed import for " + id + ".")));
+    if (version === sequence) show(reportView(receipt) ||
+      step("No import yet", el("p", {}, "No completed import for " + id + ".")));
   }
   return [ui.card({ tag: "section", label: "V1 library" }, lastImport, archive.node, button("Open saved inventory", open),
     source.node, scan, button("Show the last import report", report))];
