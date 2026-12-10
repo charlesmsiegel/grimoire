@@ -4,7 +4,10 @@ from collections.abc import Mapping
 import json
 import re
 
-from grimoire.core.identity import LegacyId, SourceRef
+from grimoire.core import DIRECTOR
+from grimoire.core.identity import InstanceRef, LegacyId, SourceRef
+from grimoire.memory import PLAY_COLLECTION
+from grimoire.play.scene import NOW
 from grimoire.store import StoredDefinition
 from grimoire.textapi import ApiRefused
 
@@ -12,6 +15,25 @@ from ._map import MARKER
 from .authored_scope import _scope
 from .campaign_dossiers import offstage
 from .portrayal_sidecars import Coordinate, FieldEvidence, guidance, policy_for_scope, scene_original_pin
+
+
+def offstage_dossiers(runner, context, receipts):
+    if runner.memory is None:
+        return []
+    scene = context.scene
+    active = []
+    for row in receipts.mapping.get("actors", ()):
+        actor = InstanceRef.parse(row["ref"])
+        if (actor.campaign_id != scene.chat.campaign_id or actor in scene.on_stage or
+                not row["v1_ref"].startswith("characters/") or scene.controller(actor) != DIRECTOR):
+            continue
+        memory = runner.memory.dossier(actor, PLAY_COLLECTION, as_of=NOW, requested_by=DIRECTOR)
+        paragraphs = [entry.text for entry in memory.standing()]
+        if paragraphs:
+            head = runner.store.check_definition(SourceRef.parse(row["derives_from"]))
+            if isinstance(head, StoredDefinition):
+                active.append({"name": head.name, "dossier": "\n".join(paragraphs), "ref": str(actor)})
+    return active
 
 
 def _suggested(context, known, dismissed):
@@ -104,6 +126,7 @@ def cast_directory(runner, context):
             return (), ()
         cast, overlay = scoped
         active = offstage(runner.store, runner.owner, context.scene, evidence)
+        active.extend(offstage_dossiers(runner, context, evidence.archive(archive)[0]))
         known = _known(runner, context, archive, cast, overlay, evidence)
         limit = policy_for_scope(scope, runner.portrayal_policy).offscene_known_limit
         if limit and len(known) > limit:
