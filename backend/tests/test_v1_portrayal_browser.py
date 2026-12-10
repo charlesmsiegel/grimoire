@@ -87,7 +87,7 @@ def test_owner_can_cancel_a_judged_draft_before_saving_a_scene_note(tmp_path, br
     with Device(root) as device:
         device("continue", chat=str(V1_CHAT))
     devices = []
-    def scripted(folder):
+    def scripted(folder, steps):
         device = Device(folder, [say(json.dumps({"verdict": "drift", "note": "Name the wind."}))])
         devices.append(device)
         return device
