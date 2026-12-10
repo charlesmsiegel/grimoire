@@ -8,7 +8,7 @@ from grimoire.core.identity import ChatRef, LegacyId, SourceRef
 from grimoire.history_original import read_original
 from grimoire.recovered_history import page_set_gap, verified_page
 from grimoire.store import StoreError, StoredDefinition
-from grimoire.textapi.recovered import find_history
+from grimoire.textapi.recovered import find_history, has_response_projection, selected_rows
 
 
 def review_files(manifest, selection, mapping, not_imported, previous, scope):
@@ -100,6 +100,9 @@ def _check_history(store, path, digest, use, archive, owner):
     if history.status in {"transcript_unrepresentable", "scene_played_or_referenced", "scene_edited_in_v2",
                           "scene_transcript_changed", "scene_page_provenance_unverified", "scene_state_unreadable"}:
         raise ValueError("The scene has no verified native transcript")
+    if has_response_projection(stored.record):
+        selected_rows(store, history, stored, owner)
+        return
     physical = store.chat_transcript(chat)
     if physical.problems or page_set_gap(history, physical.records) is not None:
         raise ValueError("The imported transcript is incomplete")

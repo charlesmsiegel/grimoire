@@ -163,12 +163,16 @@ def _note(api, history, post, manifest):
     raise ApiRefused("history_unreadable", "The current version of this stage direction could not be verified.")
 
 
-def _selected_rows(api, history, current):
+def has_response_projection(record):
+    return bool(record.extra.get("response_state") or record.extra.get("response_rules"))
+
+
+def selected_rows(store, history, current, owner):
     from grimoire.scene_responses.library import load_choices
-    groups, selected = load_choices(api.store, history, current, api.owner)
+    groups, selected = load_choices(store, history, current, owner)
     if current.record.extra.get("response_rules"):
         from grimoire.scene_responses.regex import Rules
-        selected = Rules(api.store, history, current.record, api.owner).project(selected, "display")
+        selected = Rules(store, history, current.record, owner).project(selected, "display")
     return groups, selected
 
 
@@ -206,8 +210,8 @@ def page(api, args):
         view, visuals, pictures = None, {}, None
         page_stages = stage_lookup(api.store, history, api.owner)
         current = api.store.read(history.ref)
-        if current.record.extra.get("response_state") or current.record.extra.get("response_rules"):
-            groups, selected = _selected_rows(api, history, current)
+        if has_response_projection(current.record):
+            groups, selected = selected_rows(api.store, history, current, api.owner)
             span = {p.ordinal: p for p in block.posts}
             for ordinal, part in enumerate(selected):
                 if part["ordinal"] not in span or part["kind"] == "comment":
@@ -316,10 +320,10 @@ def edit_stage(api, args):
         if type(ordinal) is not int or ordinal < 0 or args.get("source") != history.source.sha256:
             raise ApiRefused("invalid_field", "Choose an existing post in this scene revision.")
         current = api.store.read(history.ref)
-        if current.record.extra.get("response_state") or current.record.extra.get("response_rules"):
+        if has_response_projection(current.record):
             if args.get("selection") != current.etag:
                 raise ApiRefused("changed", "The selected response changed. Reopen the post before editing.")
-            groups, selected = _selected_rows(api, history, current)
+            groups, selected = selected_rows(api.store, history, current, api.owner)
             part = selected[ordinal] if ordinal < len(selected) else None
             if (not part or part["kind"] != "text" or part.get("excluded") or part["role"] == "unresolved"
                     or args.get("post_id") != part.get("post_id")):
