@@ -39,8 +39,8 @@ def test_an_untraced_run_is_still_timed_from_outside(tmp_path):
     assert all(each.trace is None and each.wall_s > 0 for each in measured)
 
 
-def test_the_import_benchmark_times_each_phase(tmp_path):
-    v1, card = import_traces(tmp_path / "imports")
+def test_the_import_benchmark_times_each_phase(tmp_path_factory):
+    v1, card = import_traces(tmp_path_factory.mktemp("imports"))
     assert v1.operation == "import.v1" and [v1.spans[i].operation for i in v1.children(0)] == ["scan", "plan",
                                                                                                  "apply"]
     assert card.operation == "import.card" and card.status == "ok"
