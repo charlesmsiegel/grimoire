@@ -139,6 +139,8 @@ class SourceApi:
             "sources.rename_source": self._rename_source, "sources.create": self._create, "sources.save": self._save,
             "sources.save_raw": self._save_raw, "sources.derive": self._derive, "sources.portrayal": self._portrayal,
             "sources.chats": self._attach_targets, "sources.attach": self._attach,
+            "sources.guidance": self._guidance, "sources.save_guidance": self._save_guidance,
+            "sources.guidance_original": self._guidance_original,
         }
 
     @property
@@ -169,6 +171,21 @@ class SourceApi:
             except StoreError as error:  # any other refusal of the store: nothing was written
                 raise ApiRefused(_reason_of(error), str(error)) from None
 
+    def _guidance(self, args, *, edit=None):
+        from grimoire.import_v1.portrayal_sidecars import guidance
+        return guidance(self.store, self.handle, self.owner, _ref(args), _field(args, "field", str),
+                        _field(args, "campaign", str, required=False), edit=edit,
+                        history=_field(args, "history", bool, required=False, default=False))
+
+    def _save_guidance(self, args):
+        if "expected" not in args:
+            raise ApiRefused("invalid_field", "Save the field revision shown in the editor.")
+        return self._guidance(args, edit=(args["expected"], _field(args, "text", str)))
+
+    def _guidance_original(self, args):
+        from grimoire.import_v1.portrayal_sidecars import reviewed_original
+        return reviewed_original(self.store, self.owner, _field(args, "legacy_id", str), _ref(args))
+
     # -- reading -----------------------------------------------------------------------------------------
     def _catalog(self, args: Mapping[str, object]) -> dict:
         """Every source and its entities, newest name first within a source; ``query`` matches names and
@@ -191,6 +208,8 @@ class SourceApi:
         sources, entries = [], []
         total = 0
         for source_id in sorted(view.sources):
+            if source_id.startswith("guidance:") and "portrayal" in view.sources[source_id].manifest.extra:
+                continue
             if only is not None and source_id != only:
                 continue
             stored = view.sources[source_id]
@@ -244,6 +263,8 @@ class SourceApi:
         ref = _ref(args)
         view = self.store.load()
         stored = self.authoring.head(view, ref)
+        if ref.source.startswith("guidance:") and "portrayal" in view.sources[ref.source].manifest.extra:
+            raise ApiRefused("guidance_only", "Open the imported character's portrayal editor.")
         head = self.authoring.head(view, ref.unpinned())
         source = view.sources[ref.source]
         schema = stored.envelope.extra.get("schema")

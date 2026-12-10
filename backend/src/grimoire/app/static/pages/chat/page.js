@@ -14,6 +14,7 @@ import { makeCompare } from "./compare.js";
 import { makeImagine } from "./imagine.js";
 import { makeListen } from "./listen.js";
 import { makePreview } from "./preview.js";
+import { driftPanel } from "./drift.js";
 import { makeStory } from "./story.js";
 import { makeTray } from "./tray.js";
 import { makeBackdrop } from "./backdrop.js";
@@ -681,6 +682,7 @@ export async function mount(root, ctx) {
     return box;
   }
 
+  const voiceReview = driftPanel(ctx, chat);
   function detailsTab(scene) {
     const facts = el("dl", { class: "chat-facts" });
     const fact = (name, ...value) => facts.append(el("dt", {}, name), el("dd", {}, ...value));
@@ -695,7 +697,8 @@ export async function mount(root, ctx) {
       ui.button(paused ? "Resume" : "Pause", () => run(() => act(paused ? "resume" : "pause", {})), { size: "small" }),
       ctx.has("sync") ? ui.button("Sync", () => run(sync), { size: "small" }) : null,
       scope && scope.title && ctx.registered("campaign") ? ui.buttonLink("Campaign hub", "campaign", [scope.campaign], undefined, { size: "small" }) : null);
-    return [el("section", { class: "chat-section" }, facts, actions), directorSection(), boundSection(), mending(scene), notesSection(scene)];
+    return [el("section", { class: "chat-section" }, facts, actions), directorSection(), voiceReview,
+      boundSection(), mending(scene), notesSection(scene)];
   }
 
   // The director's screens for this chat (115): several NPCs answering at once (051) and the campaign's companions

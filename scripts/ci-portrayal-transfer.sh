@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# The existing required Ubuntu domain check also runs the release comparisons and real browser.
+set -euo pipefail
+release=e4c4ec4abacd0beb87fc9f1cdd06e6787d5a88ce
+previous=07a0a249f97eae4999f3ad99d8c8f1d5c3a41828
+for revision in "$release" "$previous"; do
+  if ! git cat-file -e "$revision^{commit}"; then
+    git fetch --no-tags --depth=1 origin "$revision"
+  fi
+  git cat-file -e "$revision^{commit}"
+done
+
+scratch=$(mktemp -d "${RUNNER_TEMP:?}/portrayal.XXXXXX")
+git archive "$release" backend | tar -x -C "$scratch"
+python -m venv "$scratch/v1"
+export GRIMOIRE_V021_PYTHON="$scratch/v1/bin/python"
+"$GRIMOIRE_V021_PYTHON" -m pip install "$scratch/backend"
+python -m pip install 'playwright==1.65.3'
+python -m playwright install --with-deps chromium
+CHROMIUM=$(python - <<'PY'
+from playwright.sync_api import sync_playwright
+with sync_playwright() as browser:
+    print(browser.chromium.executable_path)
+PY
+)
+export CHROMIUM
+test -x "$CHROMIUM"
+python -m pytest -q --junitxml="$scratch/comparisons.xml" \
+  backend/tests/test_v1_portrayal_previous_client.py backend/tests/test_v1_portrayal_release.py \
+  backend/tests/test_v1_portrayal_browser.py backend/tests/test_v1_portrayal_wire.py
+python - "$scratch/comparisons.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+cases = ET.parse(sys.argv[1]).findall(".//testcase")
+required = {"test_v1_portrayal_" + group for group in ("previous_client", "release", "browser", "wire")}
+executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
+skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
+missing = required - executed
+if skipped or missing:
+    raise SystemExit(f"Portrayal verification incomplete: skipped={skipped}, missing={missing}")
+PY

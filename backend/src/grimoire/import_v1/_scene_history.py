@@ -210,4 +210,8 @@ def map_scene(mapper: _Mapper, campaign: Campaign, parent, row, ledger, claims):
     marker = {"legacy_id": legacy, "sha256": source.sha256, "sid": row["sid"], "identity": source.scene_id,
               "number": row.get("number"), "title": row.get("title"),
               "posts": [{key: p.get(key) for key in keys} for p in row.get("posts", ())]}
-    campaign.scenes.append(Scene(chat, legacy, label, cast, {MARKER: marker}, history, historical, original))
+    times = [value for value in header.get("time_history", "").split(",") if value]
+    dismissed = tuple(value for value in header.get("dismissed", "").split(",") if value)
+    campaign.scenes.append(Scene(chat, legacy, label, cast, {MARKER: marker}, history, historical, original,
+                                 current_time=times[-1] if times else "", pcless=header.get("pcless") == "true",
+                                 dismissed=dismissed))

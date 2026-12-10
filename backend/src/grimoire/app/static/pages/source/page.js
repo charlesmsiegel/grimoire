@@ -17,6 +17,7 @@ import { askedTab, chatsOn, count, diffRevisions, kindLabel, loreBound, loreEntr
 import { draftsOf, editTab, rawTab, staleDrafts, unsaved } from "./editors.js";
 import { attachPanel, deriveForm, portrayalTools } from "./actions.js";
 import { headerMarks } from "./marks.js";
+import { guidancePanel } from "./guidance.js";
 import { coverBand, entryPictures, lorePictures, shownOf as coverOf } from "../art/covers.js";
 
 const STATES = {
@@ -121,6 +122,13 @@ export async function mount(root, ctx) {
   else if (tab === "revisions") body = await revisionsTab(ctx, page);
   else if (tab === "art") body = artTab(ctx, page);
   else body = sheetTab(ctx, page);
+  if (tab === "edit" && read.kind === "character" && read.payload?.v1?.legacy_id && ctx.has("sources.guidance")) {
+    const fields = ["tagline", "voice_anchor"];
+    if (ctx.query.get("campaign")) fields.push("voice_drift");
+    for (const field of fields) {
+      body.append(await guidancePanel(ctx, read.ref, ctx.query.get("campaign"), field));
+    }
+  }
   body.setAttribute("role", "region");
   body.setAttribute("aria-label", (tabs.find((item) => item.value === tab) || tabs[0]).label);
   parts.push(body);

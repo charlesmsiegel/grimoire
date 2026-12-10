@@ -24,6 +24,7 @@ from .jsonfmt import MAX_DEPTH, check_writable, depth_exceeds, freeze, is_etag, 
 
 RECORD_FORMAT = "grimoire.record/1"
 SOURCE_FORMAT = "grimoire.source/1"
+PORTRAYAL_SOURCE_FORMAT = "grimoire.portrayal-source/1"
 SCOPE_RECORD_FORMAT = "grimoire.scope-record/1"
 KNOWLEDGE_RECORD_FORMAT = "grimoire.knowledge-record/1"
 ASSET_RECORD_FORMAT = "grimoire.asset-record/1"
@@ -375,7 +376,7 @@ def asset_record_document(record: AssetRecord, previous: str | None) -> dict[str
 def source_document(manifest: SourceManifest, previous: str | None) -> dict[str, object]:
     document: dict[str, object] = dict(thaw(manifest.extra))  # type: ignore[arg-type]
     document.update(
-        format=SOURCE_FORMAT, source=manifest.source, owner=manifest.owner, heads=dict(manifest.heads),
+        format=_source_format(manifest.source, manifest.extra), source=manifest.source, owner=manifest.owner, heads=dict(manifest.heads),
         links=[{**thaw(link.extra), "subject": link.subject, "relation": link.relation,  # type: ignore[dict-item]
                 "object": link.object} for link in manifest.links],
         previous=previous)
@@ -420,8 +421,15 @@ def parse_record(document: Mapping[str, object]) -> tuple[RecordEnvelope, str | 
     return envelope, _previous(document)
 
 
+def _source_format(source: object, fields: Mapping) -> str:
+    # Earlier clients must exclude the entire source, even when given a private field's exact pin.
+    if isinstance(source, str) and source.startswith("guidance:") and "portrayal" in fields:
+        return PORTRAYAL_SOURCE_FORMAT
+    return SOURCE_FORMAT
+
+
 def parse_source(document: Mapping[str, object]) -> tuple[SourceManifest, str | None]:
-    _format(document, SOURCE_FORMAT)
+    _format(document, _source_format(document.get("source"), document))
     raw_links = document.get("links", ())
     if not isinstance(raw_links, (list, tuple)):
         raise EnvelopeError("malformed", "links must be an array")

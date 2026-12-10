@@ -3,6 +3,7 @@ import hashlib
 import json
 
 from grimoire.core.identity import SourceRef
+from grimoire.migrate_v1 import parse_frontmatter
 
 from ._map import Definition, revision_of
 
@@ -77,6 +78,63 @@ def _store(mapper, source, owner, payload, records, *, prior_only=False):
         mapper.out.definitions[ref] = definition
 
 
+def _scene_calendar(mapper, root, campaign):
+    times = {str(scene.history.source.original_ref(scene.ref)): scene.current_time
+             for scene in campaign.scenes if scene.current_time}
+    if not times:
+        return {}
+    path = root + "/calendar.json"
+    provider = "gregorian"
+    if path in mapper.entries:
+        if mapper.legacy(path) in mapper.sel.skip:
+            return {}
+        try:
+            raw = mapper.read(path)
+            if hashlib.sha256(raw).hexdigest() != mapper.entries[path]["sha256"]:
+                return {}
+            try:
+                config = json.loads(raw)
+            except json.JSONDecodeError:
+                config = {}  # the released reader uses the default after a syntax error
+            primary = config.get("primary") or {}
+            provider = primary.get("provider", "gregorian")
+        except (AttributeError, KeyError, ValueError, RecursionError):
+            return {}
+    return {"scene_calendar": {"provider": provider, "times": times}}
+
+
+def _scene_presentation(mapper, campaign, row):
+    # The original chat marker also identifies prior V2 imports. Keep new prompt inputs in the
+    # reviewed overlay so the original chat and its receipt digest survive an upgrade.
+    dismissed = {str(s.history.source.original_ref(s.ref)): list(s.dismissed) for s in campaign.scenes if s.dismissed}
+    result = {"dismissed_suggestions": dismissed} if dismissed else {}
+    pcless = [str(s.history.source.original_ref(s.ref)) for s in campaign.scenes if s.pcless]
+    if not pcless or row["semantics"] != "resolved":
+        return result
+    players = []
+    appearances = {a["ref"]: a for a in row["appearances"]}
+    for actor in campaign.actors:
+        if actor.role != "player":
+            continue
+        record = actor.extras["v1"]["ref"]
+        family = mapper.campaign_actors[campaign.v1_id].get(record, {})
+        locked = next((v for v in family.get("versions", ()) if v["id"] == appearances[record]["version"]), None)
+        if (not family.get("meta_path") or not locked or mapper.legacy(family["meta_path"]) in mapper.sel.skip
+                or mapper.legacy(locked["path"]) in mapper.sel.skip):
+            continue
+        copy = mapper.campaign_copy(locked)
+        if copy is None:
+            continue
+        raw = copy[0]["text"]
+        if family["base"] == "pcs":
+            name = parse_frontmatter(raw)[0].get("name")
+        else:
+            name = json.loads(raw)["data"].get("name", family["id"])
+        if isinstance(name, str) and name:
+            players.append({"actor": str(actor.ref), "name": name})
+    return {**result, "pcless_scenes": pcless, "offscreen_players": players}
+
+
 def map_overlays(mapper):
     local = {}
     for record in mapper.m["records"]:
@@ -114,6 +172,9 @@ def map_overlays(mapper):
         for group_path, field, actor in group_identity.get("pending", ()):
             mapper.unresolved(owner, "group_actor_identity_pending", f"{group_path} {field}: {actor}")
         _store(mapper, source, owner, {"parent": campaign.world, "v1_parent": row["world"], "verified": verified,
+                                      "appearance_roster": [a["ref"] for a in row.get("appearances", ())],
+                                      **_scene_calendar(mapper, row["path"], campaign),
+                                      **_scene_presentation(mapper, campaign, row),
                                       **({"group_actors": group_identity["actors"]} if group_identity else {}),
                                       "deleted": row["deleted"], "detached": row["detached"], "local": files,
                                       "ledgers": ledgers, "plot": _plot(mapper, path), "inherited_map": inherited},

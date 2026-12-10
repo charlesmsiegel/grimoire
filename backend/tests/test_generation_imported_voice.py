@@ -97,7 +97,7 @@ def test_an_imported_v1_npc_speaks_with_the_examples_of_its_verbatim_card(v1_env
     seraphine = SourceRef("world:saltmarch", "character", "seraphine.default").at(f"v1-{sha(SERAPHINE_CARD)[:16]}")
     assert voice.portrayal == voice.actor_revision == seraphine
     assert set(voice.provenance.values()) == {"source"}
-    # the record's voice_anchor.md is not carried (a listed actor_sidecar): no anchor comes from it
+    # The independently edited prose sidecar is resolved at speaker assembly; the reusable card profile stays card-derived.
     assert [(a.anchor_id, a.aspect, a.text) for a in voice.anchors] == [
         ("personality-1", "register", "Patient and wry."),
         ("description-2", "habit", "She speaks in a hush, as if the lamps listen.")]

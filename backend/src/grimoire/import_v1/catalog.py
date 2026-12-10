@@ -19,7 +19,7 @@ from grimoire.progress import phase
 from grimoire.store.diskops import _sync_directory, is_link
 
 from ._catalog_files import CatalogFiles, digest, encoded, identity
-from ._catalog_scope import Scope, compact
+from ._catalog_scope import Scope, compact, standalone_members
 from ._map import ImportRefused
 from ._plan import _now, plan_verified, read_receipts
 
@@ -50,6 +50,7 @@ def _summary(m):
             "campaigns": [{"id": r["id"], "name": r["name"], "world": r["world"], "world_status": r["world_status"],
                            "semantics": r["semantics"], "actors": actors["campaign", r["id"]],
                            "scenes": scenes[r["id"]]} for r in m["campaigns"]],
+            "standalone": [{"id": k} for k in sorted(standalone_members(m))],
             "counts": m["counts"], "findings": m["findings"], "losses": m["losses"], "unresolved": m["unresolved"]}
 
 

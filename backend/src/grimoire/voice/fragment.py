@@ -105,7 +105,7 @@ def _screen(item: VoiceAnchor | VoiceExample, known: frozenset[str],
 
 
 def speaker_fragment(voice: ResolvedVoice, *, secrets: Iterable[SecretFact], known: Iterable[str],
-                     max_chars: int = DEFAULT_MAX_CHARS) -> SpeakerFragment:
+                     max_chars: int = DEFAULT_MAX_CHARS, separate_source_examples: bool = False) -> SpeakerFragment:
     """Screen and render one speaker's voice. ``secrets`` and ``known`` have no default on purpose.
 
     Anchors then examples, in authored order, each included whole while the text
@@ -130,7 +130,11 @@ def speaker_fragment(voice: ResolvedVoice, *, secrets: Iterable[SecretFact], kno
     omitted: list[Omission] = []
     anchors: list[VoiceAnchor] = []
     examples: list[VoiceExample] = []
-    for item in (*voice.anchors, *voice.examples):
+    # The tagged scene layout selects and budgets complete exchanges from the imported card.
+    # Campaign-authored examples still belong to this fragment.
+    included_examples = (e for e in voice.examples
+                         if not separate_source_examples or voice.provenance[e.item_id] == "campaign")
+    for item in (*voice.anchors, *included_examples):
         omission = _screen(item, known_ids, hidden)
         if omission is None:
             if isinstance(item, VoiceAnchor):

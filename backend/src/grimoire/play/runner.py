@@ -41,6 +41,7 @@ from grimoire.core.perspective import actor_knowledge
 from grimoire.effective import chat_snapshot
 from grimoire.evidencestore import EvidenceLibrary
 from grimoire.generation import GenerationError, director_brief, npc_brief, plan_generation_turn, unrecognised
+from grimoire.generation.portrayal import PortrayalPolicy
 from grimoire.goals import Agenda, Choice, GoalError, check_agenda, choose, explain
 from grimoire.import_v1 import imported_voices
 from grimoire.intent import Command, RoutingContext, Utterance, route
@@ -145,7 +146,7 @@ class SceneRunner:
                  effects: TurnEffectsLibrary | None = None, obstacles: ObstacleLibrary | None = None,
                  agendas: Iterable[Agenda] = (), decisions: DecisionLibrary | None = None,
                  stages: StageSource | None = None, memory: MemoryLibrary | None = None,
-                 tracer: Callable[[Trace], None] | None = None,
+                 portrayal_policy: PortrayalPolicy = PortrayalPolicy(), tracer: Callable[[Trace], None] | None = None,
                  clock: Callable[[], float] = time.perf_counter) -> None:
         if not (authority.issued(handle) and getattr(handle, "trusted", False) is True
                 and is_human(getattr(handle, "principal", ""))):
@@ -202,6 +203,7 @@ class SceneRunner:
         self.authored = voices
         self.fence = fence if fence is not None else RunFence()
         self.budget = budget
+        self.portrayal_policy = portrayal_policy
         self.labeller = labeller
         self.label_handle = label_handle
         self.extractor = extractor
@@ -771,6 +773,8 @@ class SceneRunner:
         prompts: list[BufferedPrompt] = []
 
         def observe_prompt(call, brief, request, chosen_route):
+            if brief.guidance:
+                return
             if (history is None or history.ticket(chat, creation) is not ticket or len(prompts) >= MAX_SNAPSHOTS
                     or sum(len(item.content) for item in request.messages) > MAX_SNAPSHOT_BYTES):
                 return
@@ -958,6 +962,9 @@ class SceneRunner:
             packed.count(items=len(built.pack.items), omitted=len(built.pack.omitted))
         view = snapshot_actor_view(snap.instance(actor), snap, knowledge)
         kwargs = dict(heard=heard, secrets=self.secrets, names=scene.names, context=built.pack, snapshot=snap)
+        from grimoire.import_v1.portrayal_sidecars import speaker_sections
+        kwargs["guidance"] = speaker_sections(self.store, self.handle, self.owner, scene, snap, actor, voice,
+                                              render(heard), built.pack, self.portrayal_policy)
         brief = npc_brief(view, voice, **kwargs)
         agenda = self._agendas.get(actor)
         choice = None
@@ -1101,9 +1108,12 @@ class SceneRunner:
             packed.count(items=len(lore.items), omitted=len(lore.omitted))
         names = {actor.instance_id: name for actor, name in scene.names.items()}
         here = [a.instance_id for a in scene.on_stage]  # 041: a cast member off stage is not in the scene's present
+        from grimoire.import_v1.portrayal_directory import cast_directory
+        directory, private_dossiers = cast_directory(self, context)
         brief = director_brief(scenario, campaign_id=chat.campaign_id, present=here,
                                controls=scene.controls, names=names, heard=table, secrets=self.secrets, lore=lore,
-                               snapshot=context.captured.snapshot, direction=direction)
+                               snapshot=context.captured.snapshot, direction=direction,
+                               directory=directory, private_dossiers=private_dossiers)
         return brief, tuple(f"{ref}#{name}" for ref, name in brief.unscreened)
 
     def _finished(self, record: TurnRecord, running: Take, plan, meter: TurnMeter, outcome, failure: str | None,

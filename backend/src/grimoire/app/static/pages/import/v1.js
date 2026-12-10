@@ -5,6 +5,10 @@ export function pendingPlay(row) {
   return row.legacy_id + (details.length ? " (" + details.join(", ") + ")" : "");
 }
 
+export function portrayalFile(row) {
+  return [row.legacy_id, row.applicability || row.status, row.reason || "Applicability was not recorded", row.ref].join(" · ");
+}
+
 export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport, lastImport, providerImport }) {
   const archive = ui.field("Archive name", { placeholder: "my-v1-library" });
   const source = ui.field("Grimoire 0.2.1 library folder", { placeholder: "/path/to/frozen-v1-copy",
@@ -67,7 +71,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     current = found;
     scan.textContent = "Refresh full inventory";
     source.input.value = found.source;
-    const choices = { worlds: [], campaigns: [] };
+    const choices = { worlds: [], campaigns: [], standalone: [] };
     const whole = check("Whole library");
     const parent = check("Include the whole parent world");
     const full = check("Verify the entire source for this selection");
@@ -75,9 +79,9 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     function syncChoices() {
       sequence++;
       const active = choices.campaigns.some(c => c.box.checked);
-      for (const choice of [...choices.worlds, ...choices.campaigns]) choice.box.disabled = whole.input.checked;
+      for (const choice of Object.values(choices).flat()) choice.box.disabled = whole.input.checked;
       parent.input.disabled = !active || whole.input.checked;
-      preview.disabled = found.status !== "ready_for_review" || !(whole.input.checked || active || choices.worlds.some(c => c.box.checked));
+      preview.disabled = found.status !== "ready_for_review" || !(whole.input.checked || Object.values(choices).flat().some(c => c.box.checked));
     }
     const picks = family => found[family].map(row => {
       const parentName = family === "campaigns" ? " · " + (row.world || "Missing parent") + " (" + row.world_status + ")" : "";
@@ -92,10 +96,17 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       return el("div", {}, box.node, el("small", {}, row.actors + " actors" + (family === "campaigns" ? ", " + row.scenes + " scenes" : "") + " · " + status),
         el("details", {}, el("summary", {}, "Destination ID"), override.node));
     });
+    const standalone = (found.standalone || []).map(row => {
+      const box = check(row.id);
+      choices.standalone.push({ id: row.id, box: box.input });
+      box.input.addEventListener("change", syncChoices);
+      return box.node;
+    });
     async function previewIt() {
       const version = ++sequence;
       const selection = { whole_library: whole.input.checked, parent_policy: parent.input.checked && !parent.input.disabled ? "whole" : "required",
         worlds: [], campaigns: [], overrides: { worlds: {}, campaigns: {} } };
+      if (!selection.whole_library) selection.standalone = choices.standalone.filter(c => c.box.checked).map(c => c.id);
       const parents = new Set(choices.campaigns.filter(c => c.box.checked).map(c => c.parent));
       for (const family of ["worlds", "campaigns"]) {
         for (const choice of choices[family]) {
@@ -116,6 +127,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
         title: "V1 library " + found.archive_id,
         summary: facts([["Archive", found.archive_id], ["Outcomes", r.outcome_counts], ["Model calls", r.provider_calls]]),
         notes: present(...dependencies,
+          rows("Portrayal guidance", r.mapping?.portrayal_sidecars, portrayalFile),
           rows("Mapped authored records", r.authored_records, row => row.legacy_id + " → " + row.ref),
           rows("Authored records with pending play behavior", r.authored_play_pending, pendingPlay),
           rows("Authored records with pending artwork", r.authored_art_pending, row => row.legacy_id),
@@ -133,6 +145,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       step("Saved V1 inventory", facts([["Archive", found.archive_id], ["Scanned", found.scanned_at], ["Status", found.status]]),
       whole.node, el("p", {}, "Whole library includes standalone characters, PCs and their versions."),
       el("h3", {}, "Worlds"), ...picks("worlds"), el("h3", {}, "Campaigns"), ...picks("campaigns"),
+      ...(standalone.length ? [el("h3", {}, "Standalone characters and PCs"), ...standalone] : []),
       parent.node, full.node, preview, rows("Full scan findings", found.findings), rows("Full scan unresolved", found.unresolved),
       rows("Full scan losses", found.losses)));
     syncChoices();

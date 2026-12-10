@@ -170,6 +170,7 @@ export async function mount(root, ctx) {
           onclick: () => { form.ref = item.ref; form.opening = ""; press(tiles, "data-ref", item.ref); refresh(); } },
         ui.portrait(item.name, { key: item.ref }),
         el("span", { class: "start-pick-text" }, el("span", { class: "start-pick-name" }, item.name),
+          item.tagline ? el("span", { class: "start-pick-tagline" }, item.tagline) : null,
           el("span", { class: "start-pick-source" }, sourceLabel(item.ref))));
         return node;
       }));

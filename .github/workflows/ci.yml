@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The whole suite took 24 minutes here on a busy night (#647's first run, against about 12 on
     # an idle runner), so the domain job runs in the same shards as compat (docs/TESTING.md#ci-gate).
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.shard == 'rest' && 40 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +31,9 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install -e "./backend[dev]"
+      - name: Verify portrayal transfer with both pinned clients and Chromium
+        if: matrix.shard == 'rest'
+        run: bash scripts/ci-portrayal-transfer.sh
       - run: python -m pytest backend/tests -q
         env:
           GRIMOIRE_TEST_SHARD: ${{ matrix.shard }}
