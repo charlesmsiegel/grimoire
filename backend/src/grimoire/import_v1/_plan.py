@@ -56,7 +56,7 @@ from grimoire.store.layout import address_parts, manifest_parts
 from grimoire.store.replica import CanonicalRecord
 
 from ._art_collections import missing_member_change
-from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Selection, image_id_of, map_verified
+from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Selection, _display, image_id_of, map_verified
 from ._scene_identity import SceneClaims, identity_evidence
 from .authored_refs import updated_evidence
 from ._receipts import (
@@ -421,18 +421,27 @@ class ImportPlan:
                 self._plan_actor(campaign, actor, taken)
             self._plan_chats(campaign)
 
-        self.plan_stages(mapper, admitted, cast)
-        self.extend_sources(cast)
+        stage_sources = self.plan_stages(mapper, admitted, cast)
+        self.extend_sources({**cast, **stage_sources})
 
     def plan_stages(self, mapper, admitted, cast):
         """Bind each stage to the actual imported chat after its original and pages are admitted."""
+        from grimoire.historical_stage import stage_archive_source
         from ._stage_art import capture_stage
         from ._history_publish import _historical
         stage = {}
+        stage_sources = {}
         for campaign, _ in admitted.values():
-            source = mapper.cast_source(campaign.campaign_id)
+            if not campaign.scenes:
+                continue
+            legacy_source = mapper.cast_source(campaign.campaign_id)
+            legacy_heads = self.source_components.get(legacy_source, {}).get("heads", {})
+            legacy_stage = any(key.startswith(("historical-stage/", "historical-stage-base/",
+                                               "historical-checkpoint/")) for key in legacy_heads)
+            source = legacy_source if legacy_stage else stage_archive_source(self.archive_id, campaign.campaign_id)
             heads = self.source_components.get(source, {}).get("heads", {})
             earlier = {key.split("/", 1)[1] for key in heads if key.startswith("historical-stage/")}
+            before = len(stage)
             for scene in campaign.scenes:
                 if scene.ref not in self.scene_mapping:
                     continue
@@ -442,14 +451,21 @@ class ImportPlan:
                 record = target.envelope if target.outcome == WRITE else self.store.read(scene.ref).record
                 current = _historical(record)
                 if current is not None and current.source == scene.history.source and record.owner == self.owner:
-                    capture_stage(mapper, campaign, scene, stage, earlier)
-        if not stage:
-            return
-        new_sources = {s: info for s, info in self.desired.sources.items() if "campaign_id" in info and s not in cast}
-        self.plan_sources(new_sources)
-        cast.update(new_sources)
+                    capture_stage(mapper, campaign, scene, stage, earlier, source=source)
+            if len(stage) == before or source in cast:
+                continue
+            root = f"campaigns/{campaign.v1_id}"
+            if source == legacy_source:
+                title = _display(f"{campaign.title} cast", campaign.v1_id)
+            else:
+                root += "/scene-history"
+                title = _display(f"{campaign.title} historical stages", campaign.v1_id)
+            stage_sources[source] = {"title": title, "legacy_id": mapper.legacy(root), "links": []}
+        self.plan_sources(stage_sources)
+        self.desired.sources.update(stage_sources)
         self.desired.definitions.update(stage)
-        self.plan_definitions(cast, stage)
+        self.plan_definitions({**cast, **stage_sources}, stage)
+        return stage_sources
 
     # -- sources and definitions ------------------------------------------------------------
     def _prior(self, key: str, field_name: str) -> dict[str, str]:

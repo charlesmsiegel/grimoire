@@ -22,6 +22,19 @@ def test_recorded_sprite_is_one_exact_choice_and_manual_override_wins():
     assert stage_choices(*args, "fear", {"hidden": True}) == []
 
 
+def test_selected_world_cannot_claim_the_historical_stage_source(tmp_path):
+    from grimoire.historical_stage import stage_archive_source
+    from grimoire.import_v1 import ImportRefused, Selection
+    from import_fixtures import ARCHIVE, CAMPAIGN_ID, Env
+
+    env = Env(tmp_path)
+    source = stage_archive_source(ARCHIVE, CAMPAIGN_ID)
+    with pytest.raises(ImportRefused, match="historical stage source"):
+        env.plan(Selection({"saltmarch": source}, {CAMPAIGN_ID: CAMPAIGN_ID}))
+    assert env.store.check_source(source) == "missing_source"
+    env.store.close()
+
+
 def test_verified_stage_uses_only_its_checkpoint_and_tokenless_prefix(tmp_path):
     import hashlib
     import json
@@ -94,15 +107,18 @@ def test_verified_stage_uses_only_its_checkpoint_and_tokenless_prefix(tmp_path):
         assert device.api.image(actor["candidates"][0]["image"])[1] == RED
 
 
-def test_reimport_upgrades_receipted_stage_and_preserves_local_presentation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy_namespace", [False, True])
+def test_reimport_upgrades_receipted_stage_and_preserves_local_presentation(tmp_path, monkeypatch, legacy_namespace):
     from dataclasses import replace
 
-    from grimoire.historical_stage import stage_ref
+    from grimoire import historical_stage
+    from grimoire.historical_stage import legacy_stage_source, stage_archive_source, stage_ref
     from grimoire.import_v1 import _stage_art
     from grimoire.play.historical_pages import history_record
-    from grimoire.store import StaleWrite
+    from grimoire.store import SourceManifest, StaleWrite
     from grimoire.store.layout import address_parts
-    from import_fixtures import CAMPAIGN_ID, Env, SCENE_WITH_SERAPHINE
+    from image_fixtures import handle
+    from import_fixtures import ARCHIVE, CAMPAIGN_ID, OWNER, Env, SCENE_WITH_SERAPHINE
     from scene_fixtures import secure
     from test_import_v1_missing_art import WITH_CAMPAIGN
     from textapi_fixtures import Device
@@ -114,11 +130,13 @@ def test_reimport_upgrades_receipted_stage_and_preserves_local_presentation(tmp_
     env.rescan()
     capture = _stage_art.capture_stage
     with monkeypatch.context() as early_media:
+        if legacy_namespace:
+            early_media.setattr(historical_stage, "stage_archive_source", legacy_stage_source)
         # Reproduce the earlier capture: the identical transcript got its own
         # receipt-owned stage heads, with a null location on each legacy post.
-        def earlier_capture(mapper, campaign, scene, definitions, _heads):
+        def earlier_capture(mapper, campaign, scene, definitions, _heads, *, source):
             ordinals = {stage_ref(scene.history, post.ordinal).entity_id for post in scene.historical_posts}
-            capture(mapper, campaign, replace(scene, stage_location=None), definitions, ordinals)
+            capture(mapper, campaign, replace(scene, stage_location=None), definitions, ordinals, source=source)
             for ref in tuple(definitions):
                 if ref.kind == "historical-stage-base":
                     del definitions[ref]
@@ -127,11 +145,17 @@ def test_reimport_upgrades_receipted_stage_and_preserves_local_presentation(tmp_
         env.plan(WITH_CAMPAIGN).apply()
     chat = next(ref for ref in env.store.load().chats if ref.campaign_id == CAMPAIGN_ID)
     history = history_record(env.store.read(chat).record, chat)
-    stage = stage_ref(history, 1)
+    native_source = stage_archive_source(ARCHIVE, CAMPAIGN_ID)
+    source = legacy_stage_source(ARCHIVE, CAMPAIGN_ID) if legacy_namespace else native_source
+    stage = stage_ref(history, 1, source=source)
     old = env.store.check_definition(stage)
     assert old.envelope.payload["stage"]["location_id"] is None
+    if legacy_namespace:
+        tx = env.store.transaction()
+        tx.put(SourceManifest(native_source, OWNER, "Unrelated view"), None)
+        tx.commit(handle())
     destination = env.store.root
-    third = env.store.check_definition(stage_ref(history, 2))
+    third = env.store.check_definition(stage_ref(history, 2, source=source))
     env.store.close()
     third_path = destination.joinpath(*address_parts(third.ref))
     changed = json.loads(third_path.read_bytes())
@@ -149,6 +173,8 @@ def test_reimport_upgrades_receipted_stage_and_preserves_local_presentation(tmp_
         env.plan(WITH_CAMPAIGN, grant=device.api.owner_handle).apply()
         assert env.store.check_definition(stage).ref != old.ref
         assert env.store.check_definition(old.ref).etag == old.etag
+        if legacy_namespace:
+            assert not env.store.read_source(native_source).manifest.heads
         assert not env.plan(WITH_CAMPAIGN, grant=device.api.owner_handle).preview()
     with Device(destination, runtime=False) as device:
         posts = device("history.page", chat=str(chat), page=1)["posts"]

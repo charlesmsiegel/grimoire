@@ -4,16 +4,15 @@ import json
 import re
 
 from grimoire.historical_stage import checkpoint_ref, stage_base_ref, stage_ref
-from ._map import Definition, _display, _sha, revision_of, storable
+from ._map import Definition, _sha, revision_of, storable
 from ._stage_tracker import sprite_evidence
 
 
-def capture_stage(mapper, campaign, scene, definitions, earlier_heads):
+def capture_stage(mapper, campaign, scene, definitions, earlier_heads, *, source):
     history, historical = scene.history, scene.historical_posts
     identity = history.source.scene_id
     if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{32}", identity) or history.status == "scene_identity_duplicate":
         return
-    source = mapper.cast_source(campaign.campaign_id)
     appearances = {app.ref.replace("/", ":", 1): app for app in history.appearances
                    if app.member and app.availability == "available"}
     actor_refs = {a.extras["v1"]["ref"].replace("/", ":", 1): a for a in campaign.actors}
@@ -49,9 +48,6 @@ def capture_stage(mapper, campaign, scene, definitions, earlier_heads):
         if not storable(ref):
             mapper.unresolved(provenance, "unstorable_id", str(ref))
             return
-        mapper.out.sources.setdefault(source, {"campaign_id": campaign.campaign_id,
-            "title": _display(f"{campaign.title} cast", campaign.v1_id),
-            "legacy_id": mapper.legacy(f"campaigns/{campaign.v1_id}"), "links": []})
         definitions[ref] = Definition(ref, provenance, {"name": name,
             "schema": f"grimoire.{ref.kind}.v1", "payload": payload})
 
@@ -64,7 +60,7 @@ def capture_stage(mapper, campaign, scene, definitions, earlier_heads):
     })
     unavailable = {"status": "checkpoint_unavailable", "actors": [], "location_id": None}
     if any(post.kind == "text" and not post.excluded for post in historical):
-        publish(stage_base_ref(history),
+        publish(stage_base_ref(history, source=source),
                 {**identity_payload, "legacy_prefix_end": prefix_end, "legacy": legacy_stage},
                 "Historical stage baseline")
 
@@ -82,7 +78,7 @@ def capture_stage(mapper, campaign, scene, definitions, earlier_heads):
         saved = manual.get(post.original_id, {}) if ids[post.original_id] == 1 else {}
         if recorded is None and not saved and not earlier_heads:
             continue
-        post_stage = stage_ref(history, post.ordinal)
+        post_stage = stage_ref(history, post.ordinal, source=source)
         if recorded is None and not saved and post_stage.entity_id not in earlier_heads:
             continue
         stage = (qualified(recorded) if recorded is not None else
@@ -107,11 +103,11 @@ def capture_stage(mapper, campaign, scene, definitions, earlier_heads):
     for path in mapper.checkpoints_by_folder.get(folder.rstrip("/"), ()):
         token = path[len(folder):-5]
         value = cache[token] if token in cache else checkpoint(mapper, path, identity, token)
-        if value is None or source not in mapper.out.sources:
+        if value is None:
             continue
         payload = {**identity_payload, "scene": identity, "token": token,
                    "stage": qualified(value)}
-        publish(checkpoint_ref(history, token), payload, "Historical checkpoint", mapper.legacy(path))
+        publish(checkpoint_ref(history, token, source=source), payload, "Historical checkpoint", mapper.legacy(path))
 
 
 def checkpoint(mapper, path, identity, token):

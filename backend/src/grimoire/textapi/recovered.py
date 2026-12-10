@@ -177,7 +177,7 @@ def selected_rows(store, history, current, owner):
 
 
 def _selected_stage(api, history, original, part, proof, groups, page_stages=None):
-    from grimoire.historical_stage import checkpoint_ref, checkpoint_stage, presentation_ref, stage_read
+    from grimoire.historical_stage import checkpoint_ref, checkpoint_stage, presentation_ref, stage_read, stage_source
     if part.get("response_id"):
         if not proof:
             return None, None, None
@@ -186,14 +186,15 @@ def _selected_stage(api, history, original, part, proof, groups, page_stages=Non
         if proof["variant"] == original_variant and proof["post_id"] == original.original_id:
             # The verified original part owns its ordinal presentation, including tokenless legacy cast.
             stage, base = stage_read(api.store, history, original, api.owner, page_stages)
-            return stage, base, presentation_ref(history, original.ordinal)
-        stage = checkpoint_stage(api.store, history, token, api.owner, proof)
+            return stage, base, presentation_ref(history, original.ordinal, source=base.source) if base else None
+        source = page_stages[2] if page_stages is not None else stage_source(api.store, history)
+        stage = checkpoint_stage(api.store, history, token, api.owner, proof, source=source)
         if stage is None:
             return None, None, None
-        return stage, checkpoint_ref(history, token), presentation_ref(history, None, proof)
+        return stage, checkpoint_ref(history, token, source=source), presentation_ref(history, None, proof, source=source)
     if original.original_id == part.get("post_id"):
         stage, base = stage_read(api.store, history, original, api.owner, page_stages)
-        return stage, base, presentation_ref(history, original.ordinal)
+        return stage, base, presentation_ref(history, original.ordinal, source=base.source) if base else None
     return None, None, None
 
 
@@ -338,7 +339,7 @@ def edit_stage(api, args):
             if post is None or args.get("post_id") != post.original_id:
                 raise ApiRefused("invalid_field", "Choose an existing post in this scene revision.")
             stage, base_ref = stage_read(api.store, history, post, api.owner)
-            ref = presentation_ref(history, ordinal)
+            ref = presentation_ref(history, ordinal, source=base_ref.source) if base_ref else None
         if stage is None or stage["revision"] != args.get("expected"):
             raise ApiRefused("changed", "The historical stage changed. Reopen it before editing.")
         actors, background = args.get("actors"), args.get("background")

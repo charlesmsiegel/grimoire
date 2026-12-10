@@ -346,6 +346,8 @@ class _Mapper:
 
     # -- selection --------------------------------------------------------------------------
     def check_selection(self) -> None:
+        from grimoire.historical_stage import stage_archive_source
+
         worlds = {row["id"]: row for row in self.m["worlds"]}
         campaigns = {row["id"] for row in self.m["campaigns"]}
         targets: set[str] = set()
@@ -380,6 +382,8 @@ class _Mapper:
             if self.cast_source(campaign_id) in targets:
                 raise ImportRefused(f"a world and a campaign cast would both use {self.cast_source(campaign_id)}",
                                     "duplicate_target")
+            if stage_archive_source(self.archive, campaign_id) in targets:
+                raise ImportRefused("A selected world would occupy a historical stage source.", "duplicate_target")
             ids.add(campaign_id)
         rows = {(kind, row["id"]): row for kind, family in (("world", "worlds"), ("campaign", "campaigns"))
                 for row in self.m[family]}

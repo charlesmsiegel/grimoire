@@ -3,42 +3,71 @@ import hashlib
 import json
 from collections.abc import Mapping
 
-from grimoire.core.identity import SourceRef
+from grimoire.core.identity import LegacyId, SourceRef
 
 
-def stage_ref(history, ordinal):
+def stage_archive_source(archive_id, campaign_id):
+    return f"view:{archive_id}:{campaign_id}"
+
+
+def legacy_stage_source(archive_id, campaign_id):
+    return f"cast:{archive_id}:{campaign_id}"
+
+
+def stage_source(store, history):
+    """Older imports keep their presentation records and edits under their original source."""
+    archive_id, campaign_id = history.source.archive_id, history.ref.campaign_id
+    source = stage_archive_source(archive_id, campaign_id)
+    found = store.check_source(source)
+    if isinstance(found, str):
+        if found != "missing_source":
+            return source
+    else:
+        marker = found.manifest.extra.get("v1_import")
+        expected = LegacyId(archive_id, f"campaigns/{history.source.campaign}/scene-history")
+        if isinstance(marker, Mapping) and marker.get("legacy_id") == str(expected):
+            return source
+    return legacy_stage_source(archive_id, campaign_id)
+
+
+def stage_ref(history, ordinal, *, source=None):
     coordinate = json.dumps([str(history.ref), history.source.sha256, ordinal], separators=(",", ":"))
     key = hashlib.sha256(coordinate.encode()).hexdigest()[:32]
-    return SourceRef(f"cast:{history.source.archive_id}:{history.ref.campaign_id}", "historical-stage", "p-" + key)
+    return SourceRef(source or stage_archive_source(history.source.archive_id, history.ref.campaign_id),
+                     "historical-stage", "p-" + key)
 
 
-def checkpoint_ref(history, token):
-    key = stage_ref(history, ["checkpoint", history.source.scene_id, token])
+def checkpoint_ref(history, token, *, source=None):
+    key = stage_ref(history, ["checkpoint", history.source.scene_id, token], source=source)
     return SourceRef(key.source, "historical-checkpoint", key.entity_id)
 
 
-def stage_base_ref(history):
-    key = stage_ref(history, ["base"])
+def stage_base_ref(history, *, source=None):
+    key = stage_ref(history, ["base"], source=source)
     return SourceRef(key.source, "historical-stage-base", key.entity_id)
 
 
-def presentation_ref(history, ordinal, proof=None):
+def presentation_ref(history, ordinal, proof=None, *, source=None):
     coordinates = ordinal if proof is None else ["response", proof["response_id"], proof["variant"],
                                                 proof["post_id"], proof["response_part"]]
-    return presentation_for_stage(stage_ref(history, coordinates))
+    return presentation_for_stage(stage_ref(history, coordinates, source=source))
 
 
 def presentation_for_stage(base):
     return SourceRef(base.source, "stage-presentation", "view-" + base.entity_id)
 
 
-def checkpoint_stage(store, history, token, owner, proof=None):
+def checkpoint_stage(store, history, token, owner, proof=None, *, source=None):
     import re
     from grimoire.store import StoredDefinition
     from grimoire.store.jsonfmt import thaw
     if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token):
         return None
-    found = store.check_definition(checkpoint_ref(history, token))
+    source = source or stage_source(store, history)
+    manifest = store.check_source(source)
+    if isinstance(manifest, str) or manifest.manifest.owner != owner:
+        return None
+    found = store.check_definition(checkpoint_ref(history, token, source=source))
     if not isinstance(found, StoredDefinition) or found.envelope.owner != owner:
         return None
     payload = thaw(found.envelope.payload)
@@ -52,16 +81,20 @@ def checkpoint_stage(store, history, token, owner, proof=None):
              "override": {"actors": {}, "background": None}}
     if proof is None:
         return stage
-    return _presentation(store.check_definition, found.ref, presentation_ref(history, None, proof), stage, owner)
+    return _presentation(store.check_definition, found.ref,
+                         presentation_ref(history, None, proof, source=source), stage, owner)
 
 
 def stage_lookup(store, history, owner):
     """Read a page against one stage namespace, verifying the shared record once."""
-    base = stage_base_ref(history)
-    manifest = store.check_source(base.source)
+    source = stage_source(store, history)
+    base = stage_base_ref(history, source=source)
+    manifest = store.check_source(source)
     if isinstance(manifest, str):
-        return (lambda ref: manifest), None
-    known = set(store.source_entities(base.source))
+        return (lambda ref: manifest), None, source
+    if manifest.manifest.owner != owner:
+        return (lambda ref: "excluded_source"), None, source
+    known = set(store.source_entities(source))
     known.update(tuple(key.split("/", 1)) for key in manifest.manifest.heads)
     baseline = _stage_evidence(store.check_definition(base), history, owner)
 
@@ -70,7 +103,7 @@ def stage_lookup(store, history, owner):
             return "missing_entity"
         return store.check_definition(ref)
 
-    return lookup, baseline
+    return lookup, baseline, source
 
 
 def _stage_evidence(found, history, owner):
@@ -92,12 +125,19 @@ def _stage_evidence(found, history, owner):
 def stage_read(store, history, post, owner, page_stages=None):
     from grimoire.store.jsonfmt import thaw
 
-    lookup, baseline = page_stages if page_stages is not None else (store.check_definition, None)
-    found = lookup(stage_ref(history, post.ordinal))
+    single_read = page_stages is None
+    if single_read:
+        source = stage_source(store, history)
+        manifest = store.check_source(source)
+        if isinstance(manifest, str) or manifest.manifest.owner != owner:
+            return None, None
+        page_stages = store.check_definition, None, source
+    lookup, baseline, source = page_stages
+    found = lookup(stage_ref(history, post.ordinal, source=source))
     shared = found == "missing_entity"
     if shared:
-        if page_stages is None:
-            baseline = _stage_evidence(lookup(stage_base_ref(history)), history, owner)
+        if single_read:
+            baseline = _stage_evidence(lookup(stage_base_ref(history, source=source)), history, owner)
         evidence = baseline
     else:
         evidence = _stage_evidence(found, history, owner)
@@ -120,7 +160,7 @@ def stage_read(store, history, post, owner, page_stages=None):
         stage = thaw(payload["stage"])
     stage.setdefault("override", {"actors": {}, "background": None})
     stage.update(source=history.source.sha256, revision=revision)
-    return _presentation(lookup, base, presentation_ref(history, post.ordinal), stage, owner), base
+    return _presentation(lookup, base, presentation_ref(history, post.ordinal, source=source), stage, owner), base
 
 
 def _presentation(lookup, base, target, stage, owner):
