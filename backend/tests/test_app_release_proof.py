@@ -301,7 +301,8 @@ SERAPHINE_CARD["data"].pop("character_book")
 # -- the proof -------------------------------------------------------------------------------------------------
 
 @pytest.fixture
-def places(tmp_path):
+def places(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("rel")
     desk, phone, v1 = tmp_path / "desk-home", tmp_path / "phone-home", tmp_path / "v1-elsewhere"
     desk.mkdir()
     phone.mkdir()
@@ -460,12 +461,14 @@ def test_the_wave_7_release_proof(places):
             assert scan["provider_calls"] == 0
             plan = app("imports.v1_preview", scan=scan["scan"])
             assert any(row["reason"] == "dangling_object" for row in plan["report"]["unresolved"]["rows"])
-            assert any(row["legacy_id"].endswith("/seraphine/voice_anchor.md") and row["family"] == "actor_sidecar"
-                       for row in plan["report"]["not_imported"]["rows"])
+            (anchor,) = [row for row in plan["report"]["mapping"]["portrayal_sidecars"]["rows"]
+                         if row["legacy_id"].endswith("/seraphine/voice_anchor.md")]
+            assert anchor["applicability"] == "active"
             heard = len(model.requests)
             app("imports.proposal_apply", proposal=plan["proposal"], digest=plan["digest"])
             assert len(model.requests) == heard  # an import calls no model
-            assert app("imports.v1_receipts", archive_id="fixture")["runs"] == 1
+            receipt = app("imports.v1_receipts", archive_id="fixture")
+            assert receipt["runs"] == 1 and anchor in receipt["portrayal_files"]["rows"]
             migrated = next(item["chat"] for item in app("chats")["chats"]
                             if item["scope"]["campaign"] == "the-drowned-ledger")
             opened = app("continue", chat=migrated)
@@ -473,8 +476,12 @@ def test_the_wave_7_release_proof(places):
             assert opened["problems"] == []
             heard = len(model.requests)
             migrated_turn = play_turn(app, migrated, '"What happened to the ledger?"')
-            assert sorted(speakers(model.requests[heard:])) == ["Mara", "Seraphine"]
-            voiced_apart(model.requests[heard:])  # each imported NPC speaks from its own V1 description
+            requests = model.requests[heard:]
+            names = speakers(requests)
+            assert sorted(names) == ["Mara", "Seraphine"]
+            voiced_apart(requests)
+            for name, request in zip(names, requests):
+                assert ("Synthetic voice note." in json.dumps(request)) == (name == "Seraphine")
             assert {line["speaker"] for line in migrated_turn["kept"]["lines"]} == {"Mara", "Seraphine"}
             missing = app("media.art", subject="world:realm/character/mara.default")["slots"]
             assert [(slot["slot"], slot["state"], slot["reason"]) for slot in missing] == \
