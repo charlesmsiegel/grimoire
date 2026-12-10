@@ -151,6 +151,7 @@ jobs:
           - os: windows-latest
             python: "3.11"
             shard: rest
+            timeout: 45
           - os: windows-latest
             python: "3.11"
             shard: rest-late

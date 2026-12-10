@@ -9,6 +9,11 @@ from grimoire.images.expressions import stage_choices
 from test_v1_collection_release import released
 
 
+@pytest.fixture
+def stage_root(tmp_path_factory):
+    return tmp_path_factory.mktemp("stage")
+
+
 def test_recorded_sprite_is_one_exact_choice_and_manual_override_wins():
     outfits = {"coat": {"clothing_aliases": ["slicker"], "fallback_expression": "joy"},
                "gala": {"fallback_expression": "surprise"}}
@@ -35,7 +40,7 @@ def test_selected_world_cannot_claim_the_historical_stage_source(tmp_path):
     env.store.close()
 
 
-def test_verified_stage_uses_only_its_checkpoint_and_tokenless_prefix(tmp_path):
+def test_verified_stage_uses_only_its_checkpoint_and_tokenless_prefix(stage_root):
     import hashlib
     import json
     from import_fixtures import CAMPAIGN_ID, Env, SCENE_WITH_SERAPHINE
@@ -44,7 +49,7 @@ def test_verified_stage_uses_only_its_checkpoint_and_tokenless_prefix(tmp_path):
     from scene_fixtures import secure
     from textapi_fixtures import Device
 
-    env = Env(tmp_path)
+    env = Env(stage_root)
     identity = "0" * 31 + "1"
     state = {"actors": [{"ref": "characters:mara", "version_id": "default"}], "location_id": "quay"}
     token = hashlib.sha256(json.dumps([identity, state], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -65,7 +70,7 @@ def test_verified_stage_uses_only_its_checkpoint_and_tokenless_prefix(tmp_path):
     assert sum("/historical-stage-base/" in path for path in result.etags) == 1
     chat = next(ref for ref in env.store.load().chats if ref.campaign_id == CAMPAIGN_ID)
     env.store.close()
-    env.v1.rename(tmp_path / "offline")
+    env.v1.rename(stage_root / "offline")
     secure(env.store.root)
     with Device(env.store.root, runtime=False) as device:
         posts = device("history.page", chat=str(chat), page=1)["posts"]
@@ -108,7 +113,7 @@ def test_verified_stage_uses_only_its_checkpoint_and_tokenless_prefix(tmp_path):
 
 
 @pytest.mark.parametrize("legacy_namespace", [False, True])
-def test_reimport_upgrades_receipted_stage_and_preserves_local_presentation(tmp_path, monkeypatch, legacy_namespace):
+def test_reimport_upgrades_receipted_stage_and_preserves_local_presentation(stage_root, monkeypatch, legacy_namespace):
     from dataclasses import replace
 
     from grimoire import historical_stage
@@ -124,7 +129,7 @@ def test_reimport_upgrades_receipted_stage_and_preserves_local_presentation(tmp_
     from textapi_fixtures import Device
     from v1_fixture import CAMPAIGN, SID, write
 
-    env = Env(tmp_path)
+    env = Env(stage_root)
     scene = SCENE_WITH_SERAPHINE.replace("\n---\n", "\nlocation_history: tidewatch-keep\n---\n", 1)
     write(env.v1, f"{CAMPAIGN}/scenes/{SID}.md", scene)
     env.rescan()
@@ -185,7 +190,7 @@ def test_reimport_upgrades_receipted_stage_and_preserves_local_presentation(tmp_
         assert posts[2]["stage"]["revision"] == third.ref.revision
 
 
-def test_reimport_keeps_baseline_presentation(tmp_path):
+def test_reimport_keeps_baseline_presentation(stage_root):
     from grimoire.store import StaleWrite
     from import_fixtures import CAMPAIGN_ID, Env
     from scene_fixtures import secure
@@ -193,7 +198,7 @@ def test_reimport_keeps_baseline_presentation(tmp_path):
     from textapi_fixtures import Device
     from v1_fixture import CAMPAIGN, write
 
-    env = Env(tmp_path)
+    env = Env(stage_root)
     env.plan(WITH_CAMPAIGN).apply()
     chat = next(ref for ref in env.store.load().chats if ref.campaign_id == CAMPAIGN_ID)
     destination = env.store.root
@@ -233,7 +238,7 @@ def test_reimport_keeps_baseline_presentation(tmp_path):
 
 
 @pytest.mark.parametrize("legacy_namespace", [False, True])
-def test_malformed_view_manifest_falls_back_only_to_receipted_legacy_stage(tmp_path, monkeypatch, legacy_namespace):
+def test_malformed_view_manifest_falls_back_only_to_receipted_legacy_stage(stage_root, monkeypatch, legacy_namespace):
     from dataclasses import replace
 
     from grimoire import historical_stage
@@ -245,7 +250,7 @@ def test_malformed_view_manifest_falls_back_only_to_receipted_legacy_stage(tmp_p
     from scene_fixtures import V1_CHAT, secure
     from textapi_fixtures import Device
 
-    env = Env(tmp_path)
+    env = Env(stage_root)
     with monkeypatch.context() as compatibility:
         if legacy_namespace:
             compatibility.setattr(historical_stage, "stage_archive_source", historical_stage.legacy_stage_source)
