@@ -442,7 +442,7 @@ def test_shared_object_omission_belongs_to_each_using_world(fixture):
             write(env.v1, f"{root}/default.json", card("Model"))
             write(env.v1, f"{root}/assets/default/image-refs/avatar.json", placement(RED_ID))
     obj = next((env.v1 / "assets/image-store/objects").rglob(f"{RED_ID}.json"))
-    obj.write_text(json.dumps({**json.loads(obj.read_bytes()), "description": "An invented portrait."}))
+    obj.write_text(json.dumps({**json.loads(obj.read_bytes()), "sources": ["Private source attribution."]}))
     gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
     plan = preview(catalog, gen, worlds=["red", "shared", "empty"])
     assert any(r["reason"] == "image_metadata_not_carried" for r in plan.review()["unresolved"])

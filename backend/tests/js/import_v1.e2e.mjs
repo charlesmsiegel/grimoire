@@ -65,9 +65,23 @@ test("a V1 import's report of what it left behind is shown after the write and r
   byText(main, "button", "Preview import")[0].click();
   const review = await until(() => main.querySelector("section.import-review"), 30000, "the preview");
   assert.ok(byText(review, "summary", "Mapped authored records").length, "the preview lists native records");
-  const warned = ["Unresolved", "Mapped authored records"].flatMap(label =>
-    byText(review, "summary", label).map(node => node.textContent));
-  assert.ok(warned.length, "the preview warns of what it cannot resolve");
+  const expectedGroups = [
+    ["Not imported (1)", ["seraphine/voice_anchor.md"]],
+    ["Unresolved (1)", ["dangling_object"]],
+    ["Authored records with pending play behavior (2)", ["harbour-dawn.md", "the-salt-pact.md"]],
+    ["Authored records with pending artwork (1)", ["harbour-dawn.md"]]
+  ];
+  function checkReport(root) {
+    for (const [title, entries] of expectedGroups) {
+      const group = root.querySelectorAll("summary").find(node => node.textContent === title);
+      assert.ok(group, "the report includes " + title);
+      const rows = group.parentNode.querySelectorAll("li");
+      assert.equal(rows.length, entries.length);
+      for (const entry of entries) assert.ok(rows.some(row => row.textContent.includes(entry)), entry);
+    }
+    assert.ok(byText(root, "summary", "Mapped authored records").length);
+  }
+  checkReport(review);
 
   const firstPath = review.querySelector(".import-path").textContent;
   byText(review, "button", "Next files")[0].click();
@@ -101,8 +115,7 @@ test("a V1 import's report of what it left behind is shown after the write and r
   // after the write, the run's report stays on the page, with every warning the preview gave
   const report = await until(() => byText(main, "h2", "Import report: " + archiveName + ", run 1")[0], 15000, "the report");
   const card = report.parentNode;
-  for (const text of warned) assert.ok(byText(card, "summary", text).length, "the report keeps " + text);
-  assert.ok(byText(card, "summary", "Not imported").length, "the report keeps what was not imported");
+  checkReport(card);
   assert.ok(!main.textContent.includes("[object"), "no value is shown as an object's name");
 
   // later, from a fresh form, the same report is read back from the receipt
@@ -114,7 +127,7 @@ test("a V1 import's report of what it left behind is shown after the write and r
   byText(main, "button", "Show the last import report")[0].click();
   const again = await until(() => byText(main, "h2", "Import report: " + archiveName + ", run 1")[0], 15000, "the kept report");
   const kept = again.parentNode;
-  for (const text of warned) assert.ok(byText(kept, "summary", text).length, "the kept report still says " + text);
+  checkReport(kept);
 
   byText(main, "button", "Open saved inventory")[0].click();
   await until(() => byText(main, "label", "Whole library").length, 15000, "saved inventory");

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from grimoire.core.identity import SourceRef
 from grimoire.migrate_v1 import _layout, _text
 
-from ._art_collections import collection_members
+from ._art_collections import collection_members, foreign_greeting_collections, greeting_collection_keys
 from ._catalog_files import digest, encoded
 from ._map import ImportRefused, Selection, revision_of
 
@@ -90,6 +90,9 @@ class Scope:
         for root in self.standalone:
             self.members.add(root, tree=True)
         self.evidence.add("config.md")
+        if self.campaigns:
+            for name in ("regex.json", "prompt_layout.json"):
+                self.members.add(name)
         self.full_worlds = set(self.worlds)
         self.parents = set()
         self.dependencies = {}
@@ -131,12 +134,18 @@ class Scope:
                 self.full_worlds.add(wid)
             header = worlds[wid]["path"]
             required = {header}
+            for basename in ("default_prompt.md", "regex.json"):
+                dependency = f"worlds/{wid}/{basename}"
+                self.members.add(dependency)
+                self.related[campaign["path"] + "/campaign.md"].add(dependency)
+                required.add(dependency)
             self.members.add(header)
             campaign_header = campaign["path"] + "/campaign.md"
             self.related[campaign_header].add(header)
             if campaign["semantics"] != "resolved":
                 self.dependencies[cid] = sorted(required)
                 continue
+            self._lookup(campaign_header, f"worlds/{wid}/tracker.json")
             for a in campaign["appearances"]:
                 if not a.get("valid"):
                     continue
@@ -360,7 +369,15 @@ class Scope:
             if self.members.contains(row["source"]) and row["kind"] == "local":
                 slot = row["slot"]
                 if slot["base"] == "collection":
+                    if ("/greetings/" in row["source"] and row["source"].startswith("worlds/")
+                            and slot["scope"] == "world" and _text.safe_id(slot["scope_id"])
+                            and _text.HEX32.fullmatch(slot["record"])):
+                        self._lookup(row["source"], f"worlds/{slot['scope_id']}/assets/image-collections/{slot['record']}.json")
                     continue
+                if "/greetings/" in row["source"] and row["source"].startswith("worlds/"):
+                    from ._placement_metadata import greeting_target_files
+                    for path in greeting_target_files(row):
+                        self._lookup(row["source"], path)
                 if row["resolved_through"] == "campaign_overlay":
                     cid = row["source"].split("/")[1]
                     owners = [f"campaigns/{cid}"]
@@ -376,6 +393,16 @@ class Scope:
                         for ext in _layout.IMAGE_EXTS:
                             self._lookup(row["source"], f"{root}/{name}.{ext}")
         uses = defaultdict(set)
+        for _, collection, positions, _ in foreign_greeting_collections(images, self.members.contains):
+            for i in positions:
+                member = collection["members"][i]["member"]
+                if collection["format"] == 2:
+                    uses[member].add(collection["path"])
+                else:
+                    root = f"worlds/{collection['world']}/assets/images"
+                    self._lookup(collection["path"], f"{root}/image-refs/{member}.json")
+                    for ext in _layout.IMAGE_EXTS:
+                        self._lookup(collection["path"], f"{root}/{member}.{ext}")
         for p in images["placements"]:
             if p.get("image") and (self.members.contains(p["path"]) or self.evidence.contains(p["path"])):
                 uses[p["image"]].add(p["path"])
@@ -430,6 +457,7 @@ class Scope:
         candidates = {r["candidate"]["text"] for r in claimants if r.get("candidate")}
         result = {k: projected[k] for k in ("worlds", "campaigns", "actors", "scenes", "records",
                                             "unresolved", "losses")}
+        result["greeting_collection_keys"] = projected.get("greeting_collection_keys", {})
         result["warnings"] = [r for r in projected["findings"] if r["severity"] != "info"]
         result.update(definitions=claimants, instances=ii["instances"],
                       links=[r for r in ii["proposed_links"] if {r["subject"], r["object"]} <= candidates],
@@ -450,10 +478,14 @@ class Scope:
     def projection(self, manifest):
         """Keep exactly the fields the mapper consumes. Witnesses can withhold a candidate but never become one."""
         if self.whole:
-            return manifest
+            return {**manifest, "artwork_whole_library": True}
         m = dict(manifest)
+        m["artwork_full_worlds"] = self.full_worlds
         owned = self.members.contains
         m["entries"] = [r for r in m["entries"] if not r["path"].startswith(("characters/", "pcs/")) or owned(r["path"])]
+        m["greeting_collection_keys"] = greeting_collection_keys(manifest["images"], owned)
+        m["reviewed_placement_sidecars"] = {r["path"] for r in m["entries"]
+                                           if r["family"] == "asset_sidecar" and owned(r["path"])}
         m["worlds"] = [r for r in m["worlds"] if r["id"] in self.parents | self.full_worlds]
         m["campaigns"] = [{**r, "inheritance": [], "appearances": r["appearances"] if r["id"] in self.parent_of else []}
                           for r in m["campaigns"] if r["id"] in self.campaigns]

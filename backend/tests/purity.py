@@ -93,6 +93,9 @@ ADAPTERS = frozenset({"grimoire.adjudicationstore", "grimoire.app", "grimoire.ar
                       # Scene transfer (084) reads and writes through the store.
                       "grimoire.scenetransfer", "grimoire.shelfstore", "grimoire.sourceapi", "grimoire.speech",
                       "grimoire.store", "grimoire.sync", "grimoire.testing", "grimoire.textapi",
+                      # Historical media and response adapters resolve original bytes and owner-scoped records.
+                      "grimoire.art_original", "grimoire.historical_stage", "grimoire.placement_metadata", "grimoire.scene_instructions",
+                      "grimoire.scene_material", "grimoire.scene_responses",
                       # Source upgrade previews (079) read a whole library through the store.
                       "grimoire.sourceupgrades",
                       "grimoire.topologystore",

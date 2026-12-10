@@ -16,6 +16,7 @@ belief, a ruling or a disclosure.
 from __future__ import annotations
 
 from grimoire.cards.v1_access import imported, scenario_openings
+from .standing_instructions import fresh_instructions
 
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -78,6 +79,7 @@ from grimoire.prompthistory import (
     MAX_SNAPSHOTS, MAX_SNAPSHOT_BYTES, BufferedPrompt, CaptureRef, current_history, native_chat_creation, native_turns,
 )
 from grimoire.providers.meter import TurnMeter
+from grimoire.providers.request import freeze_messages
 from grimoire.runtime import GenerationRuntime, LabelRuntime, RunFence
 from grimoire.runtime.runtime import observe_npc_prompts
 from grimoire.narration_review import ExtractionRuntime
@@ -695,7 +697,7 @@ class SceneRunner:
 
     @traced("generate")
     def generate(self, chat: ChatRef, by, *, speakers: Iterable[InstanceRef] | None = None,
-                 director: bool = False, _direction=None) -> Take:
+                 director: bool = False, _direction=None, _opener=None, _offscreen=False) -> Take:
         """One new proposed take for the open turn (a turn with no post is opened when none is).
 
         Each speaker's call is briefed from its own knowledge and only what it heard; a director reply,
@@ -780,7 +782,7 @@ class SceneRunner:
                 return
             view = pack_view(assemblies[brief.actor]["pack"], brief.actor)
             frame = BufferedPrompt.build(CaptureRef(record.ref, number, brief.actor, str(call)), {
-                "messages": [{"role": item.role, "content": item.content} for item in request.messages],
+                "messages": freeze_messages(request.messages),
                 "max_output_tokens": request.max_output_tokens,
                 "route": {"provider_id": chosen_route.provider_id, "model": chosen_route.model},
                 "actor_revision": str(brief.voice.actor_revision) if brief.voice.actor_revision is not None else None,
@@ -799,7 +801,9 @@ class SceneRunner:
                 if _direction is not None:
                     director_view = self._director_brief(context, heard_turns, direction=_direction.text)
                 else:
-                    director_view = self._director(context, heard_turns) if director else None
+                    director_view = (self._director_brief(context, (), opener=_opener) if _opener is not None
+                                     else self._director_brief(context, heard_turns, offscreen=True) if _offscreen
+                                     else self._director(context, heard_turns) if director else None)
                 if full_plan is not plan:
                     captured = continuity_snapshot(self, context, choices=tuple(
                         brief.intention for brief in briefs if brief.intention is not None))
@@ -846,10 +850,15 @@ class SceneRunner:
                         # pre-provider facts and freshness fence: a decision call must not refresh canon.
                         captured = replace(captured, facts=replace(captured.facts, intentions=tuple(
                             brief.intention for brief in briefs if brief.intention is not None)))
+                    picture_options = {}
+                    history_briefs = [*briefs, director_view[0]] if director_view else briefs
+                    if any(line.pictures for brief in history_briefs for line in brief.heard):
+                        from .heard_pictures import HeardPictures
+                        picture_options["picture_reader"] = lambda listener: HeardPictures(self, chat, listener)
                     with observe_npc_prompts(meter, observe_prompt if ticket is not None else None):
                         outcome = self.runtime.run_turn(meter, briefs, controls=scene.controls,
                                                         director=director_view[0] if director_view else None,
-                                                        token=token, scene_voices=silent, hears=_hearing(scene, rooms))
+                                                        token=token, scene_voices=silent, hears=_hearing(scene, rooms), **picture_options)
             except Exception as error:
                 # Preserve every attempted decision/narration call after running was published.
                 outcome = None
@@ -961,7 +970,8 @@ class SceneRunner:
                                   authored_evidence=self._authored_evidence(context))
             packed.count(items=len(built.pack.items), omitted=len(built.pack.omitted))
         view = snapshot_actor_view(snap.instance(actor), snap, knowledge)
-        kwargs = dict(heard=heard, secrets=self.secrets, names=scene.names, context=built.pack, snapshot=snap)
+        kwargs = dict(heard=heard, secrets=self.secrets, names=scene.names, context=built.pack, snapshot=snap,
+                      standing=fresh_instructions(self, scene, turns, actor))
         from grimoire.import_v1.portrayal_sidecars import speaker_sections
         kwargs["guidance"] = speaker_sections(self.store, self.handle, self.owner, scene, snap, actor, voice,
                                               render(heard), built.pack, self.portrayal_policy)
@@ -977,6 +987,9 @@ class SceneRunner:
                 except DecisionError as error:
                     raise _refuse(error.reason, "the recorded decision cannot be replayed") from None
             brief = npc_brief(view, voice, **kwargs, intention=choice)
+        if brief.standing:
+            from grimoire.generation.brief import npc_messages
+            npc_messages(brief)  # preflight the complete audible prompt before reserving provider work
         return dict(brief=brief, pack=built.pack, choice=choice, view=view, voice=voice,
                     kwargs=kwargs, knowledge=knowledge, agenda=agenda)
 
@@ -1095,12 +1108,21 @@ class SceneRunner:
         with span("brief.director"):
             return self._director_brief(context, turns)
 
-    def _director_brief(self, context: _Context, turns: Sequence[TurnRecord], *, direction: str | None = None):
+    def _director_brief(self, context: _Context, turns: Sequence[TurnRecord], *, direction: str | None = None,
+                        opener=None, offscreen=False):
         scene, chat = context.scene, context.scene.chat
         scenario = _scenario_text(context)
+        if opener is not None:
+            mode, seed = opener
+            scenario = scenario or context.captured.chat.label or "Open this scene."
+            direction = ("Adapt this opening for the present scene:\n" + seed if mode == "adapt"
+                         else "Write an opening for this scene." + ("\nOpening cue: " + seed if seed else ""))
+        if offscreen:
+            scenario = scenario or context.captured.chat.label or "The current offscreen scene."
+            direction = "Continue this offscreen scene with the present cast."
         if not scenario:
             raise _refuse("no_scenario", "a director reply needs a bound scenario or a premise")
-        table = table_lines(turns, scene.names, before=scene.imported,  # 041: on a stage, what a PC heard then
+        table = table_lines(turns, scene.names, before=scene.imported if opener is None else None,  # the opener starts at turn zero
                             outcomes=outcome_lines(self, turns, scene.names)[0], as_heard=True)
         with span("pack") as packed:
             lore = chat_lore(context.view, chat, table_text=render(table), budget=self.budget,
@@ -1113,7 +1135,11 @@ class SceneRunner:
         brief = director_brief(scenario, campaign_id=chat.campaign_id, present=here,
                                controls=scene.controls, names=names, heard=table, secrets=self.secrets, lore=lore,
                                snapshot=context.captured.snapshot, direction=direction,
-                               directory=directory, private_dossiers=private_dossiers)
+                               directory=directory, private_dossiers=private_dossiers,
+                               standing=fresh_instructions(self, scene, turns, opener=opener is not None))
+        if brief.standing:
+            from grimoire.generation.brief import director_messages
+            director_messages(brief)
         return brief, tuple(f"{ref}#{name}" for ref, name in brief.unscreened)
 
     def _finished(self, record: TurnRecord, running: Take, plan, meter: TurnMeter, outcome, failure: str | None,

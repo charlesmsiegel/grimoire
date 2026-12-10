@@ -652,6 +652,7 @@ class InferenceApi:
         for key in ("key_env", "fallbacks", "max_tokens_field", *PRICE_KEYS):
             raw.pop(key, None)
         raw.update(provider_id=profile["id"], profile_id=profile["id"], base_url=profile["base_url"],
+                   vision=profile.get("vision", "auto"),
                    protocol=profile["protocol"], profile_requires_key=profile["auth"] != "none", model=args["model"])
         try:
             config = parse_model_config(raw, device_settings=True)

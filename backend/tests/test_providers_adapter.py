@@ -722,3 +722,118 @@ def test_connect_that_uses_up_the_deadline_sends_nothing():
     assert world.adapter._transport.sends == []
     assert [(a.outcome, a.usage) for a in world.meter.ledger.attempts] == [
         ("not_sent", TokenUsage(0, 0))]
+
+
+def test_reviewed_post_refs_are_lowered_per_attempt_before_approval():
+    from grimoire.providers.request import PostImage, compose_images
+    from grimoire.providers.post_images import PostImages
+
+    world = World([ConnectFail(), reply()], attempts=2)
+    seen = []
+    picture = PostImage("campaign:camp/chat/story", "p-1", "campaign:camp/image/seal", "actor:camp/npc-a")
+    model = ModelRequest((ChatMessage("user", "A seal.", images=(picture,)),), 10)
+    policy = PostImages(lambda route: 1 if route == PRIMARY else 0,
+                        lambda ref: ("image/png", b"PNG") if ref == picture else None)
+    prepared = compose_images(model, policy.budget(PRIMARY))
+    result = world.adapter.execute(world.meter, world.call, prepared, [PRIMARY, BACKUP], world.handle,
+        post_images=policy, approvals=lambda label, number, data: seen.append(json.loads(open_envelope(data)[1])))
+    assert result.status == "accepted"
+    assert seen[0]["messages"][0]["content"] == [{"type": "text", "text": "A seal."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,UE5H"}}]
+    assert seen[1]["messages"] == [{"role": "user", "content": "A seal."}]
+    assert world.transport.sends[-1].body == json.dumps(seen[1], separators=(",", ":")).encode()
+    assert not compose_images(model, 0).messages[0].images
+
+@pytest.mark.parametrize("status", [400, 404, 413, 415, 422])
+def test_image_rejection_uses_one_booked_text_attempt_on_same_route(status):
+    from grimoire.providers.post_images import PostImages
+    from grimoire.providers.request import PostImage
+
+    world = World([Status(status), reply()], attempts=2)
+    picture = PostImage("campaign:camp/chat/x", "p1", "campaign:camp/image/x", "actor:camp/a")
+    model = ModelRequest([ChatMessage("user", "Visible seal", images=(picture,))], 10)
+    policy = PostImages(lambda route: 1, lambda ref: ("image/png", b"PNG"))
+    result = world.adapter.execute(world.meter, world.call, model, [PRIMARY, BACKUP], world.handle,
+                                   post_images=policy)
+    assert result.status == "accepted"
+    first, second = world.transport.sends
+    assert first.url == second.url
+    assert isinstance(json.loads(first.body)["messages"][0]["content"], list)
+    assert json.loads(second.body)["messages"][0]["content"] == "Visible seal"
+    assert world.meter.summary().total.attempts == 2
+
+@pytest.mark.parametrize("mode,mime", [("RGB", "image/jpeg"), ("RGBA", "image/png")])
+def test_provider_picture_is_a_bounded_decoded_frame_with_no_original_metadata(mode, mime):
+    import io
+    from PIL import Image, PngImagePlugin
+    from grimoire.providers.post_images import encode_post_picture
+
+    original = io.BytesIO()
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text("owner-note", "private-canary")
+    Image.new(mode, (2048, 1024)).save(original, "PNG", pnginfo=metadata)
+    actual, wire = encode_post_picture(original.getvalue())
+    assert actual == mime and b"private-canary" not in wire
+    with Image.open(io.BytesIO(wire)) as image:
+        assert image.size == (1024, 512)
+        image.load()
+    assert encode_post_picture(original.getvalue()[:43]) is None
+
+def test_replay_keeps_original_references_and_rechecks_the_current_budget():
+    from grimoire.providers.post_images import PostImages
+    from grimoire.providers.request import PostImage, compose_images, freeze_messages, restore_messages
+    first, second = (PostImage("campaign:shore#chat/trip", f"p{n}", f"world:shore#image/a{n}", "director")
+                     for n in (1,2))
+    initial = ModelRequest([ChatMessage("user","Two seals",images=(first,second))], 12)
+    serialized = json.dumps(freeze_messages(initial.messages))
+    assert "base64" not in serialized
+    restored = ModelRequest(restore_messages(json.loads(serialized)),12)
+    loads = []
+    def picture(ref):
+        loads.append(ref)
+        return "image/png", b"PNG"
+    assert PostImages(lambda _:0,picture).messages(restored,PRIMARY)[1] == 0 and not loads
+    assert PostImages(lambda _:1,picture).messages(restored,PRIMARY)[1] == 1 and loads == [second]
+    empty = ModelRequest(restore_messages(freeze_messages(compose_images(initial,0).messages)),12)
+    assert PostImages(lambda _:2,picture).messages(empty,PRIMARY)[1] == 0 and loads == [second]
+
+def test_frozen_parts_keep_text_positions_and_drop_empty_reply_carriers():
+    from grimoire.providers.post_images import PostImages
+    from grimoire.providers.request import PostImage, compose_images
+    first = PostImage("chat","p1","image","director", after=5)
+    carried = PostImage("chat","p2","image","director", after=0, carried_alt="harbour")
+    msg = ChatMessage("user","First second", images=(first,))
+    carrier = ChatMessage("user","",images=(carried,), carrier=True)
+    model = ModelRequest([msg, carrier], 12)
+    policy = PostImages(lambda route:2 if route == PRIMARY else 0, lambda ref:("image/png",b"PNG"))
+    rows, count = policy.messages(model, PRIMARY)
+    assert count == 2
+    assert [p.get("text") for p in rows[0]["content"]] == ["First", None, " second"]
+    assert rows[1]["content"][0]["text"] == "[Image from the previous reply: harbour]"
+    assert policy.messages(model,BACKUP) == ([{"role":"user", "content":"First second"}],0)
+    assert compose_images(model, 0).messages == (ChatMessage("user","First second"),)
+
+def test_echoed_private_image_is_scrubbed_before_diagnostic_truncation():
+    from grimoire.providers.adapter import _redact
+    echo = r'{"detail":"data:image\/png;base64,PRIVATE\/TAIL\u002bSECRET"}'
+    assert _redact(echo, None) == r'{"detail":"data:image\/png;base64,[elided]"}'
+
+def test_tagged_frozen_messages_resolve_only_original_ordered_references():
+    from grimoire.providers.request import PostImage, tagged_messages
+    original = PostImage("chat", "post", "slot", "actor")
+    refs = []
+    def resolve(url):
+        refs.append(url)
+        return original if url == "/api/known" else None
+    rows = [{"role": "user", "content": [
+        {"type": "text", "text": "Before"}, {"type": "image_ref", "url": "/api/known", "alt": "one", "carried": False},
+        {"type": "text", "text": "After"}]},
+        {"role": "user", "carrier": True, "content": [
+            {"type": "image_ref", "url": "/api/missing", "alt": "other", "carried": True}]}]
+    messages = tagged_messages(rows, resolve)
+    assert len(messages) == 1 and messages[0].content == "BeforeAfter"
+    assert len(messages[0].images) == 1 and messages[0].images[0].after == 6
+    assert refs == ["/api/known", "/api/missing"]
+    import pytest
+    with pytest.raises(ValueError):
+        tagged_messages([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:private"}}]}], resolve)

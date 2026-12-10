@@ -144,3 +144,14 @@ returns `incomplete` with code `unreachable`, and the phone plays on offline.
   forwarded port.
 - **Generation needs a model.** Without one configured, `generate` is refused `no_runtime`. Everything else
   works offline.
+
+
+## Recovered scene responses
+
+Owner operations take the canonical `chat` reference. `responses.list` returns group IDs and the current scene revision. `responses.compare` returns candidate IDs, parts and eligible restorations. `responses.activate`, `responses.revise` and `responses.restore` require the reviewed revision. `responses.sources` lists pinned originals. `responses.original` serves a verified bounded page by ref. `responses.export` returns the active story as Markdown, plain text or raw JSON.
+
+`responses.retire` takes `chat`, `group`, `variant`, and the `expected` scene revision. **Retire alternate** removes an inactive candidate from that response's switcher. Select the desired current reply first. The active story, original source and ordered scene steering remain available on paired devices.
+
+`responses.extend` and `responses.reroll` require the group, parent candidate and stable request ID. The ID belongs to the owner and chat across both operations. Matching retries return the prior outcome, including uncertainty after interruption. A different submission at the same ID is refused. `responses.cancel` takes the chat and request ID.
+
+`instructions.read` and `instructions.save` edit a single scoped direction. Choose a verified actor for its own character note. `instructions.scope_read` and `instructions.scope_save` take a qualified world source or campaign and matching default level. Writes require the expected revision. `instructions.resolve` resolves competing field versions through an authenticated peer. `steering.read` and `steering.save` preserve ordered guidance. `scene.end_review` returns steering, story, citation choices and the current basis. `scene.end_save` rechecks the basis before writing the wrap-up. `scene.generate_opener` and `scene.generate_offscreen` request a locally authorized generation.

@@ -7,13 +7,14 @@ from collections.abc import Mapping
 
 from grimoire import history_directions as directions
 from grimoire.chats import CHAT_SCHEMA, chat_from_payload
-from grimoire.core.identity import ChatRef, SourceRef, TranscriptRef
+from grimoire.chats.schemas import base_schema
+from grimoire.core.identity import ChatRef, ScopeRef, SourceRef, TranscriptRef
 from grimoire.history_original import ORIGINAL_SCHEMA, OriginalUnavailable, decode_part, descriptors
 from grimoire.recovered_history import (
     RECOVERED_CHAT_SCHEMA, HistorySource, page_set_gap, recovered_chat_from_payload, verified_page,
 )
 from grimoire.store.envelope import parse_record, parse_scope_record, parse_source
-from grimoire.store.jsonfmt import etag, parse_strict
+from grimoire.store.jsonfmt import etag, parse_strict, thaw
 from grimoire.store.layout import address_parts, classify, manifest_parts, name_key
 
 
@@ -30,7 +31,7 @@ def _path(ref):
 def _kind(path):
     parts = tuple(path.split("/"))
     if (parts[:2] == ("sources", "import") or
-            parts[0] == "campaigns" and len(parts) >= 4 and parts[2] in ("chats", "transcripts")):
+            parts[0] == "campaigns" and len(parts) >= 3 and parts[2] in ("scope.json", "chats", "transcripts")):
         found = classify(parts)
         if found:
             return found
@@ -68,20 +69,24 @@ def _original(files, pin, manifests):
     manifest = manifests[manifest_path]
     if manifest.source != pin.source or manifest.owner != root.owner:
         raise _Missing(manifest_path, "original archive manifest address or owner differs")
+    _verify_bytes(files, pin, chunks, root.owner, source.size, source.sha256)
+    return ref, source, root.owner
+
+
+def _verify_bytes(files, pin, chunks, owner, size, digest):
     total = 0
     checksum = hashlib.sha256()
     for seq, item in enumerate(chunks, 1):
         chunk_path = _path(SourceRef.parse(item["ref"]))
         chunk = _document(files, chunk_path, parse_record, "original chunk missing or malformed")
         try:
-            part = decode_part(item, seq, chunk, etag(files[chunk_path]), root.owner)
+            part = decode_part(item, seq, chunk, etag(files[chunk_path]), owner)
         except (TypeError, ValueError, KeyError, AttributeError) as error:
             raise _Missing(chunk_path, "original chunk owner, ordinal, pin or bytes differ") from error
         total += len(part)
         checksum.update(part)
-    if total != source.size or checksum.hexdigest() != source.sha256:
-        raise _Missing(path, "assembled original differs from its reviewed byte length or SHA-256")
-    return ref, source, root.owner
+    if total != size or checksum.hexdigest() != digest:
+        raise _Missing(_path(pin), "assembled original differs from its reviewed byte length or SHA-256")
 
 
 def _pages(files, chat, owner, physical):
@@ -110,7 +115,7 @@ def _history(data, ref):
         return None
     if not isinstance(document, Mapping):
         return None
-    schema, payload = document.get("schema"), document.get("payload")
+    schema, payload = base_schema(document.get("schema")), document.get("payload")
     if schema == CHAT_SCHEMA and isinstance(payload, Mapping) and "v1_history" in payload:
         payload = payload["v1_history"]
     elif schema != RECOVERED_CHAT_SCHEMA:
@@ -120,7 +125,66 @@ def _history(data, ref):
         raise _Missing(_path(ref), "historical chat address or owner differs")
     if schema == CHAT_SCHEMA:
         chat_from_payload(ref, env.schema, env.payload)
-    return recovered_chat_from_payload(ref, RECOVERED_CHAT_SCHEMA, payload), env.owner
+    return recovered_chat_from_payload(ref, RECOVERED_CHAT_SCHEMA, payload), env
+
+
+def _responses(files, chat, env, verified, dependencies):
+    from grimoire.scene_material import SourceFile, file_descriptors
+    from grimoire.scene_responses.selection import STATE, _pin
+
+    scene_path = _path(chat.ref)
+    scope_ref = ScopeRef(chat.ref.campaign_id)
+    scope_path = _path(scope_ref)
+    pins = env.extra.get("response_files", ())
+    archive = "import:" + chat.source.archive_id
+    if pins:
+        dependencies.add(scope_path)
+        scope = _document(files, scope_path, parse_scope_record, "response source campaign is unavailable")
+        if scope.owner != env.owner or scope.address != scope_ref:
+            raise _Missing(scope_path, "response source campaign differs from the chat")
+        world = scope.payload.get("world")
+        world_source = world.get("source") if isinstance(world, Mapping) else None
+        paths = set()
+        for raw in pins:
+            pin = SourceRef.parse(raw)
+            path = _path(pin)
+            dependencies.add(path)
+            if pin.source != archive or pin.kind != "instruction-file":
+                raise _Missing(scene_path, "response file pin belongs to another archive")
+            if (pin, env.owner) not in verified:
+                root = _document(files, path, parse_record, "response source file is unavailable")
+                try:
+                    if root.address != pin or root.owner != env.owner:
+                        raise ValueError("response file owner or address differs")
+                    parts = file_descriptors(pin, root)
+                    source = SourceFile(**root.payload["source"])
+                except (TypeError, ValueError, KeyError, AttributeError) as error:
+                    raise _Missing(path, "response source file has inconsistent provenance") from error
+                _verify_bytes(files, pin, parts, env.owner, source.size, source.sha256)
+                verified[pin, env.owner] = source
+            source = verified[pin, env.owner]
+            if source.scope not in (str(scope_ref), world_source) or source.path in paths:
+                raise _Missing(scene_path, "response file has a different scope or an ambiguous source path")
+            paths.add(source.path)
+            dependencies.discard(path)
+        dependencies.discard(scope_path)
+
+    value = env.extra.get("response_state")
+    seen = set()
+    while value is not None:
+        ref = SourceRef.parse(value)
+        path = _path(ref)
+        dependencies.add(path)
+        if ref in seen:
+            raise _Missing(path, "response revision ancestry repeats")
+        seen.add(ref)
+        record = _document(files, path, parse_record, "response revision is unavailable")
+        body = thaw(record.payload)
+        if (not isinstance(body, dict) or ref != _pin(chat, body) or record.address != ref or record.owner != env.owner
+                or record.extra.get("schema") != STATE or body.get("chat") != str(chat.ref)
+                or body.get("source_sha256") != chat.source.sha256):
+            raise _Missing(path, "response revision differs from its chat or source")
+        value = body.get("previous")
 
 
 def _direction_source(source):
@@ -200,8 +264,8 @@ def uncertain_pages(scan):
 def needs_check(writes, removals):
     for path in (*writes, *removals):
         kind, ref = _kind(path)
-        if kind in ("chat", "transcript", "manifest") or (kind == "definition" and
-                ref.kind in ("scene-file", "scene-file-chunk", "v1-direction")):
+        if kind in ("chat", "transcript", "manifest", "scope") or (kind == "definition" and
+                ref.kind in ("scene-file", "scene-file-chunk", "v1-direction", "instruction-file", "response-state")):
             return True
     return False
 
@@ -217,6 +281,7 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
     changed = set(writes) | set(removals) | set(inspect)
     indexes, chats, archives = defaultdict(set), defaultdict(set), set()
     direction_changes = defaultdict(set)
+    response_archives, scopes = set(), set()
     for path in changed:
         kind, ref = _kind(path)
         if kind == "manifest" and _direction_source(ref):
@@ -225,6 +290,11 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
             direction_changes[ref.source].add(path)
         elif kind == "manifest" and ref.count(":") == 1:
             archives.add(ref)
+        elif kind == "scope":
+            scopes.add(ref.campaign_id)
+        elif kind == "definition" and (ref.kind in ("instruction-file", "response-state") or
+                                       ref.kind == "scene-file-chunk" and ref.entity_id.startswith("m-")):
+            response_archives.add(ref.source)
         elif kind == "definition" and ref.kind == "scene-file":
             indexes[ref].add(path)
         elif kind == "definition" and ref.kind == "scene-file-chunk":
@@ -235,7 +305,7 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
             chats[ref].add(path)
         elif kind == "transcript":
             chats[ChatRef(ref.campaign_id, ref.chat_id)].add(path)
-    if not (indexes or chats or archives or direction_changes):
+    if not (indexes or chats or archives or direction_changes or response_archives or scopes):
         return {}
     files = current
     if writes or removals:
@@ -286,6 +356,7 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
                 pass
 
     scenes = {}
+    response_sources = {}
     notes = {}
     # A changed transcript can invalidate an offline revision even if its head did not change.
     dependent_paths = defaultdict(set)
@@ -310,11 +381,20 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
             entry = _history(files[path], ref)
             if entry is None:
                 continue
-            scenes[ref] = entry
-            history, chat_owner = entry
+            history, envelope = entry
+            chat_owner = envelope.owner
+            scenes[ref] = (history, chat_owner)
             if ref in chats:
                 dependent_paths[directions.source_for(history.source.archive_id)].update(chats[ref])
             pin = history.source.original_ref(ref)
+            if (envelope.extra.get("response_files") or envelope.extra.get("response_state")) and (
+                    ref in chats or pin.source in archives or pin.source in response_archives or ref.campaign_id in scopes):
+                dependencies = {path}
+                try:
+                    _responses(files, history, envelope, response_sources, dependencies)
+                except _Missing as error:
+                    block((*dependencies, error.path), error)
+                    raise
             if ref not in chats and pin not in indexes and pin.source not in archives:
                 continue
             try:

@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
+from pathlib import PurePosixPath
 
-from grimoire.core.identity import OwnerRef
+from grimoire.art_original import Original
+from grimoire.core.identity import OwnerRef, SourceRef
 from grimoire.images import Placement
 from grimoire.migrate_v1 import _images, _layout, _text
 
-from ._map import MISSING_NOTES, Placing, _focus, _sha
+from ._map import Definition, MISSING_NOTES, Placing, _display, _focus, _sha, revision_of, storable
+
+
+BUNDLE_ART_SUFFIXES = frozenset({".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",
+                               ".tif", ".tiff", ".webp"})
 
 
 def _owner_key(owner):
@@ -197,3 +204,152 @@ def scope_placement(mapper, row, campaigns, objects, blobs, library_slots):
     mapper.out.placings.append(placing)
     if world_library:
         library_slots[world_name] = placing
+
+
+def project_object(raw: dict, scope: str) -> dict:
+    """Return display metadata authorized for one V1 placement owner."""
+    projected = {}
+    if isinstance(raw.get("description"), str):
+        projected["description"] = raw["description"]
+    associations = raw.get("associations")
+    if isinstance(associations, list):
+        projected["associations"] = [
+            {key: entry[key] for key in ("kind", "relation", "scope", "id")}
+            for entry in associations
+            if isinstance(entry, dict) and entry.get("scope") == scope
+            and all(isinstance(entry.get(key), str) for key in ("kind", "relation", "id"))
+        ]
+    reviews = raw.get("reviews")
+    if isinstance(reviews, dict) and isinstance(reviews.get("subjects"), list):
+        projected["reviews"] = {"subjects": [value for value in reviews["subjects"] if value == scope]}
+    return projected
+
+
+def map_metadata(mapper, pictures):
+    """Give each reviewed picture an independently editable, source-qualified metadata record."""
+    campaigns = {c.campaign_id: c for c in mapper.out.campaigns}
+    for picture in pictures:
+        image = picture.ref
+        if not picture.metadata:
+            continue
+        cid = image.campaign_id
+        source = image.scope if cid is None else mapper.cast_source(cid)
+        payload = {"image": str(image), "v1_scope": picture.metadata_scope, **picture.metadata}
+        digest = _sha(json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
+        ref = SourceRef(source, "image-metadata", "meta-" + image.image_id, revision_of(digest))
+        if not storable(ref):
+            mapper.unresolved(picture.legacy_id, "unstorable_id", str(ref))
+            continue
+        if cid is not None and source not in mapper.out.sources:
+            campaign = campaigns[cid]
+            legacy = mapper.legacy(f"campaigns/{campaign.v1_id}")
+            if mapper.skipped(legacy):
+                continue
+            mapper.out.sources[source] = {"campaign_id": cid, "title": _display(f"{campaign.title} cast", cid),
+                                          "legacy_id": legacy, "links": []}
+        mapper.out.definitions[ref] = Definition(ref, picture.legacy_id, {
+            "name": "Picture metadata", "payload": payload, "schema": "grimoire.image-metadata.v1",
+        })
+        picture.metadata_ref = ref
+
+
+def global_originals(mapper):
+    """Unprojected object sidecars and unplaced encodings belong to an explicit archive review."""
+    scope = "import:" + mapper.archive
+    images = mapper.m["images"]
+    for row in (*images["objects"], *images["blobs"]):
+        path = row["path"]
+        entry = mapper.entries.get(path)
+        if not entry or not entry.get("sha256"):
+            continue
+        def capture():
+            legacy = mapper.legacy(path)
+            try:
+                data = mapper.out.art_capture.file(path, mapper.read)
+            except ValueError:
+                mapper.unresolved(legacy, "art_original_unavailable", "size_limit")
+                return
+            digest = data.sha256
+            if entry["sha256"] != digest or entry["size"] != data.size:
+                mapper.unresolved(legacy, "art_original_unavailable", "digest_mismatch")
+                return
+            mapper.out.originals[scope, path] = Original(mapper.archive, scope, path, digest, data, None)
+        mapper.guarded(capture)
+
+def bundle_art_originals(mapper):
+    """Retain reviewed world bundle art and inactive artwork as owner-only originals."""
+    whole = mapper.m.get("artwork_whole_library", False)
+    full = mapper.m.get("artwork_full_worlds", mapper.sel.worlds)
+    for path, entry in mapper.entries.items():
+        coordinates = path.split("/", 2)
+        if len(coordinates) != 3 or coordinates[0] != "worlds" or entry["kind"] != "file":
+            continue
+        world = coordinates[1]
+        scope = mapper.sel.worlds.get(world)
+        if (scope not in mapper.out.sources or (not whole and world not in full)
+                or (scope, path) in mapper.out.originals
+                or PurePosixPath(path).suffix.lower() not in BUNDLE_ART_SUFFIXES):
+            continue
+        def capture():
+            legacy = mapper.legacy(path)
+            if mapper.skipped(legacy):
+                return
+            digest = entry.get("sha256")
+            if not digest:
+                mapper.unresolved(legacy, "art_original_unavailable", entry.get("reason") or "unreadable")
+                return
+            try:
+                data = mapper.out.art_capture.file(path, mapper.read)
+            except ValueError:
+                mapper.unresolved(legacy, "art_original_unavailable", "size_limit")
+                return
+            if data.sha256 != digest or data.size != entry["size"]:
+                mapper.unresolved(legacy, "art_original_unavailable", "digest_mismatch")
+                return
+            mapper.out.originals[scope, path] = Original(mapper.archive, scope, path, digest, data, None)
+
+        mapper.guarded(capture)
+
+
+def map_outfit_library(mapper, layer, campaign=None):
+    """Store the sparse, reviewed outfit patch under its original portrayal's authority."""
+    owner = layer["owner"]
+    legacy = mapper.legacy(layer["path"])
+    if mapper.skipped(legacy):
+        return
+    if layer.get("status") != "available":
+        mapper.out.not_imported.append({"legacy_id": legacy, "family": "expression_settings"})
+        return
+    world = (mapper.out.sources.get(campaign.world, {}).get("world") if campaign else owner["scope_id"])
+    portrayal = mapper.portrayals.get((world, owner["base"], owner["record"], owner["version"]))
+    if portrayal is None:
+        mapper.unresolved(legacy, "placement_subject_not_imported")
+        return
+    subjects = [str(portrayal.unpinned())]
+    source = portrayal.source
+    if campaign:
+        subjects = [str(actor.ref) for actor in campaign.actors if actor.definition == portrayal
+                    and actor.extras["v1"]["ref"] == f"{owner['base']}/{owner['record']}"]
+        source = mapper.cast_source(campaign.campaign_id)
+        if source not in mapper.out.sources:
+            mapper.out.sources[source] = {"campaign_id": campaign.campaign_id,
+                                          "title": _display(f"{campaign.title} cast", campaign.campaign_id),
+                                          "legacy_id": campaign.legacy_id, "links": []}
+    try:
+        data = mapper.read(layer["path"])
+    except (OSError, ValueError, KeyError):
+        mapper.unresolved(legacy, "expression_layer_unavailable", "unreadable manifest")
+        return
+    if _sha(data) != mapper.entries[layer["path"]].get("sha256"):
+        mapper.unresolved(legacy, "expression_layer_unavailable", "changed manifest")
+        return
+    manifest = json.loads(data)
+    payload = {k: manifest.get(k) for k in ("outfits", "default_outfit", "hidden_outfits", "hidden_expressions")}
+    payload.update(subjects=subjects, portrayal=str(portrayal), publication=layer["revision"])
+    digest = _sha(json.dumps(payload, sort_keys=True, ensure_ascii=True))
+    ref = SourceRef(source, "outfit-library", "outfits-" + _sha(str(portrayal.unpinned()))[:24], revision_of(digest))
+    if not storable(ref):
+        mapper.unresolved(legacy, "unstorable_id", str(ref))
+        return
+    mapper.out.definitions[ref] = Definition(ref, legacy, {"name": f"{owner['record']} outfits",
+        "payload": payload, "schema": "grimoire.outfit-library.v1"})

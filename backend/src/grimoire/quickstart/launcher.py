@@ -13,6 +13,7 @@ See docs/QUICKSTART.md.
 from __future__ import annotations
 
 from grimoire.cards.v1_access import content_issue, imported, scenario_openings
+from grimoire.scene_responses.schemas import base_schema
 
 from collections.abc import Mapping
 
@@ -124,7 +125,7 @@ class QuickStart:
             scene = self._scene(chat)
             self._at_table(scene, player)
             stored = self.store.read(chat)
-            if stored.record.schema == RECOVERED_CHAT_SCHEMA:
+            if base_schema(stored.record.schema) == RECOVERED_CHAT_SCHEMA:
                 if opening is not None:
                     raise QuickStartRefused("already_begun", "A recovered scene continues after its original history.")
                 return Started(chat)

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 from grimoire.core.boundaries import NarrationSegment
@@ -38,17 +38,17 @@ def _speaker(actor: InstanceRef, names: Mapping[InstanceRef, str]) -> str:
     return _clip(names.get(actor) or actor.instance_id)
 
 
-def _heard(speaker: str, text: str, actor: InstanceRef | None) -> HeardLine | None:
+def _heard(speaker: str, text: str, actor: InstanceRef | None, role: str = "assistant") -> HeardLine | None:
     """A heard line, or ``None`` for one that says nothing a listener could hear (027 needs words)."""
     try:
-        return HeardLine(_clip(speaker), _clip(text), actor)
+        return HeardLine(_clip(speaker), _clip(text), actor, role)
     except GenerationError:
         return None
 
 
 def _post_line(post: Post, names: Mapping[InstanceRef, str]) -> HeardLine | None:
     text = post.text if post.channel is not None else f"*{post.text.strip('*').strip() or post.text}*"
-    return _heard(_speaker(post.actor, names), text, post.actor)
+    return _heard(_speaker(post.actor, names), text, post.actor, "user")
 
 
 def audible(post: Post) -> bool:
@@ -85,6 +85,30 @@ class ImportedHistory:
 class WitnessedPage(TranscriptPage):
     """In-memory projection of a historical page with the actors verified present for each line."""
     witnesses: tuple[frozenset[InstanceRef], ...] = ()
+    # Post id -> source offsets, display text and an optional recognized local image route.
+    image_occurrences: Mapping[str, tuple[tuple[int, int, str, str | None], ...]] = field(
+        default_factory=lambda: MappingProxyType({}), compare=False)
+
+
+def _witnessed_line(page, post, names, player):
+    from grimoire.generation.brief import HeardPicture
+
+    text = post.text or ""
+    pieces, pictures = [], []
+    cursor = projected = 0
+    for index, (start, end, alt, url) in enumerate(page.image_occurrences.get(post.post_id, ())):
+        pieces.extend((text[cursor:start], alt))
+        projected += start - cursor + len(alt)
+        cursor = end
+        if projected < MAX_LINE_CHARS and url is not None:
+            picture = HeardPicture.from_post(page, post, index, url)
+            if picture is not None:
+                pictures.append(picture)
+    if not pieces:
+        return _imported_line(post, names, player)
+    pieces.append(text[cursor:])
+    found = _imported_line(post, names, player, text="".join(pieces))
+    return (replace(found[0], pictures=tuple(pictures)), found[1]) if found else None
 
 
 def _witnessed_history(pages, listeners, names, player, limit):
@@ -94,7 +118,7 @@ def _witnessed_history(pages, listeners, names, player, limit):
     by_actor = {actor: deque(maxlen=limit) for actor in actors}
     for page in pages:
         for post, witnesses in zip(page.posts, page.witnesses, strict=True):
-            found = _imported_line(post, names, player)
+            found = _witnessed_line(page, post, names, player)
             if found is None:
                 continue
             line, spoken = found
@@ -122,12 +146,13 @@ def _narrated(post: ImportedPost) -> bool:
                                                and not (post.speaker.label or "").strip())
 
 
-def _imported_line(post: ImportedPost, names: Mapping[InstanceRef, str], player: str | None,
+def _imported_line(post: ImportedPost, names: Mapping[InstanceRef, str], player: str | None, *, text: str | None = None,
                    ) -> tuple[HeardLine, bool] | None:
     """A post's line and whether the imported cast heard it (``False``: the table's only)."""
     if post.hidden or post.active is None or post.speaker.role not in _TABLE_ROLES:
         return None
-    text = post.variants[post.active].text
+    if text is None:
+        text = post.variants[post.active].text
     if _narrated(post):
         line = _heard(NARRATOR, text, None)
         return None if line is None else (line, False)
@@ -136,7 +161,7 @@ def _imported_line(post: ImportedPost, names: Mapping[InstanceRef, str], player:
     # a label is display text, kept as the source wrote it; it never names an actor. One with no words
     # (``???``, an emoji) cannot be a heard speaker, so the post falls back rather than vanish.
     for speaker in (names.get(actor) if actor is not None else None, (post.speaker.label or "").strip(), fallback):
-        line = _heard(speaker, text, actor) if speaker else None
+        line = _heard(speaker, text, actor, "user" if post.speaker.role == "user" else "assistant") if speaker else None
         if line is not None:
             return line, True
     return None

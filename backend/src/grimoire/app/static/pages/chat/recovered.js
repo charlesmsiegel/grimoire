@@ -1,4 +1,9 @@
+import { inlineDescription } from "../../shell/inline-art.js";
 // Native V1 history. Its historical roster and original file belong to this scene.
+import { savedResponses } from "./response-choices.js";
+import { standingInstructions } from "./standing-instructions.js";
+import { sceneSteering } from "./scene-steering.js";
+import { stagePanel } from "./stage.js";
 import { castReview } from "./recovered-cast.js";
 
 export async function historicalChat(root, ctx, scene) {
@@ -22,14 +27,16 @@ export async function historicalChat(root, ctx, scene) {
       const heading = eventLabel ? ui.pill(eventLabel) : el("strong", {}, post.label || "Unattributed");
       const badges = [post.excluded ? "Excluded from context" : null,
         post.role === "unresolved" ? "Unresolved speaker role" : null];
-      const content = el("p", { class: "g-prose chat-text" }, post.text);
+      const content = el("p", { class: "g-prose chat-text" }, post.occurrences?.length
+        ? inlineDescription(ctx, post.text, post.occurrences) : post.text);
       const row = el("li", { value: post.ordinal + 1 }, heading,
         ...badges.filter(Boolean).map(label => ui.pill(label)), content);
+      if (post.stage) row.append(stagePanel(ctx, scene.chat, number, post, () => draw(number)));
       if (post.kind === "note" && ctx.has("history.edit_direction")) {
         const edit = ui.button("Edit stage direction", () => {
           const field = ui.field("Stage direction", { value: post.text, multiline: true });
           const save = ui.button("Save direction", () => ctx.act(async () => {
-            await ctx.api("history.edit_direction", { chat: scene.chat, page: number, ordinal: post.ordinal,
+            await ctx.api("history.edit_direction", { chat: scene.chat, page: number, ordinal: post.original_ordinal ?? post.ordinal,
               expected: post.revision, text: field.value });
             await draw(number);
           }));
@@ -81,7 +88,7 @@ export async function historicalChat(root, ctx, scene) {
   const cast = history.cast.map(actor => el("li", {}, actor.ref + " / " + (actor.role || "Unresolved role") +
     (actor.version ? " / " + actor.version : "") + " / " + actor.availability));
   root.replaceChildren(el("section", { class: "g-stack g-loose", "aria-label": "V1 scene history" },
-    ...explanation, controls, review,
+    ...explanation, controls, review, standingInstructions(ctx, scene), sceneSteering(ctx, scene.chat), savedResponses(ctx, scene.chat, history.pages ? () => draw(page) : null),
     cast.length ? el("details", {}, el("summary", {}, "Historical cast"), el("ul", {}, cast)) : null,
     history.pages ? lines : ui.empty(history.status.startsWith("scene_") && history.playable
       ? "Your current chat retains its history. The original V1 scene is available above."

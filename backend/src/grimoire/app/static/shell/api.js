@@ -59,6 +59,22 @@ export async function picture(ref) {
   return url;
 }
 
+export async function downloadArtOriginal(ref, scope, filename) {
+  const response = await fetch("/api/art-original?" + new URLSearchParams({ ref, scope }), {
+    headers: { "X-Grimoire-Token": token() }, cache: "no-store", credentials: "omit",
+  });
+  if (!response.ok) throw new Error("This original is unavailable.");
+  const url = URL.createObjectURL(await response.blob());
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 // The page registry (GET /shell/pages): code metadata, so it needs no token.
 export async function registry() {
   const response = await fetch("/shell/pages", { cache: "no-store", credentials: "omit" });

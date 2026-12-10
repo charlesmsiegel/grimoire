@@ -435,7 +435,11 @@ class Snapshot:
     def _hash(self, parts: tuple[str, ...], dfd: int | None, entry: Entry) -> str:
         fd = self._open_file(parts, dfd, entry)
         digest = hashlib.sha256()
-        retain = self.options.cache_reads and entry.size is not None and entry.size <= self.options.read_cap
+        # Catalog interpretation revisits small text records. Binary originals go directly
+        # to the importer's private capture when a reviewed use requests their contents.
+        cache_limit = min(self.options.read_cap, _CHUNK)
+        retain = (self.options.cache_reads and entry.size is not None and entry.size <= cache_limit
+                  and parts[-1].lower().endswith((".json", ".md", ".txt")))
         chunks = []
         retained = 0
         try:
@@ -452,7 +456,7 @@ class Snapshot:
             os.close(fd)
         if retain:
             data = b"".join(chunks)
-            while self._bytes and self._cached_bytes + len(data) > 2 * self.options.read_cap:
+            while self._bytes and self._cached_bytes + len(data) > cache_limit:
                 self._cached_bytes -= len(self._bytes.popitem(last=False)[1])
             self._bytes[entry.path] = data
             self._cached_bytes += len(data)

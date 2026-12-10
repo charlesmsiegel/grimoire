@@ -18,6 +18,8 @@ actor is ``not_witnessed``: it saw none of the chat's earlier history. A new act
 
 from __future__ import annotations
 
+from grimoire.scene_responses.schemas import base_schema
+
 import json
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -504,7 +506,7 @@ class ChatLibrary:
             if record is None:
                 from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, recovered_chat_from_payload
 
-                if stored.record.schema == RECOVERED_CHAT_SCHEMA:
+                if base_schema(stored.record.schema) == RECOVERED_CHAT_SCHEMA:
                     try:
                         history = recovered_chat_from_payload(ref, stored.record.schema, stored.record.payload)
                     except ValueError:
@@ -592,7 +594,11 @@ class ChatLibrary:
         if launch.ref is not None:  # the launch names what its binding pins: the revision the chat began with
             launch = Launch(launch.kind, bindings[0].ref)
         record = ChatRecord.start(chat, launch, at, tuple(bindings), label)
-        puts = (*scope_puts, (self._chat_record(record), None), *actor_puts)
+        envelope = self._chat_record(record)
+        if not new_scope:
+            from grimoire.scene_instructions.scoped import protect_new_chat
+            envelope = protect_new_chat(self.store, envelope, scope)
+        puts = (*scope_puts, (envelope, None), *actor_puts)
         return ChatChange(self, puts, scope, chat, tuple(actors), new_scope, tuple(reused), reused,
                           played_from=_merged(reads))
 
@@ -854,7 +860,7 @@ class ChatLibrary:
         return stored.etag, stored.envelope  # type: ignore[return-value]
 
     def _chat_record(self, record: ChatRecord, base: ScopeRecord | None = None) -> ScopeRecord:
-        return self._envelope(record.ref, CHAT_SCHEMA, chat_to_payload(record), base)
+        return self._envelope(record.ref, base.schema if base is not None else CHAT_SCHEMA, chat_to_payload(record), base)
 
     def _scope_record(self, scope: PlayScope, base: ScopeRecord | None = None) -> ScopeRecord:
         return self._envelope(scope.ref, SCOPE_SCHEMA, scope_to_payload(scope), base)

@@ -53,7 +53,7 @@ def _default_auth(kind, base_url, had_key):
 
 
 def _valid_row(pid, row):
-    if not isinstance(row, dict) or set(row) != FIELDS or row["id"] != pid or not PROFILE_ID.fullmatch(pid):
+    if not isinstance(row, dict) or set(row) - {"vision"} != FIELDS or row.get("vision", "auto") not in ("auto", "on", "off") or row["id"] != pid or not PROFILE_ID.fullmatch(pid):
         return False
     kind, url, name, models = row["kind"], row["base_url"], row["name"], row["models"]
     if (kind not in PROTOCOL or PROTOCOL[kind] != row["protocol"] or type(name) is not str or not name.strip()
@@ -261,6 +261,8 @@ class ProfileStore:
             row = {"id": pid, "name": conn.name, "kind": conn.kind, "base_url": conn.base_url,
                    "protocol": conn.protocol, "models": list(conn.models), "primary": conn.primary,
                    "had_key": had_key, "auth": _default_auth(conn.kind, conn.base_url, had_key)}
+            if getattr(conn, "vision", "auto") != "auto":
+                row["vision"] = conn.vision
             if include_keys and had_key:
                 row["auth"] = "device"
                 pending.append((row, conn.key))

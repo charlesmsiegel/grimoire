@@ -321,3 +321,8 @@ Every job in `.github/workflows/ci.yml` is meant to be required, and `v2` must b
   - Runs are seeded, and they are bounded by call and token counts, not wall-clock time.
   - Live-model quality evaluations are opt-in and run outside CI.
 - **Synthetic data only.** No user worlds, campaigns, transcripts, names or provider secrets in fixtures or CI artifacts.
+
+
+### Imported scene choices and instructions
+
+`test_scene_response_browser.py` drives the actual Catalog and the cold UI on two authenticated temporary libraries. `test_variants_paired_transfer.py` exercises competing and disjoint offline direction edits, reverse transfer and source custody. `test_variant_reader_compatibility.py` runs released chat readers on synthetic protected and ordinary records. `test_variant_frozen_generation.py` checks actual wire requests, retained guidance, cancellation and replay. `test_instruction_scope_editors.py` and `test_imported_standing_prompt.py` verify editing and the serving calls. Run `node --test backend/tests/js/response_choices.test.mjs` for selection, stable requests and multipart revision controls.

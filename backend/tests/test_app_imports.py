@@ -325,6 +325,7 @@ def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path, monkey
     from grimoire.reviewapi import api as review
     monkeypatch.setattr(review, "V1_FILES_PER_PAGE", 3)
     v1 = build_two_npc_library(tmp_path / "v1")
+    (v1 / "worlds/saltmarch/characters/seraphine/voice_anchor.md").write_text("Synthetic voice note.", encoding="utf8")
     folder = secured(tmp_path / "lib")
     with Device(folder) as device:
         if disk_full_at:

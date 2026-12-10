@@ -302,3 +302,8 @@ The scenarios live in:
 ## Semantic scene and event continuity
 
 [Continuity review and retained forks](CONTINUITY.md) adds snapshot-bound review for offline scene edits that conflict with accepted events, declared dependencies or direct relationship changes. It uses the existing sync and ledger owners; fork restoration is an explicit local-library owner operation. Broad campaign controls remain sprint 115.
+
+
+## Recovered scene instructions and response choices
+
+The paired owner library transfers original chunks and indexes, selected scene pins, native response state and standing directions through authenticated sync. A partial shared-document selection transfers approved members and a commitment to its parent. Each direction scope, level and target owns a separate head. Disjoint field edits can converge independently. Competing edits to one field retain both revisions for an explicit owner decision. The protected chat schema fences earlier clients from continuing on stale material. On a cold replica the owner can use the verified originals and native records while V1 and the sender are offline.

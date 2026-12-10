@@ -13,6 +13,7 @@
 
 import { ACCEPT, MAX_LIST, MAX_UPLOAD, base64, describe, frame, openPicker, refusal, reusablePictures, slotAspect,
   slotKind, slotName, slotUse, zoomOf } from "./picker.js";
+import { downloadArtOriginal } from "../../shell/api.js";
 import { forgetSubject } from "./covers.js";
 
 const PAGE = 200;  // pictures listed at first
@@ -62,7 +63,8 @@ export async function mount(root, ctx) {
     root.append(ctx.ui.empty("Nothing in this library holds pictures yet. Import a card or start a chat first."));
     return;
   }
-  if (subject) await subjectView(root, ctx, scope, subject, choices);
+  if (ctx.query.has("originals") && ctx.has("media.originals")) await originalsView(root, ctx, scope);
+  else if (subject) await subjectView(root, ctx, scope, subject, choices);
   else await galleryView(root, ctx, scope, choices);
 }
 
@@ -103,6 +105,22 @@ async function collectionView(root, ctx, scope, collection) {
 }
 
 // -- one scope's pictures ------------------------------------------------------------------------------------
+async function originalsView(root, ctx, scope) {
+  const { ui } = ctx;
+  const offset = pageOffset(ctx);
+  const page = await ctx.api("media.originals", { scope, offset, limit: COLLECTION_PAGE });
+  root.append(ui.el("section", { class: "g-stack" }, ui.link("Back to gallery", "art", [], { scope }),
+    ui.el("h2", {}, "Original files"), ...page.originals.map((row) =>
+      ui.el("div", { class: "g-row" }, ui.el("span", { class: "g-grow" }, row.path),
+        ui.button("Download", async () => {
+          const name = row.path.split("/").pop().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 90);
+          try { await downloadArtOriginal(row.pin, scope, row.status === "image" ? "original-" + name : "original-" + name + ".bin"); }
+          catch (error) { root.append(ui.notice(error.message, { kind: "bad" })); }
+        }))),
+    ...page.problems.map((problem) => ui.el("p", { class: "art-bad" }, problem)),
+    pageLinks(ctx, { scope, originals: "1" }, offset, COLLECTION_PAGE, page.more)));
+}
+
 async function galleryView(root, ctx, scope, choices) {
   const { ui } = ctx;
   const { el } = ui;
@@ -113,6 +131,7 @@ async function galleryView(root, ctx, scope, choices) {
     { value: scope, onchange: (value) => ctx.navigate(address(ctx, { scope: value })) });
   const excluded = choices.filter((item) => item.excluded);
   const gallery = await ctx.api("media.gallery", { scope, limit, offset });
+  const originals = ctx.has("media.originals") ? await ctx.api("media.originals", { scope, limit: 1 }) : null;
   const names = new Map(gallery.subjects.map((item) => [item.subject, item.name || item.subject]));
   const adding = ctx.has("media.upload") ? adder(ctx, [scope], () => ctx.navigate(address(ctx, { scope, limit, offset }))) : null;
 
@@ -128,6 +147,7 @@ async function galleryView(root, ctx, scope, choices) {
           el("span", { class: "g-grow" }, el("span", { class: "g-title g-clip art-block" }, item.name || item.subject),
             el("span", { class: "g-muted g-ref art-block" }, item.subject)))))
         : ui.empty("Nothing here uses pictures yet.")),
+    originals?.originals?.length ? ui.link("Original files", "art", [], { scope, originals: "1" }) : null,
     gallery.collections?.length ? el("section", { class: "g-stack", "aria-label": "Collections" },
       ui.eyebrow("Collections"), gallery.collections.map(({ id, count }) =>
         el("div", { class: "g-row" }, ui.link(id, "art", [], { scope, collection: id }),
@@ -208,6 +228,9 @@ async function subjectView(root, ctx, scope, subject) {
       slot.state === "unavailable" ? el("div", { class: "art-meta art-bad" }, slot.reason + (slot.note ? " (" + slot.note + ")" : "")) : null,
       use ? el("div", { class: "g-muted art-meta" }, use) : null,
       name ? el("div", { class: "art-meta" }, name) : null,
+      typeof slot.description === "string" ? el("p", {}, slot.description || "No description") : null,
+      slot.subjects ? el("p", {}, "Subjects: " + (slot.subjects.join(", ") || "None")) : null,
+      slot.placement_metadata ? ui.link("Edit placement captions and subjects", "source", [slot.placement_metadata], { tab: "raw" }) : null,
       slot.origin ? el("div", { class: "g-muted art-meta" }, slot.origin === "inherited"
         ? "Inherited from " + slot.placed_by : (ORIGINS[slot.origin] || slot.origin)) : null,
       slot.state === "shown" && slot.crop && zoom === null ? el("div", { class: "g-muted art-meta" }, "Shown with an exact crop") : null,
@@ -280,6 +303,21 @@ async function subjectView(root, ctx, scope, subject) {
           ? "This chat keeps the pictures its character had when the chat started. A picture added to the character later shows here only after the chat moves to that revision."
           : "This follows its character's pictures as they change.") : null,
         art.editable ? null : ui.notice("This device's sync records cannot be read, so no slot can be changed here.", { kind: "bad" })),
+      art.appearance ? el("section", { class: "g-stack", "aria-label": "Outfits and expressions" },
+        ui.eyebrow("Outfits and expressions"),
+        art.appearance.candidates[0]?.image ? frame(ctx, { image: art.appearance.candidates[0].image,
+          aspect: "3/4", label: "Selected expression" }) : null,
+        el("div", { class: "g-row" }, Object.entries(art.appearance.outfits).map(([id, metadata]) =>
+          ui.button(metadata.label || id, () => ctx.act(async () => {
+            art = await ctx.api("media.art", { subject, outfit: id });
+            render();
+          })))),
+        art.appearance.records.map((ref) => ui.link("Edit outfits in " + ref.split("/")[0], "source", [ref]))) : null,
+      art.world_originals?.length ? el("section", { class: "g-stack", "aria-label": "World originals" },
+        ui.eyebrow("World originals"), el("div", { class: "art-grid" }, art.world_originals.map((row) =>
+          el("div", { class: "art-card" }, frame(ctx, { image: row.image, aspect: "3/4", label: row.slot }),
+            el("span", { class: "art-card-name" }, row.slot))))) : null,
+      art.world_originals_errors?.length ? ui.notice("Some world originals are unavailable.") : null,
       el("section", { class: "g-stack", "aria-label": "Where these pictures show" },
         ui.eyebrow("Where these pictures show"),
         el("div", { class: "art-slots" }, ordered.slice(slotOffset, slotOffset + COLLECTION_PAGE).map((slot) => slotCard(slot, own[slot.slot]))),
@@ -365,6 +403,9 @@ function pictureCard(ctx, image, used) {
     image.state === "readable" ? frame(ctx, { aspect: "3/4", image: image.image, label })
       : el("div", { class: "art-frame art-aspect-3-4" }, el("span", { class: "art-frame-text art-bad" }, "Unavailable: " + (image.reason || "unknown"))),
     image.state === "readable" ? el("span", { class: "art-card-name" }, label) : null,
+    image.metadata?.description ? el("p", { class: "art-meta" }, image.metadata.description) : null,
+    image.metadata && ctx.registered("source")
+      ? ctx.ui.link("Edit picture metadata", "source", [image.metadata.record]) : null,
     provenance(el, image.provenance, false),
     el("span", { class: "g-muted art-meta" }, used));
 }

@@ -212,6 +212,13 @@ def map_scene(mapper: _Mapper, campaign: Campaign, parent, row, ledger, claims):
               "posts": [{key: p.get(key) for key in keys} for p in row.get("posts", ())]}
     times = [value for value in header.get("time_history", "").split(",") if value]
     dismissed = tuple(value for value in header.get("dismissed", "").split(",") if value)
+    has_responses = (path[:-3] + ".alts.json" in mapper.entries or
+                     f"campaigns/{campaign.v1_id}/responses.json" in mapper.entries)
+    response_players = sorted(players) if has_responses and not uncertain else None
+    stage_tokens = {post.index: post.stage_token for post in parsed if post.with_stage_token}
+    stage_location = next((value for value in reversed(header.get("location_history", "").split(",")) if value), None)
     campaign.scenes.append(Scene(chat, legacy, label, cast, {MARKER: marker}, history, historical, original,
                                  current_time=times[-1] if times else "", pcless=header.get("pcless") == "true",
-                                 dismissed=dismissed))
+                                 dismissed=dismissed,
+                                 stage_tokens=stage_tokens, response_players=response_players,
+                                 stage_location=stage_location, stage_players=tuple(row.get("players", ()))))

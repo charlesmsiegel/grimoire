@@ -8,6 +8,8 @@ turn. Nothing here writes, reads files itself, or calls a model.
 
 from __future__ import annotations
 
+from grimoire.scene_responses.schemas import base_schema
+
 from dataclasses import dataclass
 
 from grimoire.cards import scenario_lorebook
@@ -192,7 +194,7 @@ def chat_snapshot(view: LibraryView, chat_ref: ChatRef) -> ChatSnapshot:
     if stored is None:
         raise RecordNotFound(str(chat_ref))
     future_cast = None
-    if stored.record.schema == RECOVERED_CHAT_SCHEMA:
+    if base_schema(stored.record.schema) == RECOVERED_CHAT_SCHEMA:
         chat, future_cast = projection(view, chat_ref, stored)
     else:
         chat = chat_from_payload(chat_ref, stored.record.schema, stored.record.payload)

@@ -69,7 +69,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       if (!valid()) return;
       const connections = proposal.connections.map(profile => el("li", {}, el("strong", {}, profile.name),
         profile.primary ? " · V1 primary" : null, facts([["Endpoint", profile.base_url],
-          ["Models", profile.models.join(", ") || "Choose a model when activating"], ["V1 key", profile.has_key ? "Saved" : "None"]])));
+          ["Models", profile.models.join(", ") || "Choose a model when activating"],
+          ["Post pictures", profile.picture_wire === "text_only" ? "Text descriptions only" : (profile.vision || "auto")], ["V1 key", profile.has_key ? "Saved" : "None"]])));
       const approve = button("Import reviewed connections", async () => {
         if (!valid()) return;
         clear();

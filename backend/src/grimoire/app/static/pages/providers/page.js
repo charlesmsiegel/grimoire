@@ -158,7 +158,26 @@ export async function mount(root, ctx) {
     renderModels(saved);
   });
   const missing = el("section", { class: "providers-missing", "aria-label": "Not available yet" });
-  root.replaceChildren(el("div", { class: "g-stack g-loose" }, status, live, profiles,
+  const pictures = el("section", { class: "g-stack", "aria-label": "Library post pictures", hidden: true });
+  async function pictureSettings() {
+    if (!ctx.has("media.picture_settings")) return;
+    const saved = await api("media.picture_settings", {});
+    const enabled = el("input", { type: "checkbox" });
+    enabled.checked = saved.send_images === "on";
+    const limit = ui.field("Most pictures per request", { type: "number", value: String(saved.send_images_limit) });
+    limit.input.min = "0"; limit.input.max = "20"; limit.input.step = "1";
+    const save = ui.button("Save picture settings", () => ctx.act(async () => {
+      await api("media.save_picture_settings", { expected: saved.expected, send_images: enabled.checked ? "on" : "off",
+        send_images_limit: Number(limit.value) });
+      await pictureSettings();
+    }));
+    pictures.replaceChildren(el("h2", { class: "g-heading" }, "Library post pictures"),
+      el("label", {}, enabled, " Send witnessed post pictures"), limit.node,
+      el("p", { class: "g-muted" }, "This limit applies across the library. Each connection also needs image support. Images can increase the provider?s input cost."),
+      save);
+    pictures.hidden = false;
+  }
+  root.replaceChildren(el("div", { class: "g-stack g-loose" }, status, live, profiles, pictures,
     el("div", { class: "providers-columns" }, model, stages), usageSection, context.node, diagnostics, missing));
 
   // -- the status card ----------------------------------------------------------------------------------------
@@ -282,6 +301,7 @@ export async function mount(root, ctx) {
       fallbacks: text(form.fallbacks).split(/[\s,]+/).filter(Boolean),
       max_output_tokens: number(form.tokens), attempts: number(form.attempts),
       director: form.director.checked ? 1 : 0,
+      vision: form.vision.value,
       preparation: form.preparation.checked ? 1 : 0,
       authoring: form.authoring.checked ? 1 : 0,
       decision: number(form.decision),
@@ -355,6 +375,9 @@ export async function mount(root, ctx) {
         hint: "Optional. Left empty, cached prompt tokens are charged at the prompt price. Prices are for the model named above, "
           + "in the currency your provider bills in; costs shown here are estimates from them, never a bill." },
         { inputmode: "decimal", spellcheck: "false" }),
+      vision: ui.choice("This connection can receive post pictures", [
+        {value: "auto", label: "Auto (text when unknown)"}, {value: "on", label: "Yes"},
+        {value: "off", label: "No"}], {value: settings.vision || "auto"}),
       director: el("input", { type: "checkbox", "data-focus-key": "providers:director" }),
       preparation: el("input", { type: "checkbox", "data-focus-key": "providers:preparation" }),
       authoring: el("input", { type: "checkbox", "data-focus-key": "providers:authoring" }),
@@ -373,6 +396,7 @@ export async function mount(root, ctx) {
       form.provider.value = preset.provider_id;
       form.url.value = preset.base_url;
       form.key.value = preset.key_env;
+      form.vision.select.value = "auto";
       fill(form.check);
       if (!form.name.value.trim()) form.name.input.focus();
     } });
@@ -384,7 +408,7 @@ export async function mount(root, ctx) {
       el("h2", { class: "g-heading" }, "Model"),
       el("div", {}, form.presets.node),
       el("div", { class: "providers-fields" }, form.provider.node, form.name.node, wide(form.url), wide(form.key),
-        wide(form.fallbacks), form.tokens.node, form.attempts.node, wide(form.decision), wide(form.planning),
+        wide(form.fallbacks), form.vision.node, form.tokens.node, form.attempts.node, wide(form.decision), wide(form.planning),
         el("div", { class: "providers-prices providers-wide" }, form.pricePrompt.node, form.priceReply.node),
         wide(form.priceCached)),
       el("label", { class: "providers-toggle" }, form.director,
@@ -602,5 +626,5 @@ export async function mount(root, ctx) {
     if (error.reason === "left") return;
     say("The settings cannot be read: " + error.message, true);
   }
-  await Promise.all([chatsSection(), diagnosticsCard()]);
+  await Promise.all([chatsSection(), diagnosticsCard(), pictureSettings()]);
 }

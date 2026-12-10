@@ -53,7 +53,7 @@ from grimoire.rebasestore import SourceRebase
 from grimoire.security import Permission
 from grimoire.store import LibraryStore, StaleWrite, StoreError, UnstorableIdentifier
 from grimoire.store.errors import WriteDenied
-from grimoire.store.import_publication import ImportOperation, valid_operation_id
+from grimoire.store.import_publication import ImportOperation, review_digest, valid_operation_id
 from grimoire.store.layout import classify
 from grimoire.textapi import ApiRefused
 
@@ -686,6 +686,8 @@ class ReviewApi:
         except StoreError as error:
             raise _refused(error) from None
         except OSError as error:
+            if error.errno == errno.ENOSPC:
+                raise _import_io(error) from None
             raise _unreadable(error, "the scanned V1 library folder") from None
         return self._v1_proposal(plan)
 
@@ -703,10 +705,10 @@ class ReviewApi:
         key = self.proposals.new_id()
         while self.store.import_outcome(key) is not None:
             key = self.proposals.new_id()
-        digest = preview_digest("v1", preview)
+        digest = review_digest(preview.etags)
         operation = ImportOperation(key, digest, plan.archive_id, str(plan.receipt))
         paths = sorted(preview)
-        large = len(paths) > V1_FILES_PER_PAGE or sum(map(len, preview.values())) > V1_SPOOL_BYTES
+        large = len(paths) > V1_FILES_PER_PAGE or sum(preview.sizes.values()) > V1_SPOOL_BYTES
         spool = None
 
         def commit() -> dict:

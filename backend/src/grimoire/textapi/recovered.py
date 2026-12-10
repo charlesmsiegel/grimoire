@@ -1,6 +1,8 @@
 """Bounded human views of native V1 history, independent of future play bindings."""
 from __future__ import annotations
 
+from grimoire.scene_responses.schemas import base_schema
+
 import base64
 from collections.abc import Mapping
 from dataclasses import replace
@@ -31,7 +33,7 @@ def find_history(store, ref):
         history = history_record(record, ref)
     except ValueError as error:
         raise ApiRefused("history_unreadable", "This historical scene has unreadable metadata.") from error
-    if history is None and record.schema == CHAT_SCHEMA and isinstance(record.payload, Mapping):
+    if history is None and base_schema(record.schema) == CHAT_SCHEMA and isinstance(record.payload, Mapping):
         history = _reconciled(store, record)
     return (history, current) if history else None
 
@@ -161,7 +163,39 @@ def _note(api, history, post, manifest):
     raise ApiRefused("history_unreadable", "The current version of this stage direction could not be verified.")
 
 
+def _selected_rows(api, history, current):
+    from grimoire.scene_responses.library import load_choices
+    groups, selected = load_choices(api.store, history, current, api.owner)
+    if current.record.extra.get("response_rules"):
+        from grimoire.scene_responses.regex import Rules
+        selected = Rules(api.store, history, current.record, api.owner).project(selected, "display")
+    return groups, selected
+
+
+def _selected_stage(api, history, original, part, proof, groups, page_stages=None):
+    from grimoire.historical_stage import checkpoint_ref, checkpoint_stage, presentation_ref, stage_read
+    if part.get("response_id"):
+        if not proof:
+            return None, None, None
+        token = part.get("scene_state_token")
+        original_variant = groups[proof["response_id"]]["record"].get("active_variant")
+        if proof["variant"] == original_variant and proof["post_id"] == original.original_id:
+            # The verified original part owns its ordinal presentation, including tokenless legacy cast.
+            stage, base = stage_read(api.store, history, original, api.owner, page_stages)
+            return stage, base, presentation_ref(history, original.ordinal)
+        stage = checkpoint_stage(api.store, history, token, api.owner, proof)
+        if stage is None:
+            return None, None, None
+        return stage, checkpoint_ref(history, token), presentation_ref(history, None, proof)
+    if original.original_id == part.get("post_id"):
+        stage, base = stage_read(api.store, history, original, api.owner, page_stages)
+        return stage, base, presentation_ref(history, original.ordinal)
+    return None, None, None
+
+
 def page(api, args):
+    from grimoire.historical_stage import stage_lookup, stage_read, stage_visuals
+
     show_notes = args.get("directions", False)
     if type(show_notes) is not bool:
         raise ApiRefused("invalid_field", "Choose whether to reveal stage directions.")
@@ -169,6 +203,43 @@ def page(api, args):
         history, number, block, etag = _page(api, args)
         posts = []
         manifest = None
+        view, visuals, pictures = None, {}, None
+        page_stages = stage_lookup(api.store, history, api.owner)
+        current = api.store.read(history.ref)
+        if current.record.extra.get("response_state") or current.record.extra.get("response_rules"):
+            groups, selected = _selected_rows(api, history, current)
+            span = {p.ordinal: p for p in block.posts}
+            for ordinal, part in enumerate(selected):
+                if part["ordinal"] not in span or part["kind"] == "comment":
+                    continue
+                kind = part["kind"]
+                if kind == "note" and not show_notes:
+                    continue
+                row = {"ordinal": ordinal, "original_ordinal": part["ordinal"], "original_id": part.get("post_id"),
+                       "role": part["role"], "kind": kind, "label": part["label"], "text": part["content"],
+                       "excluded": bool(part.get("excluded")), "stamp": part.get("stamp"),
+                       "context_changed": bool(part.get("context_changed"))}
+                if kind == "note":
+                    if manifest is None:
+                        manifest, _ = _note_source(api, history)
+                    _, row["revision"], row["text"] = _note(api, history, span[part["ordinal"]], manifest)
+                if kind == "text" and not row["excluded"] and row["role"] != "unresolved":
+                    from grimoire.scene_responses.evidence import source_part
+                    original = span[part["ordinal"]]
+                    proof = source_part(groups, part, history.source.sha256)
+                    stage, _, _ = _selected_stage(api, history, original, part, proof, groups, page_stages)
+                    if stage is not None:
+                        stage["selection"] = current.etag
+                        if view is None:
+                            view = api.store.load()
+                        row["stage"] = stage_visuals(api, history, stage, view, visuals)
+                    if "![" in row["text"] and (not part.get("response_id") or proof):
+                        from grimoire.play.post_art import CampaignArtwork
+                        if pictures is None:
+                            pictures = CampaignArtwork(api.store, api.images, history, api.owner)
+                        row["occurrences"] = pictures.occurrences(row["text"])
+                posts.append(row)
+            return {"page": number, "pages": history.page_count, "etag": current.etag, "posts": posts}
         for p in block.posts:
             if (p.kind == "note" and not show_notes) or (p.kind == "comment" and not p.text.strip()):
                 continue
@@ -178,6 +249,17 @@ def page(api, args):
                 if manifest is None:
                     manifest, _ = _note_source(api, history)
                 _, row["revision"], row["text"] = _note(api, history, p, manifest)
+            if p.kind == "text" and not p.excluded:
+                if "![" in p.text:
+                    from grimoire.play.post_art import CampaignArtwork
+                    if pictures is None:
+                        pictures = CampaignArtwork(api.store, api.images, history, api.owner)
+                    row["occurrences"] = pictures.occurrences(p.text)
+                stage, _ = stage_read(api.store, history, p, api.owner, page_stages)
+                if stage is not None:
+                    if view is None:
+                        view = api.store.load()
+                    row["stage"] = stage_visuals(api, history, stage, view, visuals)
             posts.append(row)
         return {"page": number, "pages": history.page_count, "etag": etag, "posts": posts}
 
@@ -223,3 +305,60 @@ def original(api, args):
             raise ApiRefused("original_unavailable", "The original Markdown file could not be verified.") from error
         return {"page": number, "pages": count, "size": history.source.size, "sha256": history.source.sha256,
                 "data": base64.b64encode(data).decode("ascii")}
+
+def edit_stage(api, args):
+    from grimoire.historical_stage import PRESENTATION, edit_revision, presentation_ref, stage_read, stage_visuals
+    from grimoire.scene_responses.evidence import source_part
+
+    with api.store.read_pass():
+        history, _, block, _ = _page(api, args)
+        ordinal = args.get("ordinal")
+        if type(ordinal) is not int or ordinal < 0 or args.get("source") != history.source.sha256:
+            raise ApiRefused("invalid_field", "Choose an existing post in this scene revision.")
+        current = api.store.read(history.ref)
+        if current.record.extra.get("response_state") or current.record.extra.get("response_rules"):
+            if args.get("selection") != current.etag:
+                raise ApiRefused("changed", "The selected response changed. Reopen the post before editing.")
+            groups, selected = _selected_rows(api, history, current)
+            part = selected[ordinal] if ordinal < len(selected) else None
+            if (not part or part["kind"] != "text" or part.get("excluded") or part["role"] == "unresolved"
+                    or args.get("post_id") != part.get("post_id")):
+                raise ApiRefused("invalid_field", "Choose a visible response part on this page.")
+            post = next((p for p in block.posts if p.ordinal == part["ordinal"]), None)
+            if post is None:
+                raise ApiRefused("invalid_field", "Choose a visible response part on this page.")
+            proof = source_part(groups, part, history.source.sha256)
+            stage, base_ref, ref = _selected_stage(api, history, post, part, proof, groups)
+        else:
+            post = next((p for p in block.posts if p.ordinal == ordinal and p.kind == "text" and not p.excluded), None)
+            if post is None or args.get("post_id") != post.original_id:
+                raise ApiRefused("invalid_field", "Choose an existing post in this scene revision.")
+            stage, base_ref = stage_read(api.store, history, post, api.owner)
+            ref = presentation_ref(history, ordinal)
+        if stage is None or stage["revision"] != args.get("expected"):
+            raise ApiRefused("changed", "The historical stage changed. Reopen it before editing.")
+        actors, background = args.get("actors"), args.get("background")
+        stage_visuals(api, history, stage, api.store.load(), {})
+        allowed = {a["ref"]: a for a in stage["actors"]}
+        if not isinstance(actors, dict) or set(actors) - allowed.keys() or background not in (None, "none", *(r["name"] for r in stage["backgrounds"])):
+            raise ApiRefused("invalid_field", "Choose an available actor or background for this post.")
+        for key, selection in actors.items():
+            if not isinstance(selection, dict) or set(selection) - {"hidden", "outfit", "expression"}:
+                raise ApiRefused("invalid_field", "Unknown historical actor presentation.")
+            outfits = allowed[key].get("outfits", {})
+            outfit = selection.get("outfit", allowed[key].get("automatic_outfit"))
+            if (("hidden" in selection and type(selection["hidden"]) is not bool)
+                    or ("outfit" in selection and (not isinstance(outfit, str) or outfit not in outfits))
+                    or ("expression" in selection and selection["expression"] not in outfits.get(outfit, ()))):
+                raise ApiRefused("invalid_field", "The selected outfit or expression is unavailable.")
+        base = api.store.check_definition(base_ref)
+        source = api.store.check_source(base.ref.source)
+        data = {"base": str(base.ref), "target": str(ref), "previous": stage["revision"],
+                "override": {"actors": actors, "background": background}}
+        target = ref.at(edit_revision(data))
+        txn = api.store.transaction()
+        txn.put(RecordEnvelope(target, data, owner=api.owner, extra={"schema": PRESENTATION}), None)
+        txn.put(replace(source.manifest, heads={**source.manifest.heads,
+                        f"{ref.kind}/{ref.entity_id}": target.revision}), source.etag)
+        txn.commit(api.owner_handle)
+        return page(api, args)

@@ -19,7 +19,8 @@ from .model import (
     SourceBinding, WorldBinding,
 )
 
-CHAT_SCHEMA = "grimoire.chat/1"
+from .schemas import NORMAL as CHAT_SCHEMA, base_schema
+
 SCOPE_SCHEMA = "grimoire.play-scope/1"
 
 
@@ -139,7 +140,7 @@ def _open(payload: object, schema: object, expected: str, fields: frozenset[str]
 
 
 def chat_from_payload(ref: ChatRef, schema: object, payload: object) -> ChatRecord:
-    data = _open(payload, schema, CHAT_SCHEMA, CHAT_FIELDS)
+    data = _open(payload, base_schema(schema), CHAT_SCHEMA, CHAT_FIELDS)
     try:
         raw_launch = _object(data.get("launch"), "launch", frozenset({"kind", "ref", "premise"}),
                              frozenset({"kind"}))

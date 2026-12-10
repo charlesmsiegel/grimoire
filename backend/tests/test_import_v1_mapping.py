@@ -87,7 +87,7 @@ def test_campaign_local_version_requires_both_byte_and_v1_text_hashes(env):
 
     desired = desired_state(env.manifest, WITH_CAMPAIGN, normalized_copy, "human:owner")
     assert {"legacy_id": f"v1:{ARCHIVE}:{local}", "reason": "unhashed_portrayal"} in desired.unresolved
-    assert not any(ref.source.startswith("cast:") for ref in desired.definitions)
+    assert not any(ref.source.startswith("cast:") and ref.kind == "character" for ref in desired.definitions)
     assert desired.campaigns[0].scenes[0].history.status == "cast_review_required"
 
 
@@ -343,14 +343,15 @@ def test_a_campaign_only_gallery_slot_is_attached_to_its_actor(env):
     assert not any(path.startswith("sources/") and path.endswith("/gallery_2.json") for path in review["writes"])
 
 
-def test_image_metadata_the_import_does_not_carry_is_reported(env):
+def test_image_metadata_projects_description_and_reports_deferred_private_source(env):
     path = env.v1 / "assets/image-store/objects" / BLUE_ID[4:6] / f"{BLUE_ID}.json"
     sidecar = json.loads(path.read_text(encoding="utf-8"))
-    write(env.v1, str(path.relative_to(env.v1)), json.dumps({**sidecar, "description": "A tide pool."}, indent=2))
+    write(env.v1, str(path.relative_to(env.v1)), json.dumps({**sidecar, "description": "A tide pool.", "sources": ["private"]}, indent=2))
     env.rescan()
     review = env.plan(WORLD_ONLY).review()
     rows = [row for row in review["unresolved"] if row["reason"] == "image_metadata_not_carried"]
-    assert rows and "description" in rows[0]["detail"]
+    assert rows and rows[0]["detail"] == "sources"
+    assert any(row["metadata"].get("description") == "A tide pool." for row in review["mapping"]["picture_metadata"])
     assert any("mara.default/gallery_1" in path for path in review["writes"])  # the picture still imports
 
 

@@ -18,8 +18,10 @@ import io
 import json
 import re
 import secrets
+import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -224,14 +226,17 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- responses ---------------------------------------------------------------------------------------
     def _send(self, status: int, body: bytes, content_type: str, extra: tuple[tuple[str, str], ...] = ()) -> None:
+        self._send_headers(status, len(body), content_type, extra)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_headers(self, status: int, size: int, content_type: str, extra: tuple[tuple[str, str], ...]) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(size))
         for name, value in COMMON_HEADERS + extra:
             self.send_header(name, value)
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
 
     def _json(self, status: int, value: object) -> None:
         self._json_bytes(status, json.dumps(value, ensure_ascii=False).encode("utf-8"))
@@ -291,6 +296,28 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, data, found[1], (("Content-Security-Policy", STATIC_POLICY),))
         elif parts.path == "/shell/pages":
             self._json(200, app.registry)
+        elif parts.path == "/api/art-original":
+            args = parse_qs(parts.query)
+            if set(args) != {"ref", "scope"} or any(len(values) != 1 for values in args.values()):
+                self._error(400, "invalid_field", "An original reference and scope are required once.")
+                return
+            with tempfile.TemporaryFile() as original:
+                try:
+                    size = app.art_original(args["ref"][0], args["scope"][0], original)
+                except ApiRefused as error:
+                    self._json(error.status, error.to_json())
+                    return
+                except Exception as error:
+                    _report_failure(error)
+                    self._json_bytes(500, _INTERNAL)
+                    return
+                self._send_headers(200, size, "application/octet-stream", (
+                    ("Content-Disposition", 'attachment; filename="art-original.bin"'),
+                    ("Content-Security-Policy", "default-src 'none'; sandbox"),
+                ))
+                if self.command != "HEAD":
+                    original.seek(0)
+                    shutil.copyfileobj(original, self.wfile, length=64 * 1024)
         elif parts.path == "/api/image":
             refs = parse_qs(parts.query).get("ref", [])
             if len(refs) != 1:
@@ -443,6 +470,9 @@ class AppServer:
     def call(self, op: str, args: dict) -> dict:
         with history_session(self._prompt_history, dispatcher=self.app_api):
             return self.app_api.call(op, args)
+
+    def art_original(self, ref: str, scope: str, sink=None) -> bytes | int:
+        return self.app_api.art_original(ref, scope, sink)
 
     def image(self, ref: str) -> tuple[str, bytes]:
         return self.app_api.image(ref)

@@ -110,3 +110,5 @@ textarea.source-raw { font: 13px/1.6 var(--g-mono); min-height: 24em; max-height
   .source-lede { font-size: 20px; }
   .source-sheet { gap: 28px; }
 }
+
+.source-inline-art { max-width: 100%; height: auto; vertical-align: middle; }

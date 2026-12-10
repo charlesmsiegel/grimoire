@@ -60,7 +60,10 @@ def test_invalid_original_or_page_never_reports_a_synchronized_scene(tmp_path, f
         phone.close()
 
 
-def test_large_healthy_import_and_cold_paired_reader_use_bounded_chat_metadata(tmp_path):
+def test_large_healthy_import_and_cold_paired_reader_use_bounded_chat_metadata(tmp_path, monkeypatch):
+    from grimoire import historical_stage
+    from grimoire.store import StoredDefinition
+    from grimoire.textapi import ApiRefused
     from import_fixtures import Env
     from scene_fixtures import V1_CHAT, secure
     from test_recovered_scene_import import SCENE, IDENTITY
@@ -72,10 +75,13 @@ def test_large_healthy_import_and_cold_paired_reader_use_bounded_chat_metadata(t
     last_id = "000000000000000000000000000000ff"
     body = ("**You:** abc\n\n" * (count - 1) +
             f'**You (Winifred):** <!-- grimoire-response {{"post_id":"{last_id}"}} -->\nend\n')
-    raw = frontmatter([("title", "At the quay"), ("identity", IDENTITY)], body).encode()
+    raw = frontmatter([("title", "At the quay"), ("identity", IDENTITY),
+                       ("location_history", "tidewatch-keep")], body).encode()
     write(env.v1, SCENE, raw)
     env.rescan()
     result = env.plan().apply()
+    assert not any("/historical-stage/" in address for address in result.etags)
+    assert sum("/historical-stage-base/" in address for address in result.etags) == 1
     assert not any(row["reason"] in ("file_too_large", "unstorable_record", "transcript_unrepresentable")
                    for row in result.review["unresolved"])
     env.store.close()
@@ -93,8 +99,39 @@ def test_large_healthy_import_and_cold_paired_reader_use_bounded_chat_metadata(t
         chat = receiver.table.store.read(V1_CHAT).record
         history = h.recovered_chat_from_payload(V1_CHAT, h.RECOVERED_CHAT_SCHEMA, chat.payload["v1_history"])
         assert original.read_original(receiver.table.store, V1_CHAT, history.source, OWNER) == raw
-        last = receiver("history.page", chat=str(V1_CHAT), page=history.page_count)["posts"][-1]
+        args = {"chat": str(V1_CHAT), "page": history.page_count}
+        lookups = []
+        verifications = []
+        check = receiver.table.store.check_definition
+        verify = historical_stage._stage_evidence
+
+        def counted(ref, *args, **kwargs):
+            if ref.kind in ("historical-stage", "historical-stage-base", "stage-presentation"):
+                lookups.append(ref.kind)
+            return check(ref, *args, **kwargs)
+
+        def verified(found, *args):
+            if isinstance(found, StoredDefinition) and found.ref.kind == "historical-stage-base":
+                verifications.append(found.ref)
+            return verify(found, *args)
+
+        with monkeypatch.context() as reading:
+            reading.setattr(receiver.table.store, "check_definition", counted)
+            reading.setattr(historical_stage, "_stage_evidence", verified)
+            before, last = receiver("history.page", **args)["posts"][-2:]
+        assert lookups == ["historical-stage-base"]
+        assert len(verifications) == 1
         assert (last["ordinal"], last["text"], last["original_id"], last["stamp"]) == (count - 1, "end", last_id, "Winifred")
+        assert last["stage"]["status"] == "legacy_cast"
+        assert last["stage"]["location_id"] == "tidewatch-keep"
+        assert before["stage"]["revision"] != last["stage"]["revision"]
+        edit = {**args, "source": history.source.sha256, "expected": last["stage"]["revision"],
+                "actors": {}, "background": "none"}
+        with pytest.raises(ApiRefused, match="changed"):
+            receiver("history.edit_stage", ordinal=before["ordinal"], post_id=before["original_id"], **edit)
+        neighbor, edited = receiver("history.edit_stage", ordinal=last["ordinal"], post_id=last_id, **edit)["posts"][-2:]
+        assert neighbor["stage"]["revision"] == before["stage"]["revision"]
+        assert edited["stage"]["override"]["background"] == "none"
         marker = chat.payload["v1_import"]
         assert marker["post_count"] == count and marker["sha256"] == hashlib.sha256(raw).hexdigest()
         assert len(marker["proof_digest"]) == 71

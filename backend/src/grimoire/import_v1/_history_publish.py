@@ -1,6 +1,8 @@
 """Publish a verified scene, preserving local edits and immutable legacy transcript pages."""
 from __future__ import annotations
 
+from grimoire.scene_responses.schemas import base_schema, protected_schema
+
 import hashlib
 import json
 from collections.abc import Mapping
@@ -127,16 +129,16 @@ def _prior_pages(plan, scene, existing):
 
 
 def _historical(record):
-    if record.schema == RECOVERED_CHAT_SCHEMA:
+    if base_schema(record.schema) == RECOVERED_CHAT_SCHEMA:
         return recovered_chat_from_payload(record.address, record.schema, record.payload)
-    if record.schema == CHAT_SCHEMA and isinstance(record.payload, Mapping) and "v1_history" in record.payload:
+    if base_schema(record.schema) == CHAT_SCHEMA and isinstance(record.payload, Mapping) and "v1_history" in record.payload:
         return recovered_chat_from_payload(record.address, RECOVERED_CHAT_SCHEMA, record.payload["v1_history"])
     return None
 
 
 def _mapping(history, record, status):
     cast = []
-    if record.schema == CHAT_SCHEMA:
+    if base_schema(record.schema) == CHAT_SCHEMA:
         chat = chat_from_payload(history.ref, record.schema, record.payload)
         cast = [str(b.actor) for b in chat.active_bindings()]
     return {"original": str(history.source.original_ref(history.ref)), "history_status": status, "cast": cast}
@@ -207,7 +209,7 @@ def _readmit_kept_history(plan, scene, record, target, prior, existing, *, keep_
     from ._scene_identity import history_base, written_history
 
     proof = plan.receipts.report.get("scene_identities", {}).get(str(scene.ref), {})
-    if (record.schema != RECOVERED_CHAT_SCHEMA or not proof or proof["unique"] and "admitted_run" not in proof or
+    if (base_schema(record.schema) != RECOVERED_CHAT_SCHEMA or not proof or proof["unique"] and "admitted_run" not in proof or
             scene.history.status not in ("complete", "cast_review_required", "scene_authorship_unresolved",
                                          "scene_identity_reconciled")):
         return False
@@ -261,7 +263,7 @@ def _identity_change(plan, scene, stored, target, prior, existing, desired):
         status = "scene_identity_reconciled"
     reason = local_state(plan.store, scene.ref, plan.local_scene_state)
     if not reason and (target.outcome != "present" or prior.future is not None or (
-            stored.schema == CHAT_SCHEMA and chat_from_payload(scene.ref, stored.schema, stored.payload).seq)):
+            base_schema(stored.schema) == CHAT_SCHEMA and chat_from_payload(scene.ref, stored.schema, stored.payload).seq)):
         reason = "scene_edited_in_v2"
     if not reason and status == prior.status:
         return False
@@ -278,7 +280,9 @@ def _identity_change(plan, scene, stored, target, prior, existing, desired):
         plan._unresolve(scene.legacy_id, reason, str(scene.ref))
         return True
     history = replace(prior, status=status)
-    record = ScopeRecord(scene.ref, RECOVERED_CHAT_SCHEMA, recovered_chat_to_payload(history), owner=plan.owner)
+    schema = RECOVERED_CHAT_SCHEMA if base_schema(stored.schema) == stored.schema else protected_schema(RECOVERED_CHAT_SCHEMA)
+    record = replace(stored, schema=schema, payload=recovered_chat_to_payload(history))
+    record = _with_response_files(plan, scene, record)
     plan.history_expected[target.path] = target.etag
     target.outcome, target.envelope = "write", record
     plan._put(target)
@@ -288,6 +292,61 @@ def _identity_change(plan, scene, stored, target, prior, existing, desired):
     plan.scene_mapping[scene.ref] = _mapping(history, record, status)
     plan.desired.flags.append({"code": "scene_identity_changed", "chat": str(scene.ref), "status": status})
     return True
+
+
+def _with_response_files(plan, scene, record):
+    from grimoire.core.identity import ScopeRef
+
+    campaign = next(c for c in plan.desired.campaigns if c.campaign_id == scene.ref.campaign_id)
+    own = str(ScopeRef(campaign.campaign_id))
+    scene_path = scene.history.source.path
+    scene_stem = scene_path[:-3]
+    pins = []
+    has_rules = False
+    for item in plan.instruction_mapping:
+        if item["scope"] not in (own, campaign.world):
+            continue
+        family, path = item["family"], item["path"]
+        if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):
+            continue
+        if family == "rewrites" and path.rsplit("/", 1)[-1] != f"{scene.history.source.scene_id}.json":
+            continue
+        if family == "response_snapshot":
+            selected = plan.response_snapshots.get(own, {}).get(scene.history.source.scene_id, ())
+            if path.partition("/response-prompts/")[2] not in selected:
+                continue
+        has_rules |= family.endswith("_regex")
+        pins.append(item["ref"])
+    if record.extra.get("response_files"):
+        from grimoire.scene_responses.library import pinned_files
+        from grimoire.history_original import OriginalUnavailable
+        try:
+            previous = pinned_files(plan.store, scene.history, record, plan.owner)
+        except OriginalUnavailable:
+            plan._unresolve(scene.legacy_id, "prior_instruction_original_unavailable")
+            return record
+        selected = {str(s.pin):s for s, _, _ in plan.desired.instruction_files if str(s.pin) in pins}
+        active = {source.path:source for source in selected.values()}
+        for path, (_, prior) in previous.items():
+            candidate = active.get(path)
+            if candidate is None or candidate.pin == prior.pin:
+                active[path] = prior
+                continue
+            same_parent = (candidate.parent_sha256 or candidate.sha256) == (prior.parent_sha256 or prior.sha256)
+            if same_parent and not candidate.parent_sha256:
+                continue
+            if same_parent and prior.parent_sha256 and set(prior.members) <= set(candidate.members):
+                continue
+            if not same_parent or prior.parent_sha256 and not set(candidate.members) <= set(prior.members):
+                plan._unresolve(scene.legacy_id, "instruction_source_revision_conflict", path)
+            active[path] = prior
+        pins = [str(source.pin) for source in active.values()]
+        has_rules = any(source.family.endswith("_regex") for source in active.values())
+    if not pins:
+        return record
+    return replace(record, schema=protected_schema(record.schema), extra={
+        **record.extra, **({"prompt_layout": plan.desired.prompt_layout} if plan.desired.prompt_layout else {}),
+        "response_files": sorted(pins), "response_rules": has_rules, "response_players": scene.response_players})
 
 
 def publish(plan, scene, ordinary, desired, incomplete):
@@ -333,7 +392,7 @@ def publish(plan, scene, ordinary, desired, incomplete):
             # A repair or authored change is local V2 state. Never reconstruct it from V1.
             if prior_history.status != "complete" and history.status == "complete" and not incomplete:
                 plan._unresolve(scene.legacy_id, "cast_not_bound", str(scene.ref))
-            if stored.schema == CHAT_SCHEMA:
+            if base_schema(stored.schema) == CHAT_SCHEMA:
                 plan._cast_bound(scene.ref, scene.legacy_id, scene.cast)
             if existing.problems or len(existing.records) != prior_history.first_page - 1 + prior_history.page_count:
                 plan._unresolve(scene.legacy_id, "scene_transcript_changed")
@@ -343,6 +402,20 @@ def publish(plan, scene, ordinary, desired, incomplete):
                     if page.etag != plan.receipts.written.get(_path(ref)):
                         plan._unresolve(scene.legacy_id, "scene_transcript_changed", _path(ref))
             _original(plan, scene)
+            upgraded = _with_response_files(plan, scene, stored)
+            if upgraded != stored:
+                if (target.outcome != "present" or existing.problems or prior_history.future is not None
+                        or local_state(plan.store, scene.ref, plan.local_scene_state)
+                        or any(page.etag != plan.receipts.written.get(_path(ref))
+                               for ref, page in existing.records.items())):
+                    plan._unresolve(scene.legacy_id, "scene_response_upgrade_blocked")
+                elif plan._rendered(path, "chat", scene.legacy_id, upgraded) is not None:
+                    plan.history_expected[path] = target.etag
+                    target.outcome, target.envelope = "write", upgraded
+                    plan.digests[path] = desired
+                    plan._put(target)
+                    plan.upgrading.add(scene.ref)
+                    plan.transcripts[scene.ref] = len(existing.records)
             return
         marker = stored.payload.get(MARKER) if isinstance(stored.payload, Mapping) else None
         proof = next((r for r in plan.receipts.mapping.get("scenes", ()) if r.get("chat") == str(scene.ref)
@@ -395,6 +468,7 @@ def publish(plan, scene, ordinary, desired, incomplete):
         record = replace(ordinary, payload={**ordinary.payload, MARKER: marker, "v1_history": fields})
     else:
         record = ScopeRecord(scene.ref, RECOVERED_CHAT_SCHEMA, fields, owner=plan.owner)
+    record = _with_response_files(plan, scene, record)
     if plan._rendered(path, "chat", scene.legacy_id, record) is None:
         return
     pages = []

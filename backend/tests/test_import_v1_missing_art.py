@@ -33,7 +33,6 @@ CAMPAIGN_AVATAR = f"{CAMPAIGN}/characters/mara/assets/default/image-refs/avatar.
 WORLD_AVATAR = f"{MARA}/assets/default/image-refs/avatar.json"
 CAMPAIGN_LAYER = f"{CAMPAIGN}/characters/mara/assets/default/expressions/manifest.json"
 CAMPAIGN_SPRITES = f"{CAMPAIGN}/characters/mara/assets/default/expressions/revisions/{REV}"
-NOT_CARRIED = "a V1 campaign sprite this import does not carry"
 DANGLING = "a V1 picture whose image record is not in the V1 library"
 UNARRIVED = "a V1 picture whose bytes did not arrive or do not match"
 #: a picture V1 knows (its sidecar) whose blob never arrived
@@ -179,7 +178,7 @@ def test_a_campaign_expression_layer_is_listed_and_its_hidden_sprites_stay_hidde
     _sprites(env, hidden)
     result = env.plan(WITH_CAMPAIGN).apply()
     assert {"legacy_id": f"v1:{ARCHIVE}:{CAMPAIGN_LAYER}", "family": "expression_settings"} \
-        in result.review["not_imported"]
+        not in result.review["not_imported"]
     images = _images(env)
     assert isinstance(images.effective_placements(MARA_SUBJECT).slot("expr.casual.neutral"), Shown)
     assert images.effective_placements(CAMPAIGN_MARA).slot("expr.casual.neutral") == Hidden("expr.casual.neutral")
@@ -190,8 +189,84 @@ def test_a_campaign_expression_layer_is_listed_and_its_hidden_sprites_stay_hidde
 def test_a_campaign_layer_that_hides_nothing_the_world_placed_writes_no_placement(env):
     _sprites(env, {"hidden_expressions": {"casual": ["laughing"]}})
     review = env.plan(WITH_CAMPAIGN).review()
-    assert {"legacy_id": f"v1:{ARCHIVE}:{CAMPAIGN_LAYER}", "family": "expression_settings"} in review["not_imported"]
+    assert {"legacy_id": f"v1:{ARCHIVE}:{CAMPAIGN_LAYER}", "family": "expression_settings"} not in review["not_imported"]
     assert not any(ref.startswith(f"{CAMPAIGN_ID}/") and "expr." in ref for ref in _placements(review))
+
+
+def test_reviewed_campaign_outfit_metadata_is_owned_and_readable_offline(env):
+    _sprites(env, {"outfits": {"casual": {"label": "Raincoat", "fallback_expression": "surprise",
+                                         "clothing_aliases": ["yellow slicker"],
+                                         "presentation": {"scale": 1.25}}}})
+    env.plan(WITH_CAMPAIGN).apply()
+    offline = env.v1.rename(env.v1.with_name("offline"))
+    source = f"cast:{ARCHIVE}:{CAMPAIGN_ID}"
+    refs = [(kind, entity) for kind, entity in env.store.source_entities(source) if kind == "outfit-library"]
+    try:
+        assert len(refs) == 1
+        record = env.store.check_definition(SourceRef(source, *refs[0]))
+    finally:
+        offline.rename(env.v1)
+    payload = record.envelope.payload
+    assert payload["subjects"] == (str(CAMPAIGN_MARA),)
+    assert payload["outfits"]["casual"] == {"label": "Raincoat", "fallback_expression": "surprise",
+                                            "clothing_aliases": ("yellow slicker",),
+                                            "presentation": {"scale": 1.25}}
+
+
+def test_actor_appearance_reads_outfit_choices_and_editable_local_record(env):
+    from grimoire.mediaapi import MediaSyncApi
+    from scene_fixtures import secure
+    from textapi_fixtures import Device
+
+    _sprites(env, {"outfits": {"casual": {"label": "Raincoat", "fallback_expression": "grin",
+                                         "presentation": {"scale": 1.25}}}},
+             own={"casual/image-refs/grin.json": placement(BLUE_ID).encode()})
+    env.plan(WITH_CAMPAIGN).apply()
+    env.store.close()
+    secure(env.store.root)
+    with Device(env.store.root, runtime=False) as device:
+        media = MediaSyncApi(device.api)
+        response = media.call("media.art", {"subject": str(CAMPAIGN_MARA), "expression": "anger"})
+        appearance = response["appearance"]
+        assert appearance["candidates"][0]["slot"] == "expr.casual.grin"
+        assert appearance["candidates"][0]["presentation"]["scale"] == 1.25
+        assert appearance["records"][-1].startswith(f"cast:{ARCHIVE}:{CAMPAIGN_ID}/")
+        assert appearance["outfits"]["casual"]["label"] == "Raincoat"
+
+
+def test_receiver_edits_outfit_fallback_and_reopens_with_sender_offline(env):
+    from grimoire.mediaapi import MediaSyncApi
+    from grimoire.sourceapi.api import SourceApi
+    from scene_fixtures import secure
+    from textapi_fixtures import DESKTOP, Device, pair_devices, phone_library, serving
+
+    _sprites(env, {"outfits": {"casual": {"fallback_expression": "grin"}}},
+             own={"casual/image-refs/grin.json": placement(BLUE_ID).encode()})
+    env.plan(WITH_CAMPAIGN).apply()
+    desk = env.store.root
+    env.store.close()
+    secure(desk)
+    phone = phone_library(desk.parent / "phone")
+    pair_devices(desk, phone)
+    with Device(desk) as sender, serving(sender) as service:
+        with Device(phone, peers={DESKTOP: service.address}) as receiver:
+            assert receiver("sync", peer=DESKTOP)["status"] == "synced"
+    args = {"subject": str(CAMPAIGN_MARA), "expression": "anger"}
+    with Device(phone, runtime=False) as receiver:
+        appearance = MediaSyncApi(receiver.api).call("media.art", args)["appearance"]
+        assert appearance["candidates"][0]["slot"] == "expr.casual.grin"
+        ref = SourceRef.parse(appearance["records"][-1])
+        store = receiver.table.store
+        original = store.check_definition(ref)
+        updated = dict(original.envelope.payload)
+        updated["outfits"] = {"casual": {"fallback_expression": "neutral"}}
+        SourceApi(store, receiver.api.authority, owner=receiver.api.owner).authoring.save_raw(
+            ref, updated, expected=store.check_source(ref.source).etag, head=original.ref.revision, etag=original.etag)
+    with Device(phone, runtime=False) as receiver:
+        appearance = MediaSyncApi(receiver.api).call("media.art", args)["appearance"]
+        assert appearance["candidates"][0]["slot"] == "expr.casual.neutral"
+        assert receiver.table.store.check_definition(original.ref).envelope.payload["outfits"]["casual"][
+            "fallback_expression"] == "grin"
 
 
 def test_a_campaign_layer_of_an_unselected_campaign_is_not_listed(env):
@@ -220,20 +295,40 @@ def test_a_missing_world_sprite_is_unresolved_and_a_campaign_hide_over_it_still_
 # -- review fixes: a campaign's own sprite, and a layer not yet synchronized --------------------------
 
 @pytest.mark.parametrize("own_id", [BLUE_ID, MISSING_ID], ids=["present", "missing"])
-def test_a_campaign_sprite_over_a_world_sprite_is_unresolved_never_the_world_sprite(env, own_id):
+def test_campaign_sprite_uses_reviewed_own_picture_or_an_explicit_missing_slot(env, own_id):
     _sprites(env, {}, own={"casual/image-refs/neutral.json": placement(own_id).encode()})
     layer = next(row for row in env.manifest["images"]["expression_layers"] if row["path"] == CAMPAIGN_LAYER)
     assert (layer["status"], layer["overrides"]) == ("available", ["casual/neutral"])
     result = env.plan(WITH_CAMPAIGN).apply()
     reasons = {reason for reason, _ in _reasons(result.review)}
-    assert "campaign_sprite_not_carried" in reasons and "campaign_only_placement" not in reasons
+    assert "campaign_sprite_not_carried" not in reasons and "campaign_only_placement" not in reasons
     images = _images(env)
     slot = "expr.casual.neutral"
     assert isinstance(images.effective_placements(MARA_SUBJECT).slot(slot), Shown)  # the world keeps its own
-    assert images.effective_placements(CAMPAIGN_MARA).slot(slot) == Unavailable(slot, "unresolved", NOT_CARRIED)
+    effective = images.effective_placements(CAMPAIGN_MARA).slot(slot)
+    if own_id == BLUE_ID:
+        assert isinstance(effective, Shown)
+        assert images.read_image(effective.image)[0].provenance["v1_object"] == BLUE_ID
+    else:
+        assert isinstance(effective, Unavailable)
     placement_, _ = images.read_placement(PlacementRef(CAMPAIGN_MARA, slot))
-    assert (placement_.mode, placement_.expression) == ("unresolved", Expression("casual", "neutral"))
+    assert (placement_.mode, placement_.expression) == ("set" if own_id == BLUE_ID else "unresolved", Expression("casual", "neutral"))
     assert placement_.provenance["legacy_id"] == f"v1:{ARCHIVE}:{CAMPAIGN_SPRITES}/casual/image-refs/neutral.json"
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_campaign_own_additional_expression_obeys_layer_hides(env, hidden):
+    _sprites(env, {"hidden_expressions": {"casual": ["laughing"]}} if hidden else {},
+             own={"casual/image-refs/laughing.json": placement(BLUE_ID).encode()})
+    result = env.plan(WITH_CAMPAIGN).apply()
+    assert not any(reason == "campaign_only_placement" for reason, _ in _reasons(result.review))
+    images = _images(env)
+    effective = images.effective_placements(CAMPAIGN_MARA).slot("expr.casual.laughing")
+    if hidden:
+        assert not isinstance(effective, Shown)
+    else:
+        assert isinstance(effective, Shown)
+        assert images.read_image(effective.image)[0].provenance["v1_object"] == BLUE_ID
 
 
 def test_a_campaign_sprite_it_also_hides_stays_hidden(env):

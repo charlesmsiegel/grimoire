@@ -32,7 +32,7 @@ from grimoire.security import Approval, Authorizer, Grant, Permission, ResourceP
 RUNTIME_PRINCIPAL = "app:runtime"
 EXTRACTOR_PRINCIPAL = "app:continuity-extractor"
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
-KEYS = frozenset({"provider_id", "base_url", "model", "key_env", "max_tokens_field", "max_output_tokens", "protocol",
+KEYS = frozenset({"vision", "provider_id", "base_url", "model", "key_env", "max_tokens_field", "max_output_tokens", "protocol", "assistant_prefill",
                   "director", "critique", "decision", "planning", "preparation", "authoring", "agendas", "fallbacks", "attempts", "price_prompt", "price_reply", "price_cached"})
 DEVICE_KEYS = KEYS | {"profile_id", "profile_requires_key", "profile_models"}
 PROFILE_ID = re.compile(r"v1-[0-9a-f]{32}")
@@ -91,6 +91,7 @@ class ModelConfig:
     authoring_calls: int = 0
     profile_id: str | None = None
     profile_models: tuple[tuple[str, str], ...] = ()
+    vision: str = "auto"
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -180,7 +181,8 @@ def parse_model_config(raw: object, *, device_settings: bool = False) -> ModelCo
         endpoint = ProviderEndpoint(raw["provider_id"], raw["base_url"],
                                     needs_key=raw.get("profile_requires_key", True) if profile_id else key_env is not None,
                                     max_tokens_field=raw.get("max_tokens_field", "max_tokens"),
-                                    protocol=raw.get("protocol", "openai_chat"))
+                                    protocol=raw.get("protocol", "openai_chat"),
+                                    assistant_prefill=raw.get("assistant_prefill", False))
         for model in (raw["model"], *fallbacks):
             RouteChoice(endpoint.provider_id, model)
         for pid, model in profile_models.items():
@@ -197,10 +199,13 @@ def parse_model_config(raw: object, *, device_settings: bool = False) -> ModelCo
         agendas = parse_agendas(raw.get("agendas", []))
     except ValueError as error:
         raise ConfigError(str(error)) from None
+    vision = raw.get("vision", "auto")
+    if vision not in ("on", "off", "auto"):
+        raise ConfigError("vision must be on, off or auto for this connection")
     return ModelConfig(endpoint, raw["model"], key_env, tokens, director, tuple(fallbacks), attempts, *prices,
                        critique_calls=critique, decision_calls=decision, agendas=agendas, planning_calls=planning,
                        preparation_calls=preparation, authoring_calls=authoring, profile_id=profile_id,
-                       profile_models=tuple(sorted(profile_models.items())))
+                       profile_models=tuple(sorted(profile_models.items())), vision=vision)
 
 
 def config_json(config: ModelConfig) -> dict:
@@ -213,8 +218,12 @@ def config_json(config: ModelConfig) -> dict:
         raw["profile_id"] = config.profile_id
         if not config.endpoint.needs_key:
             raw["profile_requires_key"] = False
+    if config.endpoint.assistant_prefill:
+        raw["assistant_prefill"] = True
     if config.endpoint.protocol != "openai_chat":
         raw["protocol"] = config.endpoint.protocol
+    if config.vision != "auto":
+        raw["vision"] = config.vision
     if config.profile_models:
         raw["profile_models"] = dict(config.profile_models)
     if config.critique_calls:
@@ -322,9 +331,12 @@ class ConfiguredRuntime(GenerationRuntime):
 
 def runtime_for(access: ProviderAccess, config: ModelConfig) -> GenerationRuntime:
     """027's runtime over ``access``: the turn's replies go where a test call goes."""
-    return ConfiguredRuntime(access.adapter, access.routes, access.handle,
+    runtime = ConfiguredRuntime(access.adapter, access.routes, access.handle,
                              max_output_tokens=config.max_output_tokens,
                              continuity_extractor=access.extractor if config.critique_calls else None)
+    runtime.reads_post_images = lambda route: (config.vision == "on" and config.endpoint.protocol == "openai_chat"
+                                               and route.provider_id == config.endpoint.provider_id)
+    return runtime
 
 
 def build_runtime(config: ModelConfig, owner: str, *, environ=os.environ, transport=None):  # type: ignore[no-untyped-def]

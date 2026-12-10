@@ -113,6 +113,7 @@ class ProviderEndpoint:
     max_tokens_field: str = "max_tokens"
     timeouts: Timeouts = field(default_factory=Timeouts)
     protocol: str = "openai_chat"
+    assistant_prefill: bool = False
 
     def __post_init__(self) -> None:
         provider_resource(self.provider_id)
@@ -134,6 +135,8 @@ class ProviderEndpoint:
             raise ValueError("needs_key must be a bool")
         if not isinstance(self.timeouts, Timeouts):
             raise ValueError("timeouts must be Timeouts")
+        if type(self.assistant_prefill) is not bool:
+            raise ValueError("assistant_prefill must be boolean")
         if self.protocol not in PROTOCOLS:
             raise ValueError(f"protocol must be one of {PROTOCOLS}")
         if self.protocol == "anthropic_messages" and self.max_tokens_field != "max_tokens":

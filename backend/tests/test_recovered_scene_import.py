@@ -140,6 +140,38 @@ def test_legacy_second_player_upgrade_preserves_chat_and_rechecks_new_turns(env,
     assert env.plan().preview() == {}
 
 
+def test_legacy_scene_receipt_can_upgrade_with_reviewed_response_sidecar(env, monkeypatch):
+    from grimoire.import_v1 import read_receipts
+    from grimoire.play.historical_pages import history_record
+    from grimoire.scene_responses.library import pinned_files
+    from grimoire.store.layout import address_parts
+    from test_archaeologystore_scenarios import prior_without_pages
+
+    prior_without_pages(monkeypatch)
+    env.plan().apply()
+    monkeypatch.undo()
+    path = "/".join(address_parts(CHAT))
+    assert env.store.read(CHAT).record.schema == "grimoire.chat/1"
+    legacy_proof = read_receipts(env.store, ARCHIVE).desired[path]
+    sidecar = SCENE[:-3] + ".alts.json"
+    alternate = {"guidance": "", "segments": [{"speaker": "Mara", "content": "A tide chart."}]}
+    raw = json.dumps({"anchor": 1, "runs": [alternate]})
+    write(env.v1, sidecar, raw)
+    env.rescan()
+    plan = env.plan()
+    review = plan.review()
+    assert any(f["code"] == "scene_history_upgrade" for f in review["flags"])
+    assert "scene_provenance_unverified" not in {row["reason"] for row in review["unresolved"]}
+    env.v1.rename(env.v1.with_name("offline"))
+    plan.apply()
+    assert read_receipts(env.store, ARCHIVE).desired[path] == legacy_proof
+    record = env.store.read(CHAT).record
+    history = history_record(record, CHAT)
+    assert history is not None and history.status == "complete"
+    assert "Winifred" in record.extra["response_players"]
+    assert sidecar in pinned_files(env.store, history, record, OWNER)
+
+
 def test_existing_incomplete_legacy_edits_and_deletion_survive(env, monkeypatch):
     from dataclasses import replace
     from grimoire.store.layout import address_parts
@@ -365,6 +397,10 @@ def test_duplicate_first_survivor_retains_its_file_address_for_deliberate_future
     history = recovered(env, survivor)
     _eligible(history)
     assert history.status == "scene_identity_reconciled"
+    from grimoire.historical_stage import stage_base_ref
+    stage = env.store.check_definition(stage_base_ref(history))
+    assert stage.envelope.payload["chat"] == str(survivor)
+    assert stage.envelope.payload["source"] == history.source.sha256
     assert {ref: p.etag for ref, p in env.store.chat_transcript(survivor).records.items()} == before
     assert env.plan().preview() == {}
     from scene_fixtures import secure
@@ -640,3 +676,29 @@ def test_renamed_former_survivor_never_allocates_a_third_chat(env, identical):
                    and row["legacy_id"].endswith(new) for row in plan.review()["unresolved"])
         plan.apply()
         assert {r: d.etag for r, d in env.store.campaign_chats(CAMPAIGN_ID).records.items()} == before
+
+def test_reviewed_response_sources_survive_scene_identity_reconciliation(env):
+    from grimoire.scene_responses.schemas import PLAYABLE_CHOICES, RECOVERED_CHOICES
+
+    write(env.v1, SCENE[:-3] + ".steering.json", json.dumps({"v": 1, "entries": [{"text": "Check the lamp."}]}))
+    env.rescan()
+    env.plan().apply()
+    original = env.store.read(CHAT).record
+    assert original.schema == PLAYABLE_CHOICES
+    pins = original.extra["response_files"]
+    assert pins
+    other = f"{CAMPAIGN}/scenes/002--crossing.md"
+    write(env.v1, other, frontmatter([("identity", IDENTITY)], "**You:** Other crossing."))
+    env.rescan()
+    env.plan().apply()
+    fenced = env.store.read(CHAT).record
+    assert fenced.schema == RECOVERED_CHOICES
+    assert fenced.extra["response_files"] == pins
+    assert fenced.payload["status"] == "scene_identity_duplicate"
+    (env.v1 / other).unlink()
+    env.rescan()
+    env.plan().apply()
+    restored = env.store.read(CHAT).record
+    assert restored.schema == RECOVERED_CHOICES
+    assert restored.extra["response_files"] == pins
+    assert restored.payload["status"] == "scene_identity_reconciled"

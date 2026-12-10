@@ -272,6 +272,7 @@ def voiced_v1_library(root: Path) -> Path:
     """``import_fixtures``' two-NPC 0.2.1 library with a description for each NPC (the fixture's cards are blank,
     so its NPCs have nothing to speak from: 027's ``no_voice_text``)."""
     build_two_npc_library(root)
+    (root / "worlds/saltmarch/characters/seraphine/voice_anchor.md").write_text("Synthetic voice note.", encoding="utf8")
     swaps = {}
     for path in sorted(root.rglob("default.json")):
         old = path.read_text(encoding="utf-8")
@@ -458,7 +459,9 @@ def test_the_wave_7_release_proof(places):
             assert {row["code"] for row in scan["findings"]["rows"]} >= {"dangling_object", "dangling_ref"}
             assert scan["provider_calls"] == 0
             plan = app("imports.v1_preview", scan=scan["scan"])
-            assert plan["report"]["unresolved"]["rows"] and plan["report"]["not_imported"]["rows"]
+            assert any(row["reason"] == "dangling_object" for row in plan["report"]["unresolved"]["rows"])
+            assert any(row["legacy_id"].endswith("/seraphine/voice_anchor.md") and row["family"] == "actor_sidecar"
+                       for row in plan["report"]["not_imported"]["rows"])
             heard = len(model.requests)
             app("imports.proposal_apply", proposal=plan["proposal"], digest=plan["digest"])
             assert len(model.requests) == heard  # an import calls no model

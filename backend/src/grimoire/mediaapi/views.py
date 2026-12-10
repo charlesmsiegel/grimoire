@@ -7,10 +7,13 @@ hidden or unavailable exactly as 038's resolver says (docs/IMAGES.md).
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from collections.abc import Mapping
 
-from grimoire.core.identity import ImageRef, InstanceRef, OwnerRef, SourceRef
+from grimoire.core.identity import ImageRef, InstanceRef, LegacyId, OwnerRef, SourceRef
+from grimoire.core.index import MissingDefinition
 from grimoire.images import Crop, Focus, Hidden, ImageObject, Placement, Resolution, Shown, Unavailable
 
 #: The provenance keys 018 defines; any other key an importer kept is shown under ``other``.
@@ -112,3 +115,102 @@ def report_problems(problems: tuple) -> list[dict]:  # type: ignore[type-arg]
 
 __all__ = ["KNOWN_PROVENANCE", "MAX_PROVENANCE_TEXT", "box", "image_view", "placement_view", "point",
            "provenance_view", "report_problems", "slot_view", "subject_ref"]
+
+
+def picture_metadata(view, image: ImageRef, obj: ImageObject) -> dict | None:
+    """Read the native head from the gallery's already admitted source snapshot."""
+    legacy = (obj.provenance or {}).get("legacy_id")
+    if not isinstance(legacy, str):
+        return None
+    try:
+        archive = LegacyId.parse(legacy).archive_id
+        source = image.scope if image.campaign_id is None else f"cast:{archive}:{image.campaign_id}"
+        ref = SourceRef(source, "image-metadata", "meta-" + image.image_id)
+        stored = view.index.resolve(ref)
+    except (ValueError, MissingDefinition):
+        return None
+    payload = stored.envelope.payload
+    if (stored.envelope.extra.get("schema") != "grimoire.image-metadata.v1"
+            or not isinstance(payload, Mapping) or payload.get("image") != str(image)):
+        return None
+    return {"record": str(ref), "description": payload.get("description")
+            if isinstance(payload.get("description"), str) else None}
+
+
+def gallery_order(name: str) -> tuple:
+    numbered = re.fullmatch(r"gallery_(\d+)", name)
+    natural = tuple((1, int(part)) if part.isdecimal() else (0, part.casefold()) for part in re.split(r"(\d+)", name))
+    return (0 if name == "avatar" else 1 if numbered else 2, int(numbered[1]) if numbered else 0, natural, name)
+
+def expression_appearance(view, subject, resolution, outfit, expression, explicit):
+    from grimoire.images.expressions import candidates
+
+    if isinstance(subject, SourceRef):
+        try:
+            base = view.index.resolve(subject).ref
+        except MissingDefinition:
+            return None
+    elif isinstance(subject, InstanceRef) and subject in view.instances:
+        try:
+            derived = view.instances[subject].envelope.derived_from
+            if not isinstance(derived, str):
+                return None
+            base = SourceRef.parse(derived)
+        except (ValueError, TypeError):
+            return None
+    else:
+        return None
+    world = view.sources.get(base.source)
+    if world is None:
+        return None
+    scopes = [(base.source, str(base.unpinned()))]
+    marker = world.manifest.extra.get("v1_import")
+    if isinstance(subject, InstanceRef) and isinstance(marker, Mapping):
+        archive = marker.get("archive_id")
+        scopes.append((f"cast:{archive}:{subject.campaign_id}", str(subject)))
+    key = "outfits-" + hashlib.sha256(str(base.unpinned()).encode()).hexdigest()[:24]
+    records, outfits, hidden_slots = [], {}, set()
+    default = None
+    for scope, owner in scopes:
+        try:
+            record = view.index.resolve(SourceRef(scope, "outfit-library", key))
+        except (MissingDefinition, ValueError):
+            continue
+        payload = record.envelope.payload
+        if (record.envelope.extra.get("schema") != "grimoire.outfit-library.v1" or not isinstance(payload, Mapping)
+                or payload.get("portrayal") != str(base) or not isinstance(payload.get("subjects"), (list, tuple))
+                or owner not in payload["subjects"]
+                or not isinstance(payload.get("outfits"), Mapping)):
+            continue
+        records.append(str(record.ref.unpinned()))
+        for name, patch in payload["outfits"].items():
+            if not isinstance(patch, Mapping):
+                continue
+            metadata = outfits.setdefault(name, {"label": name, "clothing_aliases": [], "fallback_expression": "neutral",
+                                                "presentation": {}})
+            for field in ("label", "fallback_expression"):
+                if isinstance(patch.get(field), str):
+                    metadata[field] = patch[field]
+            aliases = patch.get("clothing_aliases")
+            if isinstance(aliases, (tuple, list)):
+                metadata["clothing_aliases"] = [a for a in aliases if isinstance(a, str)]
+            if isinstance(patch.get("presentation"), Mapping):
+                metadata["presentation"].update(patch["presentation"])
+        if isinstance(payload.get("default_outfit"), str):
+            default = payload["default_outfit"]
+        hidden = payload.get("hidden_outfits")
+        for name in hidden if isinstance(hidden, (tuple, list)) else ():
+            if isinstance(name, str):
+                outfits.pop(name, None)
+        hides = payload.get("hidden_expressions")
+        if isinstance(hides, Mapping):
+            hidden_slots.update(f"expr.{name}.{label}" for name, labels in hides.items()
+                                if isinstance(labels, (list, tuple)) for label in labels if isinstance(label, str))
+    if not records:
+        return None
+    shown = {s.slot: s for s in resolution.slots if isinstance(s, Shown) and s.slot not in hidden_slots}
+    choices = candidates(outfits, default, shown, outfit, expression, explicit=explicit)
+    for row in choices:
+        if row["slot"] in shown:
+            row["image"] = str(shown[row["slot"]].image)
+    return {"records": records, "default_outfit": default, "outfits": outfits, "candidates": choices}
