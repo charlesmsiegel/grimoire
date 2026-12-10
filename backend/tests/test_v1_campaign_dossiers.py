@@ -37,6 +37,8 @@ def test_owner_reads_edits_and_clears_the_exact_campaign_dossier(tmp_path):
     with Device(folder) as device:
         api = AppApi(device.api)
         args = {"campaign": CAMPAIGN_ID, "actor": actor, "audience": "director"}
+        picker = api.call("chronicle.campaign_dossiers", {"campaign": CAMPAIGN_ID, "audience": "director"})
+        assert "Seraphine" in {row["name"] for row in picker["characters"]}
         opened = api.call("chronicle.campaign_dossier", args)
         assert opened["text"] == original.decode().strip()
         assert opened["path"] == path and base64.b64decode(opened["original"]) == original

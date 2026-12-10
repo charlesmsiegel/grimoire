@@ -50,18 +50,17 @@ def _character(store, owner, campaign, actor, row, archive, folder, evidence):
     pin = SourceRef.parse(row["derives_from"])
     if not pin.pinned:
         raise ValueError("The original character revision is unavailable.")
-    receipt, _, sidecars = evidence.archive(archive)
     definition = store.read(pin)
     if definition.envelope.owner != owner:
         raise ValueError("The character's source belongs to another owner.")
     if current.source != pin:
+        receipt, _, _ = evidence.archive(archive)
         path = "/".join(address_parts(actor))
         if (current.source != pin.unpinned() or env.base != str(pin) or env.base_etag != definition.etag
                 or receipt.written.get(path) != stored.etag):
             raise ValueError("The campaign character's identity changed.")
     coord = Coordinate(archive, f"cast:{archive}:{campaign}", folder + "/" + subject, "dossier")
-    family_name = sidecars.get(coord.legacy, {}).get("family_name")
-    name = family_name if isinstance(family_name, str) and family_name else subject.split("/")[1]
+    name = current.local_name or definition.envelope.name or subject.split("/")[1]
     return coord, name
 
 
@@ -91,7 +90,10 @@ def directory(store, owner, campaign, *, scene=None, evidence=None):
                     continue
                 _, _, _, field = _state(store, coord, owner, evidence)
                 if field.text:
-                    entries.append({"ref": row["v1_ref"].replace("/", ":", 1), "name": name, "dossier": field.text})
+                    sidecars = evidence.archive(archive)[2]
+                    family = sidecars.get(coord.legacy, {}).get("family_name")
+                    label = family if isinstance(family, str) and family else row["v1_ref"].split("/")[1]
+                    entries.append({"ref": row["v1_ref"].replace("/", ":", 1), "name": label, "dossier": field.text})
             except (AuthorityError, KeyError, TypeError, ValueError, StoreError):
                 continue
         return entries
