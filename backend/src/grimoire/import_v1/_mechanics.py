@@ -94,11 +94,15 @@ def _prepare(plan, origin, records):
         if rendered is None:
             break
         digest = etag(rendered)
-        target = plan._decide(path, "rules_member", origin, rendered, record, digest)
+        chunk = record.address.kind == "rules-chunk"
+        header = replace(record, payload=None) if chunk else record
+        target = plan._decide(path, "rules_member", origin, rendered, header, digest)
         if (target.outcome not in ("write", "present") or
                 target.outcome == "present" and (path not in plan.receipts.written or target.etag != digest)):
             plan._unresolve(origin, "rules_member_unavailable", path)
             break
+        if chunk and target.outcome == "write":
+            target.captured = plan._capture_file(record)
         candidates.append(target)
     else:
         return candidates

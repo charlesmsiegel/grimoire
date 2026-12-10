@@ -53,6 +53,7 @@ from grimoire.store.media import ImageBlob
 from grimoire.transcripts import TRANSCRIPT_SCHEMA
 from grimoire.recovered_history import HISTORY_PAGE_SCHEMA, RECOVERED_CHAT_SCHEMA
 from grimoire.store.layout import address_parts, manifest_parts
+from grimoire.store.library import CapturedPut
 from grimoire.store.replica import CanonicalRecord
 
 from ._art_collections import missing_member_change
@@ -239,6 +240,7 @@ class _Target:
     etag: str | None = None  # what a dependent pins: the current file's etag or the one being written
     envelope: object = None
     v1_changed: bool = False
+    captured: CapturedPut | None = None
 
 
 @dataclass
@@ -279,7 +281,7 @@ class ImportPlan:
     new_actors: dict[str, set[str]] = field(default_factory=dict)
     images: list[tuple] = field(default_factory=list)
     art_blobs: dict = field(default_factory=dict)
-    art_leaves: list = field(default_factory=list)
+    captured_leaves: list[CapturedPut] = field(default_factory=list)
     places: list[tuple] = field(default_factory=list)
     art_originals: list[dict] = field(default_factory=list)
     verified_images: dict[ImageRef, tuple[str, int]] = field(default_factory=dict)
@@ -372,7 +374,10 @@ class ImportPlan:
 
     def _put(self, target: _Target) -> None:
         if target.outcome == WRITE:
-            self.puts.append(target.envelope)
+            if target.captured is None:
+                self.puts.append(target.envelope)
+            else:
+                self.captured_leaves.append(target.captured)
 
     def plan_records(self, mapper, library: ImageLibrary) -> None:
         """Finish each dependency before using it in another record's identity or pin."""
@@ -1254,7 +1259,7 @@ class ImportPlan:
             batch.put(envelope, expected)  # type: ignore[arg-type]
         for scope, image_id, captured, provenance in self.images:
             batch.add_captured_image(scope, image_id, captured, provenance)
-        for leaf in self.art_leaves:
+        for leaf in self.captured_leaves:
             batch.put_captured_leaf(leaf)
         for subject, slot, placement, expected in self.places:
             batch.place(subject, slot, placement, expected)
@@ -1300,7 +1305,7 @@ class ImportPlan:
             else:
                 for _, captured in targets:
                     if captured is not None:
-                        self.art_leaves.append(captured)
+                        self.captured_leaves.append(captured)
                         self._probe.put_captured_leaf(captured)
                 self.art_originals.append(original.row())
                 available.add(content)
@@ -1572,7 +1577,9 @@ class ImportPlan:
         self._probe = None
         self.images.clear()
         self.art_blobs.clear()
-        self.art_leaves.clear()
+        self.captured_leaves.clear()
+        for target in self.targets.values():
+            target.captured = None
         self.desired.pictures.clear()
         self.desired.originals.clear()
         self.desired.art_capture.release()
