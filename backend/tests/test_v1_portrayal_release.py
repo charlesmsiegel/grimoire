@@ -256,7 +256,7 @@ print(json.dumps({"anchor": voice_anchors.effective(anchor), "examples": actor.s
                                                  ("hebrew", "5784-Adar2-01T8:00"),
                                                  ("unavailable", "Ninthday")])
 def test_scene_macros_match_the_tagged_prompt_reader(tagged, tmp_path, provider, native):
-    from grimoire.generation.portrayal_macros import expand, scene_datetime
+    from grimoire.import_v1.portrayal_macros import expand, scene_datetime
     from v1_fixture import SID, write
 
     env = Env(tmp_path)

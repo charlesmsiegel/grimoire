@@ -1,4 +1,4 @@
-"""Tagged prompt-only substitutions for imported character voice text."""
+"""Expand tagged prompt-only macros before submitting imported text to generation."""
 import calendar
 from datetime import date
 import random

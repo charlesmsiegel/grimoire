@@ -4,7 +4,6 @@ import re
 
 from grimoire.context import estimate_tokens
 from grimoire.core.identity import InstanceRef, SourceRef
-from .portrayal_macros import expand
 
 
 @dataclass(frozen=True)
@@ -60,13 +59,13 @@ class SpeakerGuidance:
     card_examples: bool = False
 
 
-def speaker_guidance(actor, ref, name, players, anchor, dialogue, recent, remaining, *,
-                     correction="", note="", policy=PortrayalPolicy(), datetime_values=None):
-    dates = datetime_values or {}
+def speaker_guidance(actor, ref, name, anchor, dialogue, recent, remaining, *,
+                     correction="", note="", card_examples=False, policy=PortrayalPolicy()):
+    """Fit already rendered voice sections and retain the text screened for quotation."""
     blocks = [(f"# Voice — {heading}\n\n## {name}\n{text}", pinned, text)
               for heading, text, enabled, pinned in (
-                  ("how they sound", clipped_anchor(expand(anchor, players, dates)), policy.anchor_enabled, policy.anchor_pinned),
-                  ("example dialogue", examples(expand(dialogue, players, dates), recent), policy.examples_enabled, policy.examples_pinned))
+                  ("how they sound", clipped_anchor(anchor), policy.anchor_enabled, policy.anchor_pinned),
+                  ("example dialogue", examples(dialogue, recent), policy.examples_enabled, policy.examples_pinned))
               if enabled and text]
     remaining -= estimate_tokens(correction) if correction else 0
     remaining -= sum(estimate_tokens(block) for block, pinned, _ in blocks if pinned)
@@ -79,4 +78,4 @@ def speaker_guidance(actor, ref, name, players, anchor, dialogue, recent, remain
             protected.append(text)
             if not pinned:
                 remaining -= cost
-    return SpeakerGuidance(actor, ref, tuple(selected), correction, tuple(protected), bool(dialogue.strip()))
+    return SpeakerGuidance(actor, ref, tuple(selected), correction, tuple(protected), card_examples)

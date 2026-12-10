@@ -451,8 +451,8 @@ def _offscreen_players(store, owner, scene, overlay, receipt, original):
 
 def speaker_sections(store, handle, owner, scene, snapshot, actor, voice, recent, pack, policy):
     from grimoire.generation.portrayal import speaker_guidance
-    from grimoire.generation.portrayal_macros import expand, scene_datetime
     from .authored_scope import _scope
+    from .portrayal_macros import expand, scene_datetime
     from .voice import v1_voice_texts
 
     ref = voice.actor_revision
@@ -489,9 +489,9 @@ def speaker_sections(store, handle, owner, scene, snapshot, actor, voice, recent
                       f"{note} Bring {texts.speaker} back to how they actually speak.\n\n"
                       "Apply this correction to expression only. Keep current facts, revised decisions, "
                       "the player's control of their character, and knowledge limits intact.")
-    return speaker_guidance(actor, ref, voice.name, players, anchor["effective"], dialogue,
-                            recent, pack.budget.max_tokens - pack.tokens, correction=correction,
-                            note=note, policy=policy, datetime_values=datetime_values)
+    return speaker_guidance(actor, ref, voice.name, expand(anchor["effective"], players, datetime_values),
+                            expand(dialogue, players, datetime_values), recent, pack.budget.max_tokens - pack.tokens,
+                            correction=correction, note=note, card_examples=bool(dialogue.strip()), policy=policy)
 
 
 def policy_for_scope(scope, default):

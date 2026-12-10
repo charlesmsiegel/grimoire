@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The whole suite took 24 minutes here on a busy night (#647's first run, against about 12 on
     # an idle runner), so the domain job runs in the same shards as compat (docs/TESTING.md#ci-gate).
-    timeout-minutes: ${{ matrix.shard == 'rest' && 40 || 30 }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
