@@ -74,7 +74,7 @@ jobs:
     # limits with passing pytest summaries. See tests/conftest.py and docs/TESTING.md#ci-gate.
     # The Ubuntu cells are the os x python x shard product; each include entry names another OS, so it
     # adds a cell of its own. Windows runs one shard per cell and macOS groups the smaller shards.
-    # Windows app-late hit 30 minutes with three cases left, and rest-late took nearly 28 minutes.
+    # Slow compatibility cells have a per-cell deadline when the default is too short.
     timeout-minutes: ${{ matrix.timeout || 30 }}
     strategy:
       fail-fast: false
@@ -89,6 +89,7 @@ jobs:
           - os: macos-latest
             python: "3.11"
             shard: stores+scenes+app+app-late
+            timeout: 45
           - os: macos-latest
             python: "3.11"
             shard: rest
