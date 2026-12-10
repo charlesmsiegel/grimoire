@@ -1174,8 +1174,8 @@ class ImportPlan:
         mapping = {key: list(rows) for key, rows in self.receipts.mapping.items()}
         for key, rows in self._review["mapping"].items():
             if key == "portrayal_sidecars":
-                prior_files.update((file_key(row), row) for row in rows)
-                mapping[key] = list(prior_files.values())
+                prior_sidecars.update((file_key(row), row) for row in rows)
+                mapping[key] = list(prior_sidecars.values())
                 continue
             have = {json.dumps(row, sort_keys=True) for row in mapping.setdefault(key, [])}
             mapping[key].extend(row for row in rows if json.dumps(row, sort_keys=True) not in have)
