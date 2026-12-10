@@ -17,7 +17,8 @@ from grimoire.textapi.errors import ApiRefused
 
 from ._map import MARKER
 
-FIELD_FILES = {"tagline": "tagline.md", "voice_anchor": "voice_anchor.md", "voice_drift": "voice_drift.md"}
+FIELD_FILES = {"tagline": "tagline.md", "voice_anchor": "voice_anchor.md", "voice_drift": "voice_drift.md",
+               "dossier": "dossier.md"}
 CHUNK_BYTES = 96 * 1024
 SCHEMA = "grimoire.portrayal-field/1"
 ORIGINAL_SCHEMA = "grimoire.portrayal-original/1"
@@ -83,7 +84,7 @@ class Setting:
             text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:
             return cls(malformed=True)
-        if field == "tagline":
+        if field in ("tagline", "dossier"):
             return cls(text.strip())
         meta, body = parse_frontmatter(text)
         if field == "voice_drift":
@@ -92,7 +93,7 @@ class Setting:
 
     def authored(self, field, submitted, inherited, campaign):
         text = submitted.replace("\r\n", "\n").replace("\r", "\n").strip()
-        if field == "tagline":
+        if field in ("tagline", "dossier"):
             return Setting(text)
         if not text:
             return Setting(disabled=bool(campaign and (self.disabled or self.text or inherited.text)))
@@ -313,15 +314,20 @@ def stage_drift(store, tx, owner, ref, campaign, *, note, fingerprint):
     _stage_setting(store, tx, owner, coord, source, data, {"text": note, "fingerprint": fingerprint})
 
 
-def guidance(store, handle, owner, ref, field, campaign=None, *, edit=None, evidence=None, history=False):
-    if field not in FIELD_FILES:
+def guidance(store, handle, owner, ref, field, campaign=None, *, edit=None, evidence=None, history=False, instance=None):
+    if field not in FIELD_FILES or (field == "dossier" and instance is None):
         raise ApiRefused("invalid_field", "Choose a supported portrayal field.")
     if field == "voice_drift" and (not campaign or edit is not None):
         raise ApiRefused("review_required", "Review voice drift from the campaign scene.")
     try:
         with store.read_pass():
             evidence = evidence or FieldEvidence(store)
-            coord, parent = _coordinates(store, ref, owner, field, campaign, evidence)
+            if field == "dossier":
+                from .campaign_dossiers import dossier_coordinate
+                coord = dossier_coordinate(store, owner, campaign, instance, evidence)
+                parent = None
+            else:
+                coord, parent = _coordinates(store, ref, owner, field, campaign, evidence)
             source, data, raw, local = _state(store, coord, owner, evidence)
             inherited = Setting()
             parent_source = parent_raw = None
@@ -340,12 +346,12 @@ def guidance(store, handle, owner, ref, field, campaign=None, *, edit=None, evid
                     raise ApiRefused("changed", "The portrayal field changed. Reopen the editor.")
                 proposed = local.authored(field, value, inherited, coord.folder.startswith("campaigns/"))
                 if proposed != local:
-                    setting = proposed.text if field == "tagline" else {"text": proposed.text, "nonce": proposed.nonce,
+                    setting = proposed.text if field in ("tagline", "dossier") else {"text": proposed.text, "nonce": proposed.nonce,
                                                                        "disabled": proposed.disabled}
                     tx = store.transaction()
                     _stage_setting(store, tx, owner, coord, source, data, setting)
                     tx.commit(handle)
-                return guidance(store, handle, owner, ref, field, campaign)
+                return guidance(store, handle, owner, ref, field, campaign, instance=instance)
             effective = local if local.text or local.disabled or local.malformed else inherited
             origin = ("malformed" if effective.malformed else "disabled" if local.disabled else "local" if local.text
                       else "inherited" if inherited.text else "cleared" if data and data["setting"] is not None

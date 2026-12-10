@@ -13,6 +13,7 @@ from grimoire.textapi import ApiRefused
 
 from ._map import MARKER
 from .authored_scope import _scope
+from .campaign_dossiers import offstage
 from .portrayal_sidecars import Coordinate, FieldEvidence, guidance, policy_for_scope, scene_original_pin
 
 
@@ -124,7 +125,8 @@ def cast_directory(runner, context):
         if not scoped or not scoped[1].get("verified") or "appearance_roster" not in scoped[1]:
             return (), ()
         cast, overlay = scoped
-        active = offstage_dossiers(runner, context, evidence.archive(archive)[0])
+        active = offstage(runner.store, runner.owner, context.scene, evidence)
+        active.extend(offstage_dossiers(runner, context, evidence.archive(archive)[0]))
         known = _known(runner, context, archive, cast, overlay, evidence)
         limit = policy_for_scope(scope, runner.portrayal_policy).offscene_known_limit
         if limit and len(known) > limit:
