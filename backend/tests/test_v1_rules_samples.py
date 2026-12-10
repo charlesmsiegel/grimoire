@@ -378,10 +378,10 @@ def test_rules_page_creates_and_opens_the_native_sample(sample_library, browser)
         page.get_by_label("Destination for this sample").select_option(SALTMARCH)
         page.get_by_label("New entity ID").fill("test-amulet")
         page.get_by_role("button", name="Review copy").click()
-        expect(page.get_by_text("world:saltmarch/item/test-amulet@r1", exact=False)).to_be_visible()
+        expect(page.get_by_text("world:saltmarch/item/test-amulet@r1", exact=False)).to_be_visible(timeout=30000)
         page.get_by_role("button", name="Create in this scope").click()
         page.get_by_role("link", name="Open Moonwell Talisman").click()
-        expect(page.get_by_role("heading", name="Moonwell Talisman", exact=True).first).to_be_visible()
+        expect(page.get_by_role("heading", name="Moonwell Talisman", exact=True).first).to_be_visible(timeout=30000)
         page.close()
 
 

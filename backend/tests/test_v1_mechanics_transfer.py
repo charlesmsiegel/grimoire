@@ -68,13 +68,17 @@ def test_catalog_reviews_only_the_selected_or_effectively_bound_pack(tmp_path):
 
 
 def test_large_pack_survives_offline_approval_and_cold_native_member_reads(tmp_path):
+    import tracemalloc
+
     from grimoire.import_v1.catalog import Catalog
-    from grimoire.core.identity import SourceRef
+    from grimoire.core.identity import ChatRef, SourceRef
     from grimoire.mechanicsstore.v1_pack import open_pack, read_member
-    from grimoire.store import LibraryStore
     from import_fixtures import ARCHIVE, Env
     from image_fixtures import handle
+    from scene_fixtures import MARA, say, secure
     from store_helpers import OWNER
+    from textapi_fixtures import DESKTOP, Device, pair_devices, phone_library, serving
+    from v1_fixture import CAMPAIGN
 
     env = Env(tmp_path)
     root = env.store.root
@@ -82,26 +86,57 @@ def test_large_pack_survives_offline_approval_and_cold_native_member_reads(tmp_p
         header = frontmatter([("name", "Signal book")], "Read by lamplight.")
         write(env.v1, "modules/signal/module.md", header)
         write(env.v1, "modules/signal/sheets.json", "{}")
-        for i in range(10):
-            write(env.v1, f"modules/signal/rules/pulse-{i}.md", f"Signal {i} " * 7000)
-        late = b"---\r\nalways: true\r\n---\r\n" + b"Last rule. " * 26000
+        campaign_file = env.v1 / CAMPAIGN / "campaign.md"
+        campaign = campaign_file.read_text(encoding="utf-8")
+        write(env.v1, f"{CAMPAIGN}/campaign.md", campaign.replace("---\n", "---\nmodule: signal\n", 1))
+        late = b"---\r\nalways: true\r\n---\r\nThe last lantern carries the signal."
         write(env.v1, "modules/signal/rules/zz-last.md", late)
         catalog = Catalog(env.store, home=env.home, environ={})
-        view = catalog.refresh(env.v1, ARCHIVE)
-        plan = catalog.plan(ARCHIVE, view["generation"], {"packs": ["signal"]}, handle=handle(), owner=OWNER)
+
+        def review(start, count):
+            for i in range(start, count):
+                raw = f"Signal {i:02d} ".encode().ljust(384 * 1024, b".")
+                write(env.v1, f"modules/signal/rules/pulse-{i}.md", raw)
+            view = catalog.refresh(env.v1, ARCHIVE)
+            tracemalloc.start()
+            try:
+                plan = catalog.plan(ARCHIVE, view["generation"], {"whole_library": True},
+                                    handle=handle(), owner=OWNER)
+                return plan, tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+
+        small_plan, small = review(0, 2)
+        del small_plan
+        plan, large = review(2, 10)
+        assert large < 2 * small, (small, large)
         (mapping,) = plan.review()["mapping"]["rules_packs"]
         assert mapping["files"] == 13
         ref = SourceRef.parse(mapping["ref"])
         assert ref.pinned and ref.kind == "rules-pack"
+        chat = ChatRef.parse(plan.review()["mapping"]["scenes"][0]["chat"])
+        plan.prepare_review(lambda _: None)
         env.v1.rename(tmp_path / "unplugged")
         plan.apply()
     finally:
         env.store.close()
-    with LibraryStore.open(root) as receiver:
-        pack = open_pack(receiver, ref, owner=OWNER)
+    secure(root)
+    phone = phone_library(tmp_path / "phone")
+    pair_devices(root, phone)
+    with Device(root) as sender, serving(sender) as server:
+        with Device(phone, peers={DESKTOP: server.address}) as receiver:
+            assert receiver("sync", peer=DESKTOP)["status"] == "synced"
+    with Device(phone, [say("Understood.")]) as receiver:
+        store = receiver.table.store
+        pack = open_pack(store, ref, owner=OWNER)
         assert pack.name == "Signal book"
-        assert read_member(receiver, pack, "module.md", owner=OWNER) == header.encode()
-        assert read_member(receiver, pack, "rules/zz-last.md", owner=OWNER) == late
+        assert read_member(store, pack, "module.md", owner=OWNER) == header.encode()
+        assert read_member(store, pack, "rules/zz-last.md", owner=OWNER) == late
+        receiver.api.runner.seat(chat, OWNER)
+        receiver.api.runner.post(chat, receiver.table.owner, '"I wait."')
+        receiver.api.runner.generate(chat, receiver.table.owner, speakers=[MARA])
+        [prompt] = receiver.prompts()
+        assert "The last lantern carries the signal." in prompt
 
 
 def test_missing_campaign_world_keeps_whole_library_rules_preview_usable(tmp_path):
