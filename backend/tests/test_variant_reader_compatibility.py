@@ -12,7 +12,7 @@ from test_variant_frozen_generation import replay_scene
 
 
 STANDALONE_HISTORY = "9ee84ed914a8072cc07aa2f8394e98b2fd8be09d"
-INTEGRATED_HISTORY = "9765b2b9f69d75ae7b201af482eb36287c9f11fc"
+INTEGRATED_HISTORY = "2f79b2a405030ff23abc6b810784671f3ecd971c"
 PROBE = """
 import json, sys
 from pathlib import Path
