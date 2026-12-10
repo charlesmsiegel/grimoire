@@ -1,10 +1,13 @@
 """A successful write is only one part of a usable transfer."""
 import hashlib
 
+import pytest
+
 from grimoire.app.appapi import AppApi
 from grimoire.core.identity import TranscriptRef
 from grimoire.import_v1.catalog import Catalog
 from grimoire.store.layout import address_parts
+from grimoire.textapi.errors import ApiRefused
 from image_fixtures import handle
 from import_fixtures import ARCHIVE, Env
 from scene_fixtures import secure
@@ -72,6 +75,12 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     with Device(phone) as device:
         api = AppApi(device.api)
         page = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})
+        with pytest.raises(ApiRefused) as stale:
+            api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "run": page["run"] + 1, "offset": 20})
+        assert (stale.value.reason, stale.value.status) == ("changed", 409)
+        with pytest.raises(ApiRefused) as missing:
+            api.call("imports.v1_file_coverage", {"archive_id": "missing-archive"})
+        assert missing.value.reason == "no_source"
         assert page["total"] == 1
         evidence = page["rows"][0]
         assert evidence["path"] == SCENE

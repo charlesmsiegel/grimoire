@@ -808,6 +808,8 @@ class ReviewApi:
                     raise ReviewRefused("changed", "The import report changed. Open the first page again.")
                 page = receipt_page(self.store, receipt.report.get("file_coverage", {}), archive,
                                     self.owner, path=path, offset=offset)
+        except ReviewRefused:
+            raise
         except V1Refused as error:
             raise _refused(error) from None
         except (ValueError, UnstorableIdentifier) as error:
