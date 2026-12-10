@@ -6,12 +6,12 @@ from collections.abc import Mapping
 
 from grimoire.core.identity import ChatRef, LegacyId, SourceRef
 from grimoire.history_original import read_original
-from grimoire.play.historical_pages import history_record
 from grimoire.recovered_history import page_set_gap, verified_page
 from grimoire.store import StoreError, StoredDefinition
+from grimoire.textapi.recovered import find_history
 
 
-def review_files(manifest, selection, mapping, not_imported, previous):
+def review_files(manifest, selection, mapping, not_imported, previous, scope):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
     selected_campaigns = set(selection.campaigns)
@@ -23,7 +23,16 @@ def review_files(manifest, selection, mapping, not_imported, previous):
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
             pending[omission["legacy_id"]].update(omission.get("gates", ()))
-    reviewed = dict(previous)
+    full_owners = {"campaigns": selected_campaigns,
+                   "worlds": set(scope["full_worlds"]) if scope else set(selection.worlds)}
+    seen = {entry["path"] for entry in manifest["entries"] if entry["kind"] == "file"}
+    reviewed = {}
+    for path, evidence in previous.items():
+        family, _, remainder = path.partition("/")
+        owner = remainder.partition("/")[0]
+        fully_reviewed = bool(scope and scope["whole_library"]) or owner in full_owners.get(family, ())
+        if path in seen or not fully_reviewed:
+            reviewed[path] = evidence
     for entry in manifest["entries"]:
         path = entry["path"]
         parts = path.split("/")
@@ -40,18 +49,29 @@ def review_files(manifest, selection, mapping, not_imported, previous):
         if legacy in selection.skip:
             continue
         row = {"sha256": entry["sha256"], "uses": []}
+        before = previous.get(path)
         if is_scene:
+            destination = scenes.get(path)
+            usable = destination and destination["sha256"] == row["sha256"] and destination.get("original")
+            if not usable and before and before["sha256"] == row["sha256"]:
+                # Local deletions are observed by the destination reader without writing another receipt.
+                continue
             for operation in ("read_transcript", "read_original"):
-                destination = scenes.get(path)
-                usable = destination and destination["sha256"] == row["sha256"] and destination.get("original")
                 use = {"operation": operation, "status": "pending"}
-                if usable:
-                    use.update(status="planned", chat=destination["chat"], original=destination["original"])
-                else:
+                if not usable:
                     use["reason"] = "unmapped_scene"
+                elif operation == "read_transcript" and (
+                    problem := destination.get("transcript_unavailable") or
+                    ("transcript_unrepresentable" if destination["history_status"] == "transcript_unrepresentable" else None)
+                ):
+                    use["reason"] = problem
+                else:
+                    use.update(status="planned", chat=destination["chat"], original=destination["original"])
                 row["uses"].append(use)
         elif is_authored:
             ref = authored.get(path)
+            if not ref and before and before["sha256"] == row["sha256"]:
+                continue
             row["uses"].append({"operation": "open_authored_revision", "status": "planned", "ref": ref}
                                if ref else {"operation": "open_authored_revision", "status": "pending",
                                             "reason": "unmapped_authored_record"})
@@ -66,15 +86,20 @@ def review_files(manifest, selection, mapping, not_imported, previous):
 
 def _check_history(store, path, digest, use, archive, owner):
     chat = ChatRef.parse(use["chat"])
-    record = store.read(chat).record
-    history = history_record(record, chat)
-    if (record.owner != owner or history is None
+    found = find_history(store, chat)
+    if found is None:
+        raise ValueError("The imported scene is unavailable")
+    history, stored = found
+    if (stored.record.owner != owner
             or (history.source.archive_id, history.source.path, history.source.sha256) != (archive, path, digest)
             or str(history.source.original_ref(chat)) != use["original"]):
         raise ValueError("The imported scene does not match this file")
     if use["operation"] == "read_original":
         read_original(store, chat, history.source, owner)
         return
+    if history.status in {"transcript_unrepresentable", "scene_played_or_referenced", "scene_edited_in_v2",
+                          "scene_transcript_changed", "scene_page_provenance_unverified", "scene_state_unreadable"}:
+        raise ValueError("The scene has no verified native transcript")
     physical = store.chat_transcript(chat)
     if physical.problems or page_set_gap(history, physical.records) is not None:
         raise ValueError("The imported transcript is incomplete")
@@ -110,7 +135,8 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
     def verify(key, digest, use):
         if use["operation"] == "open_authored_revision":
             found = store.check_definition(SourceRef.parse(use["ref"]))
-            if not isinstance(found, StoredDefinition) or found.envelope.owner != owner:
+            if (not isinstance(found, StoredDefinition) or found.envelope.owner != owner
+                    or not isinstance(found.envelope.payload, Mapping)):
                 raise ValueError("The authored revision is unavailable")
             origin = found.envelope.payload.get("v1_record", {})
             if not isinstance(origin, Mapping) or (origin.get("legacy_id"), origin.get("sha256")) != (

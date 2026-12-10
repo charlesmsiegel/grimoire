@@ -1116,10 +1116,10 @@ class ImportPlan:
         from .file_coverage import review_files
         prior_files = self.receipts.report.get("file_coverage", {})
         reviewed_files = review_files(manifest, self.selection, self._review["mapping"],
-                                      self._review["not_imported"], prior_files)
+                                      self._review["not_imported"], prior_files, self.reviewed_scope)
         if reviewed_files:
             self._review["file_coverage"] = reviewed_files
-            coverage_changed |= reviewed_files != prior_files
+        coverage_changed |= reviewed_files != prior_files
         for source, info in self.desired.sources.items():
             if "plot_sha256" not in info or not self._source_usable(source):
                 continue
