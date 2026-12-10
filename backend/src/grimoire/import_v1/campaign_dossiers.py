@@ -4,8 +4,9 @@ from collections.abc import Mapping
 from grimoire.core import DIRECTOR
 from grimoire.core.authority import AuthorityError, controller_of
 from grimoire.core.entity_codec import instance_from_payload
-from grimoire.core.identity import InstanceRef, LegacyId, ScopeRef, paired_instances
+from grimoire.core.identity import InstanceRef, LegacyId, ScopeRef, SourceRef, paired_instances
 from grimoire.store import StoreError
+from grimoire.store.layout import address_parts
 
 from ._map import MARKER
 from .portrayal_sidecars import Coordinate, FieldEvidence, _state
@@ -36,21 +37,31 @@ def _roster(store, owner, campaign, evidence):
     return legacy.archive_id, folder, {key: row for key, row in rows.items() if row and key not in ambiguous}
 
 
-def _character(store, owner, campaign, actor, row, archive, folder):
-    env = store.read(actor).envelope
+def _character(store, owner, campaign, actor, row, archive, folder, evidence):
+    stored = store.read(actor)
+    env = stored.envelope
     current = instance_from_payload(actor, env.extra["schema"], env.payload)
     appearance = current.extras.get("v1", {})
     if env.owner != owner or appearance.get("legacy_id") != row["legacy_id"]:
         raise ValueError("The campaign character's appearance is unavailable.")
     subject = row["v1_ref"]
-    if (subject != appearance.get("ref") or not subject.startswith("characters/") or subject.count("/") != 1
-            or row["derives_from"] != str(current.source)):
+    if subject != appearance.get("ref") or not subject.startswith("characters/") or subject.count("/") != 1:
         raise ValueError("The campaign character's identity changed.")
-    coord = Coordinate(archive, f"cast:{archive}:{campaign}", folder + "/" + subject, "dossier")
-    definition = store.read(current.source).envelope
-    if definition.owner != owner:
+    pin = SourceRef.parse(row["derives_from"])
+    if not pin.pinned:
+        raise ValueError("The original character revision is unavailable.")
+    receipt, _, sidecars = evidence.archive(archive)
+    definition = store.read(pin)
+    if definition.envelope.owner != owner:
         raise ValueError("The character's source belongs to another owner.")
-    name = current.local_name or definition.name or subject.split("/")[1]
+    if current.source != pin:
+        path = "/".join(address_parts(actor))
+        if (current.source != pin.unpinned() or env.base != str(pin) or env.base_etag != definition.etag
+                or receipt.written.get(path) != stored.etag):
+            raise ValueError("The campaign character's identity changed.")
+    coord = Coordinate(archive, f"cast:{archive}:{campaign}", folder + "/" + subject, "dossier")
+    family_name = sidecars.get(coord.legacy, {}).get("family_name")
+    name = family_name if isinstance(family_name, str) and family_name else subject.split("/")[1]
     return coord, name
 
 
@@ -58,7 +69,7 @@ def dossier_coordinate(store, owner, campaign, actor, evidence):
     if not isinstance(actor, InstanceRef) or actor.campaign_id != campaign:
         raise ValueError("Choose a character from this campaign.")
     archive, folder, actors = _roster(store, owner, campaign, evidence)
-    coord, _ = _character(store, owner, campaign, actor, actors[actor], archive, folder)
+    coord, _ = _character(store, owner, campaign, actor, actors[actor], archive, folder, evidence)
     return coord
 
 
@@ -74,7 +85,7 @@ def directory(store, owner, campaign, *, scene=None, evidence=None):
             try:
                 if scene is not None and controller_of(campaign, actor.instance_id, scene.controls) not in (None, DIRECTOR):
                     continue
-                coord, name = _character(store, owner, campaign, actor, row, archive, folder)
+                coord, name = _character(store, owner, campaign, actor, row, archive, folder, evidence)
                 if scene is None:
                     entries.append({"actor": str(actor), "name": name})
                     continue
