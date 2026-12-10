@@ -152,7 +152,7 @@ class ActorExperimentRunner:
                                if hears is None or hears(b.actor, line.actor) is True)
                 # Optional phases never receive another actor's newly generated line.
                 exposed_lines = spoken if call.stage is Stage.NPC_GENERATION else ()
-                messages = npc_messages(b, exposed_lines)
+                messages = npc_messages(b, exposed_lines, portrayal=call.stage is Stage.NPC_GENERATION)
                 if call.stage is Stage.PLANNING:
                     messages = planning_messages(b)  # the runtime's own planning prompt (068)
                 elif call.stage is Stage.CRITIQUE:
@@ -208,7 +208,7 @@ class ActorExperimentRunner:
     def _request(self, messages):
         if sum(len(content) for _, content in messages) > MAX_PROMPT_CHARS:
             raise GenerationError('prompt_too_long', 'experiment prompt exceeds character bound')
-        return ModelRequest(tuple(ChatMessage(role, content) for role, content in messages), self._max_tokens)
+        return ModelRequest.from_generation_messages(messages, self._max_tokens)
 
     def _origin(self, meter, call):
         return ('synthetic' if self._clock_origin == 'synthetic' or any(

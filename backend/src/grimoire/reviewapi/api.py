@@ -293,7 +293,7 @@ class ReviewApi:
                  "detail": "a change set is reviewed from its document; pending proposals are not stored"},
                 {"feature": "non_actor_rebase", "blocked_by": "042 later milestone",
                  "detail": "a pinned scenario or lorebook moves only by detaching and attaching it again"},
-                {"feature": "v1_campaign_sprites_and_voice_anchors", "blocked_by": "026 later milestones",
+                {"feature": "v1_campaign_sprites", "blocked_by": "026 later milestones",
                  "detail": "listed as not imported in the V1 review"},
             ],
         }
@@ -758,13 +758,20 @@ class ReviewApi:
 
     def _v1_receipts(self, args: Mapping[str, object]) -> dict:
         archive_id = _text(args, "archive_id", limit=128)
+        offset = args.get("portrayal_offset", 0)
+        if type(offset) is not int or offset < 0:
+            raise ReviewRefused("invalid_field", "Choose a nonnegative portrayal file offset.")
         try:
             receipts = read_receipts(self.store, archive_id)  # type: ignore[arg-type]
         except V1Refused as error:
             raise _refused(error) from None
         except (ValueError, UnstorableIdentifier) as error:
             raise ReviewRefused("invalid_field", str(error)) from None
+        if "portrayal_run" in args and args["portrayal_run"] != receipts.run:
+            raise ReviewRefused("changed", "The import receipt changed. Reopen the report.")
+        files = receipts.mapping.get("portrayal_sidecars", ())
         return {"archive_id": archive_id, "runs": receipts.run, "written": len(receipts.written),
+                "portrayal_files": {"rows": files[offset:offset + MAX_ROWS], "total": len(files)},
                 "mapping": {key: len(rows) for key, rows in receipts.mapping.items()},
                 "report": _receipt_report_view(receipts.report) if receipts.run else None}
 
@@ -938,6 +945,8 @@ def _receipt_report_view(report: Mapping) -> dict:
     view: dict = {"run": report.get("run"), "applied_at": report.get("applied_at"),
                   "unreadable": list(report.get("unreadable", []))}
     view.update(_authored_report(report.get("authored_records", []), report.get("not_imported", [])))
+    if "portrayal_sidecars" in report:
+        view["portrayal_sidecars"] = bounded(report["portrayal_sidecars"], MAX_ROWS)
     for key in ("losses", "unresolved", "manifest_unresolved", "flags", "skipped"):
         view[key] = bounded(list(report.get(key, [])), MAX_ROWS)
     return view

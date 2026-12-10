@@ -155,6 +155,9 @@ class Scene:
     history: RecoveredChat
     historical_posts: tuple[HistoricalPost, ...]
     original: bytes
+    current_time: str = ""
+    pcless: bool = False
+    dismissed: tuple[str, ...] = ()
 
 
 @dataclass
@@ -519,14 +522,15 @@ class _Mapper:
             if v1.get("world") in self.sel.worlds or v1.get("campaign") in self.sel.campaigns:  # a campaign's own too
                 self.guarded(lambda row=row: self.out.not_imported.append(
                     {"legacy_id": self.legacy_of(row), "family": row["family"]}))
-        # An actor's sidecars (V1's voice_anchor.md, tagline.md...) have no V2 home yet. 011 lists
-        # them per actor rather than as definition rows, so name each here: a file left behind is
-        # reported, never dropped in silence (Wave 4 audit).
+        # The scanner lists sidecars per actor. Report files lacking a native consumer here.
         for actor in self.m["actors"]:
             if not (self.sel.worlds.get(actor["scope_id"]) if actor["scope"] == "world"
                     else self.sel.campaigns.get(actor["scope_id"])):
                 continue
             for name in actor.get("sidecars", ()):
+                if actor["base"] == "characters" and (name in ("tagline.md", "voice_anchor.md")
+                        or (actor["scope"] == "campaign" and name == "voice_drift.md")):
+                    continue
                 self.guarded(lambda path=f"{actor['path']}/{name}": self.out.not_imported.append(
                     {"legacy_id": self.legacy(path), "family": "actor_sidecar"}))
 
@@ -1107,6 +1111,8 @@ def desired_state(manifest: Mapping, selection: Selection, read: Callable[[str],
     if selection.standalone:
         from ._standalone import map_standalone
         map_standalone(mapper)
+    from ._portrayal_sidecars import map_sidecars
+    map_sidecars(mapper)
     mapper.pictures()
     return mapper.out
 

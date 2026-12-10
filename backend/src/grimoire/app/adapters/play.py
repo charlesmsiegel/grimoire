@@ -18,7 +18,7 @@ from grimoire.core.identity import ChatRef, SourceRef
 from grimoire.quickstart import Repair, Selection
 from grimoire.textapi import MAX_POST_CHARS, ApiRefused, parse_ref
 
-from . import play_compare, play_imagine, play_story
+from . import play_compare, play_drift, play_drift_judge, play_imagine, play_story
 from .play_last import last_played
 
 #: What Start Chat starts from (052's selection kinds), and the definition kind each one's ``ref`` names.
@@ -90,10 +90,17 @@ def _repair_view(repair: Repair) -> dict:
 
 # -- the launch picker -------------------------------------------------------------------------------------
 def _sources(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    with ctx.store.read_pass():
+        return _picker_sources(ctx)
+
+
+def _picker_sources(ctx: AdapterContext) -> dict:
     """Every character, scenario and lorebook the library could bind now, by head, with its name, for the Start
     Chat picker. A character is also what a persona is. Reads only; a source the library excluded or a definition
     it dropped is not listed, and nothing is matched by name."""
+    from grimoire.import_v1.portrayal_sidecars import FieldEvidence, guidance
     view = ctx.store.load()
+    evidence = FieldEvidence(ctx.store)
     found: dict[str, list[dict]] = {kind: [] for kind in PICKER_KINDS}
     for source_id in sorted(view.sources):
         try:
@@ -104,10 +111,20 @@ def _sources(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
             if ref.kind not in found or view.index.check(ref) is not None:
                 continue
             try:
-                name = str(view.index.resolve(ref).name)
+                chosen = view.index.resolve(ref)
+                name = str(chosen.name)
             except Exception:  # noqa: BLE001 -- a head the index cannot resolve is not offered
                 continue
-            found[ref.kind].append({"ref": str(ref), "name": name, "revision": revision})
+            row = {"ref": str(ref), "name": name, "revision": revision}
+            if ref.kind == "character" and isinstance(chosen.envelope.payload, Mapping) and "v1" in chosen.envelope.payload:
+                try:
+                    field = guidance(ctx.store, ctx.handle, ctx.owner, ref.at(revision), "tagline", evidence=evidence)
+                except ApiRefused:
+                    pass
+                else:
+                    if field["effective"]:
+                        row["tagline"] = field["effective"]
+            found[ref.kind].append(row)
     for items in found.values():
         items.sort(key=lambda item: (item["name"].casefold(), item["ref"]))
     return {"characters": found["character"], "scenarios": found["scenario"], "lorebooks": found["lorebook"],
@@ -248,6 +265,8 @@ ADAPTER = Adapter("play", owner="111", ops={
     **play_story.OPS,  # the recap, the Story timeline and bookmarks
     **play_compare.OPS,  # keeping chosen lines of several takes
     **play_imagine.OPS,  # 073: a hypothetical reply, saved nowhere
+    **play_drift.OPS,
+    **play_drift_judge.OPS,
 })
 
 __all__ = ["ADAPTER", "ADD_ROLES", "LINE_REQUESTS", "PICKER_KINDS", "POST_MODES", "START_KINDS"]

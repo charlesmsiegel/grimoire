@@ -34,6 +34,7 @@ from grimoire.voice import DEFAULT_MAX_CHARS, ResolvedVoice, SecretFact, Speaker
 from .errors import GenerationError
 from .delivery import ContributionMode
 from .plan import checked_controls, controller
+from .portrayal import SpeakerGuidance
 from .voice import VOICE_SECTION
 
 #: Budgets, in characters, for the parts of a brief that grow with the campaign.
@@ -154,6 +155,7 @@ class NpcBrief:
     #: with an unselected intention, ``system`` without what the authored order would do: the decision
     #: call (045) is not told the default it is choosing against, only the refusals that still hold
     decision_system: str | None = None
+    guidance: SpeakerGuidance | None = None
     _seal: InitVar[object] = None
 
     __hash__ = None  # type: ignore[assignment]  # holds a ResolvedVoice
@@ -177,6 +179,8 @@ class DirectorBrief:
     #: director lore entries shown with no sentence long enough to screen, as (source, entry id): the
     #: trusted caller's to review, since narration stating one is not caught
     unscreened: tuple[tuple[SourceRef, str], ...] = ()
+    directory: tuple[str, ...] = ()
+    private_dossiers: tuple[str, ...] = ()
     _seal: InitVar[object] = None
 
     def __post_init__(self, _seal: object) -> None:
@@ -461,7 +465,7 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
               names: Mapping[InstanceRef, str] | None = None, knowledge_chars: int = KNOWLEDGE_CHARS,
               context_chars: int = CONTEXT_CHARS, voice_chars: int = DEFAULT_MAX_CHARS,
               context: ContextPack | None = None, snapshot: EffectiveSnapshot | None = None,
-              intention: Choice | None = None) -> NpcBrief:
+              intention: Choice | None = None, guidance: SpeakerGuidance | None = None) -> NpcBrief:
     """Build one NPC's sealed brief from its own view; ``secrets`` has no default on purpose.
 
     ``view`` must carry the actor's own ``ActorKnowledge`` (``no_knowledge``/``foreign_knowledge``
@@ -536,7 +540,8 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
     aims = _intention(intention, actor, hidden, own) if intention is not None else []
     rendered = [text for _key, text in _knowledge_items(knowledge, names, hidden, own)]
     try:
-        fragment = speaker_fragment(voice, secrets=secrets, known=known, max_chars=voice_chars)
+        fragment = speaker_fragment(voice, secrets=secrets, known=known, max_chars=voice_chars,
+                                    separate_source_examples=bool(guidance and guidance.card_examples))
     except ValueError as error:
         raise GenerationError(getattr(error, "reason", "bad_voice"), f"{actor} voice: {error}") from None
     name = _one_line(voice.name)
@@ -565,10 +570,15 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
         decision_system = "\n\n".join(base + [_listed(heading, texts) for heading, texts in aims
                                                  if heading == REFUSALS_HEADING])
     names[actor] = name
+    if guidance is not None:
+        if guidance.actor != actor or guidance.portrayal != voice.actor_revision:
+            raise GenerationError("foreign_guidance", "Portrayal guidance belongs to another speaker or revision")
+        if any(leaks(text, hidden, own) for text in (*guidance.sections, guidance.correction)):
+            raise GenerationError("guidance_leak", "The portrayal guidance discloses a hidden fact")
     cast = frozenset(ref.instance_id for ref in intention.scene) if intention is not None else None
     return NpcBrief(actor, name, voice, fragment, "\n\n".join(parts), heard, hidden,
                     own + (name,) + tuple(line.text for line in heard), tuple(names.items()), cast, intention,
-                    own + (name,), decision_system, _SEAL)
+                    own + (name,), decision_system, guidance, _SEAL)
 
 
 def _check_lore(lore: object, campaign_id: str, snapshot: object) -> None:
@@ -617,7 +627,8 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
                    controls: Iterable[ControlAssignment], names: Mapping[str, str], heard: Iterable[HeardLine] = (),
                    secrets: Iterable[SecretFact], scenario_chars: int = SCENARIO_CHARS,
                    lore: LorePack | None = None, snapshot: EffectiveSnapshot | None = None,
-                   direction: str | None = None) -> DirectorBrief:
+                   direction: str | None = None, directory: Sequence[str] = (),
+                   private_dossiers: Sequence[str] = ()) -> DirectorBrief:
     """The scene-level reply's sealed brief: authored scenario text, lore and table-visible lines only.
 
     The player characters are derived here from ``controls``, never passed in: every ``present``
@@ -696,9 +707,11 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
             unscreened.append((item.origin.source, item.origin.name))
     # The player characters' names and what the table saw are table-visible: stating them is no leak.
     table = (lore.table_text,) if lore is not None and has_words(lore.table_text) else ()
+    if any(leaks(line, tuple(hidden), (scenario, *common, *table)) for line in directory):
+        raise GenerationError("directory_leak", "The off-scene directory contains a hidden fact.")
     return DirectorBrief(campaign_id, frozenset(players), "\n\n".join(parts), heard, tuple(hidden),
                          (scenario, *labels, *common, *table) + tuple(line.text for line in heard),
-                         tuple(unscreened), _SEAL)
+                         tuple(unscreened), tuple(directory), tuple(private_dossiers), _SEAL)
 
 
 def _transcript(lines: Sequence[HeardLine], names: Mapping[InstanceRef, str], hidden: tuple[SecretFact, ...],
@@ -714,14 +727,21 @@ def heard_transcript(brief: NpcBrief, spoken: Sequence[HeardLine] = ()) -> str:
             if lines else "Nothing has been said yet.")
 
 
-def npc_messages(brief: NpcBrief, spoken: Sequence[HeardLine] = (), *, mode: ContributionMode | None = None) -> tuple[tuple[str, str], ...]:
+def npc_messages(brief: NpcBrief, spoken: Sequence[HeardLine] = (), *, mode: ContributionMode | None = None,
+                 portrayal: bool = True) -> tuple[tuple[str, str], ...]:
     """The (role, content) messages of one NPC call: its brief, then everything it heard so far."""
     if not isinstance(brief, NpcBrief):
         raise GenerationError("bad_brief", "npc_messages needs an NpcBrief")
     if mode is not None and not isinstance(mode, ContributionMode):
         raise GenerationError("bad_mode", "a contribution mode must be a ContributionMode")
     cue = "" if mode is None else f"\n\n{mode.instruction}"
-    return (("system", brief.system), ("user", f"{heard_transcript(brief, spoken)}\n\nGive {brief.name}'s reply only.{cue}"))
+    system = brief.system
+    if portrayal and brief.guidance and brief.guidance.sections:
+        system = "\n\n".join((system, *brief.guidance.sections))
+    messages = (("system", system), ("user", f"{heard_transcript(brief, spoken)}\n\nGive {brief.name}'s reply only.{cue}"))
+    if portrayal and brief.guidance and brief.guidance.correction:
+        return (*messages, ("system", brief.guidance.correction))
+    return messages
 
 
 def director_messages(brief: DirectorBrief, spoken: Sequence[HeardLine] = ()) -> tuple[tuple[str, str], ...]:
@@ -730,4 +750,4 @@ def director_messages(brief: DirectorBrief, spoken: Sequence[HeardLine] = ()) ->
         raise GenerationError("bad_brief", "director_messages needs a DirectorBrief")
     lines = brief.heard + _spoken(spoken)
     said = f"What was just said:\n{_transcript(lines, {}, brief.hidden, brief.exposed)}\n\n" if lines else ""
-    return (("system", brief.system), ("user", f"{said}Narrate what happens next."))
+    return (("system", "\n\n".join((brief.system, *brief.directory))), ("user", f"{said}Narrate what happens next."))

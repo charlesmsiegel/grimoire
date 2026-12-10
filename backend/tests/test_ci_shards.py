@@ -133,7 +133,7 @@ def test_the_workflow_runs_every_shard_on_every_sharded_os():
     assert re.match(r"run: python -m pytest backend/tests -q\n\s+env:\n\s+GRIMOIRE_TEST_SHARD: \$\{\{ matrix.shard \}\}", step)
 
 
-def test_the_workflow_applies_only_the_bounded_windows_timeout_overrides():
+def test_the_workflow_applies_only_the_bounded_compat_timeout_overrides():
     text = WORKFLOW.read_text(encoding="utf-8")
     domain_at, voice_at, compat_at = (text.index(f"\n  {name}:") for name in ("domain", "voice", "compat"))
     assert "\n    timeout-minutes: 30\n" in text[domain_at:voice_at]
@@ -141,7 +141,8 @@ def test_the_workflow_applies_only_the_bounded_windows_timeout_overrides():
     assert "\n    timeout-minutes: ${{ matrix.timeout || 30 }}\n" in text[compat_at:], "compat does not apply the cell timeout"
     overrides = {(os_name, python, shard): timeout for os_name, python, shard, timeout in _compat_cells()
                  if timeout is not None}
-    assert overrides == {("windows-latest", "3.11", "app-late"): 45,
+    assert overrides == {("macos-latest", "3.11", "stores+scenes+app+app-late"): 45,
+                         ("windows-latest", "3.11", "app-late"): 45,
                          ("windows-latest", "3.11", "rest-late"): 45}, "unexpected compat timeout overrides"
 
 
@@ -182,9 +183,9 @@ def test_the_workflow_validation_rejects_unused_and_misplaced_timeouts(tmp_path,
     monkeypatch.setattr(sys.modules[__name__], "WORKFLOW", modified)
     modified.write_text(text.replace("${{ matrix.timeout || 30 }}", "30"), encoding="utf-8")
     with pytest.raises(AssertionError, match="compat does not apply the cell timeout"):
-        test_the_workflow_applies_only_the_bounded_windows_timeout_overrides()
+        test_the_workflow_applies_only_the_bounded_compat_timeout_overrides()
     moved = text.replace("shard: app-late\n            timeout: 45\n", "shard: app-late\n")
     moved = moved.replace("shard: app\n", "shard: app\n            timeout: 45\n")
     modified.write_text(moved, encoding="utf-8")
     with pytest.raises(AssertionError, match="unexpected compat timeout overrides"):
-        test_the_workflow_applies_only_the_bounded_windows_timeout_overrides()
+        test_the_workflow_applies_only_the_bounded_compat_timeout_overrides()

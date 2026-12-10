@@ -12,7 +12,7 @@
 // Every value shown comes from a library, card or export and is only ever set as text, never as markup.
 
 import { cardForm } from "./card.js";
-import { catalogForm, pendingPlay } from "./v1.js";
+import { catalogForm, pendingPlay, portrayalFile } from "./v1.js";
 
 const MAX_FILE = 34 * 1024 * 1024;  // the app takes a request of 48 MiB, base64 included
 const HISTORY_ACCEPT = ".jsonl,application/jsonl,text/plain";
@@ -339,6 +339,40 @@ export async function mount(root, ctx) {
       providerImport: served(["imports.v1_providers_preview", "imports.v1_providers_apply"]) });
   }
 
+  function portrayalFiles(receipts) {
+    const files = receipts.portrayal_files;
+    if (!files?.total) return null;
+    const list = el("ul", {});
+    const status = el("span", { role: "status" });
+    let count = 0;
+    const more = ui.button("Show more portrayal files", async () => {
+      more.disabled = true;
+      try {
+        const next = await ctx.api("imports.v1_receipts", { archive_id: receipts.archive_id,
+          portrayal_offset: count, portrayal_run: receipts.runs });
+        append(next.portrayal_files.rows);
+      } catch (error) { status.replaceChildren(ui.errorBox(error)); }
+      finally { more.disabled = false; }
+    });
+    function append(items) {
+      for (const row of items) {
+        const result = el("span");
+        const open = ui.button("Open original", async () => {
+          try {
+            const file = await ctx.api("sources.guidance_original", { legacy_id: row.legacy_id, ref: row.ref });
+            result.replaceChildren(el("a", { download: file.path.split("/").pop(),
+              href: "data:application/octet-stream;base64," + file.bytes }, "Download " + file.path));
+          } catch (error) { result.replaceChildren(ui.errorBox(error)); }
+        });
+        list.append(el("li", {}, portrayalFile(row) + " ", open, result));
+      }
+      count += items.length;
+      more.hidden = count >= files.total;
+    }
+    append(files.rows);
+    return el("details", {}, el("summary", {}, "Portrayal guidance files (" + files.total + ")"), list, more, status);
+  }
+
   // an applied V1 run's report, as its receipt keeps it: every warning of the preview, after the write
   function receiptReport(receipts) {
     const r = receipts && receipts.report;
@@ -350,6 +384,7 @@ export async function mount(root, ctx) {
       rows("Flagged", r.flags), rows("Skipped", r.skipped));
     return step("Import report: " + receipts.archive_id + ", run " + r.run,
       facts([["Applied", r.applied_at], ["Files written so far", receipts.written]]),
+      portrayalFiles(receipts),
       rows("Mapped authored records", r.authored_records, row => row.legacy_id + " → " + row.ref),
       warnings.length ? warnings : el("p", { class: "g-muted" }, "This run reported nothing left behind."),
       r.unreadable && r.unreadable.length

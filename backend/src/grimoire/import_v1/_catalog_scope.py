@@ -60,24 +60,35 @@ def _picks(raw, key, inventory):
     return ids
 
 
+def standalone_members(manifest):
+    from grimoire.migrate_v1._layout import standalone_header
+    from grimoire.migrate_v1._text import safe_id
+
+    return {r["path"].rpartition("/")[0]: r["path"] for r in manifest["entries"]
+            if r["kind"] == "file" and standalone_header(r["path"]) and safe_id(r["path"].split("/")[1])}
+
+
 class Scope:
     def __init__(self, manifest, raw, receipts):
-        if not isinstance(raw, Mapping) or set(raw) - {"worlds", "campaigns", "whole_library", "parent_policy", "overrides"}:
+        if not isinstance(raw, Mapping) or set(raw) - {"worlds", "campaigns", "standalone", "whole_library", "parent_policy", "overrides"}:
             raise ImportRefused("Choose a world, a campaign or the whole library.", "invalid_selection")
         self.archive = manifest["archive_id"]
         worlds = {r["id"]: r for r in manifest["worlds"]}
         campaigns = {r["id"]: r for r in manifest["campaigns"]}
         self.worlds, self.campaigns = _picks(raw, "worlds", worlds), _picks(raw, "campaigns", campaigns)
+        self.standalone = _picks(raw, "standalone", standalone_members(manifest))
         self.whole = raw.get("whole_library", False)
         self.policy = raw.get("parent_policy", "required")
         if (type(self.whole) is not bool or self.policy not in ("required", "whole")
-                or self.whole and (self.worlds or self.campaigns)):
+                or self.whole and (self.worlds or self.campaigns or self.standalone)):
             raise ImportRefused("Choose individual items or the whole library.", "invalid_selection")
         if self.whole:
             self.worlds, self.campaigns = set(worlds), set(campaigns)
-        if not self.whole and not (self.worlds or self.campaigns):
-            raise ImportRefused("Select a world or campaign first.", "empty_selection")
+        if not self.whole and not (self.worlds or self.campaigns or self.standalone):
+            raise ImportRefused("Select a character, world or campaign first.", "empty_selection")
         self.members, self.evidence = Witness(), Witness()
+        for root in self.standalone:
+            self.members.add(root, tree=True)
         self.evidence.add("config.md")
         self.full_worlds = set(self.worlds)
         self.parents = set()
@@ -195,8 +206,9 @@ class Scope:
                     raise ImportRefused("Choose a valid destination ID for this item.", "missing_target_id")
             selected_maps.append(result)
         declined = receipts.report.get("selection_skip", receipts.report.get("skipped", ()))
-        self.selection = Selection(*selected_maps, skip=frozenset(declined), unproposed=tuple(v for v in proposed.unproposed if self.whole),
-                                   standalone=self.whole)
+        self.selection = Selection(*selected_maps, skip=frozenset(declined),
+                                   unproposed=tuple(v for v in proposed.unproposed if self.whole),
+                                   standalone=self.whole or bool(self.standalone))
 
     def _version_art(self, campaign, actor_root, version):
         tree = f"{actor_root}/assets/{version}"
@@ -407,6 +419,7 @@ class Scope:
 
     def describe(self):
         return {"worlds": sorted(self.worlds), "campaigns": sorted(self.campaigns), "whole_library": self.whole,
+                **({"standalone": sorted(self.standalone)} if self.standalone else {}),
                 "parent_policy": self.policy, "dependencies": self.dependencies, "full_worlds": sorted(self.full_worlds)}
 
     def proof(self, projected):
@@ -440,6 +453,7 @@ class Scope:
             return manifest
         m = dict(manifest)
         owned = self.members.contains
+        m["entries"] = [r for r in m["entries"] if not r["path"].startswith(("characters/", "pcs/")) or owned(r["path"])]
         m["worlds"] = [r for r in m["worlds"] if r["id"] in self.parents | self.full_worlds]
         m["campaigns"] = [{**r, "inheritance": [], "appearances": r["appearances"] if r["id"] in self.parent_of else []}
                           for r in m["campaigns"] if r["id"] in self.campaigns]

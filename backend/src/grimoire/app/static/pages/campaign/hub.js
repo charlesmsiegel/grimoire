@@ -343,10 +343,13 @@ function castCard({ ctx, hub, nameOf }) {
     const role = member.role === "player" ? (member.controller === hub.player ? "your character" : "another player's character")
       : member.role === "npc" ? "the director's" : "no one seated";
     const where = member.absent ? "absent (" + member.absent.via + ")" : member.on_stage ? "on stage" : "off stage";
+    const source = hub.audience === "director" && hub.sources.find(item => item.actor?.ref === member.actor && item.resolved);
+    const campaign = member.actor.split("/")[0].slice("campaign:".length);
     return el("div", { class: "g-row campaign-member" }, ui.avatar(member.name || member.actor, { key: member.actor }),
       el("span", { class: "g-grow" }, el("span", { class: "campaign-name" }, member.name || member.actor),
         el("span", { class: "g-muted campaign-role" }, role + (hub.persona === member.actor ? " · persona" : ""))),
-      ui.pill(where));
+      ui.pill(where), source && ctx.has("sources.guidance")
+        ? ui.link("Campaign portrayal", "source", [source.resolved], { tab: "edit", campaign }) : null);
   });
   const party = hub.party.memberships.map((item) => line(ui, nameOf(item.member), item.status + " in " + nameOf(item.party) + " since " + item.since));
   const parts = [rows.length ? rows : ui.empty("No one is in this chat's cast.")];

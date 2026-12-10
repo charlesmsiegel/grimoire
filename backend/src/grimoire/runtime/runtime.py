@@ -33,7 +33,7 @@ from grimoire.providers.adapter import Approvals, CallResult, ProviderAdapter
 from grimoire.providers.cancel import CancelToken
 from grimoire.providers.config import RouteChoice
 from grimoire.providers.meter import TurnMeter
-from grimoire.providers.request import ChatMessage, ModelRequest
+from grimoire.providers.request import ModelRequest
 from grimoire.security import WorkerHandle
 from grimoire.voice import ResolvedVoice
 
@@ -287,9 +287,28 @@ class GenerationRuntime:
             weakref.WeakKeyDictionary()
 
     def _request(self, messages: tuple[tuple[str, str], ...], max_output_tokens: int | None = None) -> ModelRequest:
-        return ModelRequest(tuple(ChatMessage(role, content) for role, content in messages),
-                            max_output_tokens=max_output_tokens or self._max_output_tokens,
-                            temperature=self._temperature)
+        return ModelRequest.from_generation_messages(messages, max_output_tokens or self._max_output_tokens,
+                                                     temperature=self._temperature)
+
+    def critique_offer(self, messages):
+        """Quote the first configured route and its exact wire bytes for one bounded, optional critique."""
+        from hashlib import sha256
+        from grimoire.context import estimate_tokens
+        from grimoire.providers import envelope, request_body
+
+        route = self._routes[0]
+        endpoint = self._adapter._registry.get(route.provider_id)
+        request = self._request(messages, min(320, self._max_output_tokens))
+        payload = envelope(endpoint.completions_url, request_body(request, endpoint, route.model))
+        return {"provider": route.provider_id, "host": endpoint.host_label, "model": route.model,
+                "calls": 1, "input_tokens": sum(estimate_tokens(text) for _, text in messages),
+                "max_output_tokens": request.max_output_tokens, "wire_digest": sha256(payload).hexdigest()}
+
+    def issue_critique(self, meter, call, messages, wire_digest):
+        if call.stage != InferenceStage.CRITIQUE or self.critique_offer(messages)["wire_digest"] != wire_digest:
+            raise GenerationError("critique_mismatch", "The approved voice check changed.")
+        request = self._request(messages, min(320, self._max_output_tokens))
+        return self._adapter.execute(meter, call, request, self._routes[:1], self._handle, approvals=self._approvals)
 
     def decide(self, meter: TurnMeter, call: PlannedCall, brief: NpcBrief, *, controls: Iterable[ControlAssignment],
                token: FenceToken | None = None, cancel: CancelToken | None = None) -> DecisionOutcome:

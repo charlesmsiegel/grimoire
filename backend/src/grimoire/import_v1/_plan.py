@@ -189,6 +189,8 @@ def _report_of(fields: Mapping) -> dict:
         report["applied_at"] = fields["applied_at"]
     unreadable = []
     run_mapping = fields.get("run_mapping", {})
+    if isinstance(run_mapping, Mapping) and "portrayal_sidecars" in run_mapping:
+        report["portrayal_sidecars"] = thaw(run_mapping["portrayal_sidecars"])
     records = run_mapping.get("records", ()) if isinstance(run_mapping, Mapping) else None
     if isinstance(records, (tuple, list)) and all(isinstance(r, Mapping) and
             isinstance(r.get("legacy_id"), str) and isinstance(r.get("ref"), str) for r in records):
@@ -394,7 +396,7 @@ class ImportPlan:
             managed = bool(self.reviewed_scope) or "world" not in info
             links = tuple(LinkSpec(*link) for link in info["links"])
             manifest = SourceManifest(source, self.owner, info["title"], {}, () if managed else links,
-                                      extra={MARKER: marker})
+                                      extra={MARKER: marker, **({"portrayal": info["portrayal"]} if "portrayal" in info else {})})
             path = _path_of(manifest)
             if path not in self.receipts.written:
                 found = self.store.check_source(source)
@@ -1007,6 +1009,8 @@ class ImportPlan:
         return batch
 
     def _mapping(self) -> dict:
+        from ._portrayal_sidecars import review_files
+
         usable = self._usable
         desired = self.desired
         definitions = [{"legacy_id": d.legacy_id, "ref": str(ref)} for ref, d in desired.definitions.items()
@@ -1036,7 +1040,9 @@ class ImportPlan:
         placements = [{"legacy_id": p.legacy_id, "ref": str(PlacementRef(p.subject, p.slot)),
                        "mode": p.placement.mode} for p in desired.placings
                       if usable(_path_of(PlacementRef(p.subject, p.slot))) and id(p) in self._placed]
-        return {"sources": sources, "definitions": definitions, "records": records, "campaigns": campaigns, "actors": actors, "scenes": scenes,
+        sidecars = review_files(self)
+        return {**({"portrayal_sidecars": sidecars} if sidecars else {}),
+                "sources": sources, "definitions": definitions, "records": records, "campaigns": campaigns, "actors": actors, "scenes": scenes,
                 "images": images, "placements": placements}
 
     def _record_overlay_reviews(self) -> bool:
@@ -1096,7 +1102,15 @@ class ImportPlan:
         identities = identity_evidence(self, manifest)
         if identities:
             self._review["scene_identities"] = identities
-        coverage_changed = overlays_changed or evidence != previous or identities != self.receipts.report.get("scene_identities", {})
+        # An older receipt may already own these exact files without recording why they apply.
+        def file_key(row):
+            return row["legacy_id"], row["ref"]
+
+        prior_files = {file_key(row): row for row in self.receipts.mapping.get("portrayal_sidecars", ())}
+        reviewed_files = self._review["mapping"].get("portrayal_sidecars", ())
+        files_changed = any(prior_files.get(file_key(row)) != row for row in reviewed_files)
+        coverage_changed = (overlays_changed or evidence != previous or files_changed
+                            or identities != self.receipts.report.get("scene_identities", {}))
         for source, info in self.desired.sources.items():
             if "plot_sha256" not in info or not self._source_usable(source):
                 continue
@@ -1150,6 +1164,10 @@ class ImportPlan:
         desired = {**self.receipts.desired, **{path: self.digests[path] for path in writes if path in self.digests}}
         mapping = {key: list(rows) for key, rows in self.receipts.mapping.items()}
         for key, rows in self._review["mapping"].items():
+            if key == "portrayal_sidecars":
+                prior_files.update((file_key(row), row) for row in rows)
+                mapping[key] = list(prior_files.values())
+                continue
             have = {json.dumps(row, sort_keys=True) for row in mapping.setdefault(key, [])}
             mapping[key].extend(row for row in rows if json.dumps(row, sort_keys=True) not in have)
         run = self.receipts.run + 1

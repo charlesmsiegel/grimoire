@@ -27,14 +27,17 @@ def planning_messages(brief: NpcBrief) -> tuple[tuple[str, str], ...]:
     """The planning call's messages: the NPC's own brief and what it heard before this turn's calls."""
     if not isinstance(brief, NpcBrief):
         raise GenerationError("bad_brief", "planning_messages needs an NpcBrief")
-    return npc_messages(brief) + (("user", _ASK),)
+    return npc_messages(brief, portrayal=False) + (("user", _ASK),)
 
 
 def with_suggestion(messages: tuple[tuple[str, str], ...], suggestion: str) -> tuple[tuple[str, str], ...]:
     """``messages`` (an NPC's generation call) followed by its own screened suggestion, labelled untrusted."""
     if not isinstance(suggestion, str) or not suggestion.strip():
         raise GenerationError("bad_suggestion", "a suggestion must be nonempty text")
-    return tuple(messages) + (("user", _LABEL + suggestion.strip()),)
+    entry = ("user", _LABEL + suggestion.strip())
+    if messages and messages[-1][0] == "system":
+        return (*messages[:-1], entry, messages[-1])
+    return (*messages, entry)
 
 
 __all__ = ["MAX_SUGGESTION_CHARS", "PLANNING_MAX_OUTPUT_TOKENS", "PLANNING_PHASE", "PLANNING_PURPOSE",

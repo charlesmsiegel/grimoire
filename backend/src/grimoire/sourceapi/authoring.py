@@ -355,6 +355,8 @@ class SourceAuthoring:
         found = self.store.check_source(source_id)
         if isinstance(found, str):
             raise AuthoringRefused(found, f"{source_id} cannot be edited ({found})")
+        if source_id.startswith("guidance:") and "portrayal" in found.manifest.extra:
+            raise AuthoringRefused("guidance_only", "Use the imported character's portrayal editor.")
         return found
 
     def _editable(self, ref: SourceRef, expected: str, head: str, etag: str) -> tuple[Any, StoredDefinition]:

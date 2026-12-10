@@ -17,7 +17,7 @@ from grimoire.sourceapi import SourceApi
 
 #: The ops, by their own name (``catalog`` is called as ``sources.catalog``).
 OPS = ("catalog", "read", "create_source", "rename_source", "create", "save", "save_raw", "derive", "portrayal",
-       "chats", "attach")
+       "chats", "attach", "guidance", "save_guidance", "guidance_original")
 
 
 def _op(name: str) -> Handler:
