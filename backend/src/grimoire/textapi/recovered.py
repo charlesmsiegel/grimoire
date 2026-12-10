@@ -187,7 +187,9 @@ def _selected_stage(api, history, original, part, proof, groups, page_stages=Non
             # The verified original part owns its ordinal presentation, including tokenless legacy cast.
             stage, base = stage_read(api.store, history, original, api.owner, page_stages)
             return stage, base, presentation_ref(history, original.ordinal, source=base.source) if base else None
-        source = page_stages[2] if page_stages is not None else stage_source(api.store, history)
+        source = page_stages[2] if page_stages is not None else stage_source(api.store, history, api.owner)
+        if source is None:
+            return None, None, None
         stage = checkpoint_stage(api.store, history, token, api.owner, proof, source=source)
         if stage is None:
             return None, None, None

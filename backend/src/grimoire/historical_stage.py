@@ -14,20 +14,71 @@ def legacy_stage_source(archive_id, campaign_id):
     return f"cast:{archive_id}:{campaign_id}"
 
 
-def stage_source(store, history):
+def stage_source(store, history, owner):
     """Older imports keep their presentation records and edits under their original source."""
     archive_id, campaign_id = history.source.archive_id, history.ref.campaign_id
     source = stage_archive_source(archive_id, campaign_id)
     found = store.check_source(source)
-    if isinstance(found, str):
-        if found != "missing_source":
-            return source
-    else:
+    if not isinstance(found, str) and found.manifest.owner == owner:
         marker = found.manifest.extra.get("v1_import")
         expected = LegacyId(archive_id, f"campaigns/{history.source.campaign}/scene-history")
         if isinstance(marker, Mapping) and marker.get("legacy_id") == str(expected):
             return source
-    return legacy_stage_source(archive_id, campaign_id)
+    legacy = legacy_stage_source(archive_id, campaign_id)
+    if _receipted_legacy_stage(store, history, owner, source, legacy):
+        return legacy
+    return None
+
+
+def _receipted_legacy_stage(store, history, owner, source, legacy):
+    from grimoire.import_v1 import ImportRefused, read_receipts, receipt_source
+    from grimoire.store import StoreError
+    from grimoire.store.layout import address_parts, manifest_parts
+
+    found = store.check_source(legacy)
+    if isinstance(found, str) or found.manifest.owner != owner:
+        return False
+    baseline = stage_base_ref(history, source=legacy)
+    base_key = f"{baseline.kind}/{baseline.entity_id}"
+    heads = found.manifest.heads
+    candidates = {base_key: heads[base_key]} if base_key in heads else {}
+    candidates.update((key, revision) for key, revision in heads.items()
+                      if key.startswith(("historical-stage/", "historical-checkpoint/")))
+    if not candidates:
+        return False
+    archive_id = history.source.archive_id
+    archive = store.check_source(receipt_source(archive_id))
+    if isinstance(archive, str) or archive.manifest.owner != owner:
+        return False
+    try:
+        receipts = read_receipts(store, archive_id)
+    except (ImportRefused, StoreError, OSError):
+        return False
+    if "/".join(manifest_parts(source)) in receipts.written:
+        return False  # An admitted view can be unavailable or deleted without reviving the cast copy.
+    components = receipts.report.get("source_components")
+    prior = components.get(legacy) if isinstance(components, Mapping) else None
+    prior_heads = prior.get("heads") if isinstance(prior, Mapping) else None
+    if not isinstance(prior_heads, Mapping):
+        return False
+    for key, revision in candidates.items():
+        if revision != prior_heads.get(key):
+            continue
+        kind, entity = key.split("/", 1)
+        ref = SourceRef(legacy, kind, entity, revision)
+        stored = store.check_definition(ref)
+        proof = _stage_evidence(stored, history, owner)
+        if proof is None or stored.etag != receipts.written.get("/".join(address_parts(ref))):
+            continue
+        _, payload = proof
+        if ref == baseline.at(revision):
+            return True
+        if kind == "historical-stage" and ref == stage_ref(history, payload.get("ordinal"), source=legacy).at(revision):
+            return True
+        if (kind == "historical-checkpoint" and payload.get("scene") == history.source.scene_id
+                and ref == checkpoint_ref(history, payload.get("token"), source=legacy).at(revision)):
+            return True
+    return False
 
 
 def stage_ref(history, ordinal, *, source=None):
@@ -63,7 +114,9 @@ def checkpoint_stage(store, history, token, owner, proof=None, *, source=None):
     from grimoire.store.jsonfmt import thaw
     if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token):
         return None
-    source = source or stage_source(store, history)
+    source = source or stage_source(store, history, owner)
+    if source is None:
+        return None
     manifest = store.check_source(source)
     if isinstance(manifest, str) or manifest.manifest.owner != owner:
         return None
@@ -87,7 +140,9 @@ def checkpoint_stage(store, history, token, owner, proof=None, *, source=None):
 
 def stage_lookup(store, history, owner):
     """Read a page against one stage namespace, verifying the shared record once."""
-    source = stage_source(store, history)
+    source = stage_source(store, history, owner)
+    if source is None:
+        return (lambda ref: "excluded_source"), None, None
     base = stage_base_ref(history, source=source)
     manifest = store.check_source(source)
     if isinstance(manifest, str):
@@ -127,12 +182,16 @@ def stage_read(store, history, post, owner, page_stages=None):
 
     single_read = page_stages is None
     if single_read:
-        source = stage_source(store, history)
+        source = stage_source(store, history, owner)
+        if source is None:
+            return None, None
         manifest = store.check_source(source)
         if isinstance(manifest, str) or manifest.manifest.owner != owner:
             return None, None
         page_stages = store.check_definition, None, source
     lookup, baseline, source = page_stages
+    if source is None:
+        return None, None
     found = lookup(stage_ref(history, post.ordinal, source=source))
     shared = found == "missing_entity"
     if shared:

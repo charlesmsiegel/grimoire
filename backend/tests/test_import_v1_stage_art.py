@@ -232,6 +232,59 @@ def test_reimport_keeps_baseline_presentation(tmp_path):
         ]
 
 
+@pytest.mark.parametrize("legacy_namespace", [False, True])
+def test_malformed_view_manifest_falls_back_only_to_receipted_legacy_stage(tmp_path, monkeypatch, legacy_namespace):
+    from dataclasses import replace
+
+    from grimoire import historical_stage
+    from grimoire.play.historical_pages import history_record
+    from grimoire.store import SourceManifest
+    from grimoire.store.layout import manifest_parts
+    from image_fixtures import handle
+    from import_fixtures import ARCHIVE, CAMPAIGN_ID, OWNER, Env
+    from scene_fixtures import V1_CHAT, secure
+    from textapi_fixtures import Device
+
+    env = Env(tmp_path)
+    with monkeypatch.context() as compatibility:
+        if legacy_namespace:
+            compatibility.setattr(historical_stage, "stage_archive_source", historical_stage.legacy_stage_source)
+        env.plan().apply()
+    if not legacy_namespace:
+        # A duplicate with the same scene bytes cannot establish a second namespace.
+        history = history_record(env.store.read(V1_CHAT).record, V1_CHAT)
+        current = env.store.check_definition(historical_stage.stage_base_ref(history))
+        source = historical_stage.legacy_stage_source(ARCHIVE, CAMPAIGN_ID)
+        old = replace(current.ref, source=source)
+        tx = env.store.transaction()
+        tx.put(replace(current.envelope, address=old), None)
+        tx.put(SourceManifest(source, OWNER, heads={f"{old.kind}/{old.entity_id}": old.revision}), None)
+        tx.commit(handle())
+    destination = env.store.root
+    env.store.close()
+    secure(destination)
+    source = historical_stage.stage_archive_source(ARCHIVE, CAMPAIGN_ID)
+    manifest = destination.joinpath(*manifest_parts(source))
+    choice = {"actors": {"characters:mara": {"hidden": True}}, "background": "none"}
+    args = {"chat": str(V1_CHAT), "page": 1}
+    with Device(destination, runtime=False) as device:
+        first = device("history.page", **args)["posts"][0]
+        stage = first["stage"]
+        changed = device("history.edit_stage", ordinal=first["ordinal"], post_id=first["original_id"],
+                         source=stage["source"], expected=stage["revision"], **choice, **args)
+        assert changed["posts"][0]["stage"]["override"] == choice
+
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("{", encoding="utf-8")
+    with Device(destination, runtime=False) as device:
+        assert device.api.store.check_source(source) == "excluded_source"
+        result = device("history.page", **args)["posts"][0]
+        if legacy_namespace:
+            assert result["stage"]["override"] == choice
+        else:
+            assert "stage" not in result
+
+
 @pytest.mark.parametrize("mode", ["multipart", "disabled", "absent", "private", "wrong-version", "ambiguous",
                                   "index-malformed", "index-pending", "index-skipped"])
 def test_imported_stage_matches_tagged_reader(tmp_path, released, mode):
