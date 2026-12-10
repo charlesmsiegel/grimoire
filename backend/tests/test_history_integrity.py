@@ -60,7 +60,7 @@ def test_invalid_original_or_page_never_reports_a_synchronized_scene(tmp_path, f
         phone.close()
 
 
-def test_large_healthy_import_and_cold_paired_reader_use_bounded_chat_metadata(tmp_path, monkeypatch):
+def test_large_healthy_import_and_cold_paired_reader_use_bounded_chat_metadata(tmp_path_factory, monkeypatch):
     from grimoire import historical_stage
     from grimoire.store import StoredDefinition
     from grimoire.textapi import ApiRefused
@@ -70,6 +70,7 @@ def test_large_healthy_import_and_cold_paired_reader_use_bounded_chat_metadata(t
     from textapi_fixtures import Device, pair_devices, phone_library, serving as serving_screen
     from v1_fixture import frontmatter, write
 
+    tmp_path = tmp_path_factory.mktemp("long-history")
     env = Env(tmp_path)
     count = 40_000
     last_id = "000000000000000000000000000000ff"
