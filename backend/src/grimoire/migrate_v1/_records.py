@@ -163,6 +163,9 @@ def read_actors(ctx: Context, lib: Library) -> None:
     # A campaign may have a dossier for an actor whose card is supplied by the world.
     for entry in ctx.snap.files("campaign_dossier"):
         ctx.read(entry)
+    # Campaign-local play state: presence and digest here; the importer reads the sections.
+    for entry in ctx.snap.files("campaign_play_state"):
+        ctx.read(entry)
     for entry in ctx.snap.files("actor_sidecar"):
         actor = _actor(lib, entry.layout.coords)
         ctx.read(entry)  # presence and digest; the text itself travels with the source

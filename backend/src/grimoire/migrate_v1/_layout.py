@@ -202,6 +202,8 @@ def _actor(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted("persona", **coords, version=name[:-3])
         if scope["scope"] == "campaign" and base == "characters" and name == "dossier.md":
             return _interpreted("campaign_dossier", **coords)
+        if scope["scope"] == "campaign" and base == "characters" and name == "state.md":
+            return _interpreted("campaign_play_state", **coords)
         if name in CHARACTER_SIDECARS:
             return _interpreted("actor_sidecar", **coords, sidecar=name)
         if name in CAMPAIGN_LOCAL_ACTOR_FILES:
@@ -209,6 +211,8 @@ def _actor(rest: tuple[str, ...], scope: dict) -> Layout:
         return _UNKNOWN
     if name == "assets" and len(rest) >= 5:
         return _asset(rest[4:], {**scope, "base": base, "record": actor, "version": rest[3]})
+    if scope["scope"] == "campaign" and base == "pcs" and rest[2:] == ("play", "state.md"):
+        return _interpreted("campaign_play_state", **coords)
     if base == "pcs" and name in ("history", "play"):
         return _unsupported("actor_state", **coords)
     return _UNKNOWN

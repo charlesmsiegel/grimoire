@@ -111,6 +111,41 @@ def _campaign_dossiers(ctx, args):
         raise ApiRefused("dossiers_unavailable", "The imported campaign roster is unavailable.") from error
 
 
+def _campaign_states(ctx, args):
+    from grimoire.import_v1.play_state import directory
+    from grimoire.store import StoreError
+
+    _director(args, "Character state")
+    try:
+        return {"characters": directory(ctx.store, ctx.owner, _campaign(args).campaign_id)}
+    except (KeyError, TypeError, ValueError, StoreError) as error:
+        raise ApiRefused("states_unavailable", "The imported campaign roster is unavailable.") from error
+
+
+def _campaign_state(ctx, args, *, save=False):
+    from grimoire.import_v1.play_state import view
+
+    _director(args, "Character state")
+    scope = _campaign(args)
+    try:
+        actor = InstanceRef.parse(args.get("actor"))
+    except ValueError as error:
+        raise ApiRefused("invalid_field", "Choose a campaign character.") from error
+    edit = None
+    if save:
+        fields = {key: args.get(key) for key in ("current_state", "knows", "suspects", "use_in_play")}
+        if ("expected" not in args or not isinstance(fields["use_in_play"], bool)
+                or not all(isinstance(fields[key], str) and len(fields[key]) <= 20000
+                           for key in ("current_state", "knows", "suspects"))):
+            raise ApiRefused("invalid_field", "Save the character state shown in the editor.")
+        edit = args["expected"], fields
+    return view(ctx.store, ctx.handle, ctx.owner, scope.campaign_id, actor, edit=edit)
+
+
+def _save_campaign_state(ctx, args):
+    return _campaign_state(ctx, args, save=True)
+
+
 def _text(args: Mapping[str, object], key: str, *, maximum: int = 200) -> str:
     value = args.get(key)
     if type(value) is not str or not value.strip() or len(value) > maximum:
@@ -432,7 +467,9 @@ ADAPTER = Adapter("chronicle", owner="115",
                        "clock_commit": _calendar(_clock_commit),
                        "memory": _memory, "remember": _remember, "coverage": _coverage,
                        "campaign_dossiers": _campaign_dossiers, "campaign_dossier": _campaign_dossier,
-                       "save_campaign_dossier": _save_campaign_dossier},
+                       "save_campaign_dossier": _save_campaign_dossier,
+                       "campaign_states": _campaign_states, "campaign_state": _campaign_state,
+                       "save_campaign_state": _save_campaign_state},
                   refusals={CalendarError: "calendar_refused"})
 
 __all__ = ["ADAPTER", "FEATURES", "PROVIDERS"]

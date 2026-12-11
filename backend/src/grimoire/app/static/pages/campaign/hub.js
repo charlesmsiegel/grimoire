@@ -11,6 +11,7 @@ import { campaignName, chatName, count, effectState, hubSections, isDirector, kn
   pendingEffects } from "./logic.js";
 import { authoredPanel } from "./authored.js";
 import { dossiersPanel } from "./dossiers.js";
+import { statesPanel } from "./states.js";
 import { effectDetails, weighed } from "./shown.js";
 import { itemHref, itemId, served as inboxServed } from "../inbox/feed.js";
 import { scopeEditor } from "../chat/scoped-instructions.js";
@@ -90,6 +91,7 @@ export async function showHub(root, ctx, campaign, asked, audience) {
   const authored = found && ctx.has("campaign.authored_records");
   if (authored && audience === "director") root.append(authoredPanel(ctx, campaign));
   if (found && audience === "director" && ctx.has("chronicle.campaign_dossiers")) root.append(dossiersPanel(ctx, campaign));
+  if (found && audience === "director" && ctx.has("chronicle.campaign_states")) root.append(statesPanel(ctx, campaign));
   if (!chat) {
     if (authored && audience !== "director") root.append(ui.buttonLink("Director view", "campaign", [campaign], { audience: "director" }));
     root.append(ui.empty(listing.complete ? "This campaign has no chats in this library."

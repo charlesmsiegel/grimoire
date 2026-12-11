@@ -4,11 +4,38 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping
 
-from grimoire.core.identity import ChatRef, LegacyId, SourceRef
+from grimoire.core.identity import ChatRef, InstanceRef, LegacyId, SourceRef
 from grimoire.history_original import read_original
 from grimoire.recovered_history import page_set_gap, verified_page
 from grimoire.store import StoreError, StoredDefinition
+from grimoire.textapi.errors import ApiRefused
 from grimoire.textapi.recovered import find_history, has_response_projection, selected_rows
+
+
+def _play_state(parts, selected):
+    """``(campaign, appearance ref)`` when this is a selected campaign actor's V1 play state."""
+    if parts[0] != "campaigns" or parts[-1] != "state.md" or parts[1] not in selected:
+        return None
+    if (len(parts) == 5 and parts[2] == "characters") or (len(parts) == 6 and parts[2] == "pcs" and parts[4] == "play"):
+        return parts[1], "/".join(parts[2:4])
+    return None
+
+
+def _state_uses(path, state, legacy, sidecars, actors, changed):
+    row = sidecars.get(legacy)
+    if row is None:
+        reason = "source_changed" if changed else "unmapped_play_state"
+        return [{"operation": operation, "status": "pending", "reason": reason}
+                for operation in ("read_play_state", "read_original")]
+    located = {"legacy_id": legacy, "ref": row["ref"]}
+    actor = actors.get((f"campaigns/{state[0]}/appearances.json", state[1]))
+    if row["status"] != "available":
+        native = {"operation": "read_play_state", "status": "pending", "reason": "sidecar_" + row["status"]}
+    elif actor is None:
+        native = {"operation": "read_play_state", "status": "pending", "reason": "actor_unmapped"}
+    else:
+        native = {"operation": "read_play_state", "status": "planned", "actor": actor, **located}
+    return [native, {"operation": "read_original", "status": "planned", **located}]
 
 
 def review_files(manifest, selection, mapping, not_imported, previous, scope):
@@ -19,6 +46,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
     authored = {LegacyId.parse(row["legacy_id"]).path: row["ref"] for row in mapping.get("records", ())}
     chosen = {"world": selection.worlds, "campaign": selected_campaigns}
     authored_paths = {row["path"] for row in manifest["records"] if row["scope_id"] in chosen.get(row["scope"], ())}
+    sidecars = {row["legacy_id"]: row for row in mapping.get("portrayal_sidecars", ())}
+    actors = {(LegacyId.parse(row["legacy_id"]).path, row["v1_ref"]): row["ref"]
+              for row in mapping.get("actors", ()) if "v1_ref" in row}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -41,7 +71,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
         is_scene = path in scene_paths
         is_authored = path in authored_paths
         journal = parts[0] == "campaigns" and len(parts) == 3 and parts[1] in selected_campaigns and parts[2] == "journal.json"
-        if not (is_scene or is_authored or journal):
+        state = _play_state(parts, selected_campaigns)
+        if not (is_scene or is_authored or journal or state):
             continue
         legacy = entry.get("legacy_id")
         if not legacy:
@@ -78,6 +109,10 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
             if legacy in pending:
                 row["uses"].append({"operation": "use_in_play", "status": "pending",
                                     "reason": "authored_runtime_pending", "gates": sorted(pending[legacy])})
+        elif state:
+            if legacy not in sidecars and before and before["sha256"] == row["sha256"]:
+                continue  # Reviewed earlier and unchanged: its recorded evidence stands.
+            row["uses"] = _state_uses(path, state, legacy, sidecars, actors, bool(before))
         else:
             row["uses"].append({"operation": "read_journal", "status": "pending", "reason": "journal_consumer_pending"})
         reviewed[path] = row
@@ -124,7 +159,7 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
             if verify is not None and use["status"] == "planned":
                 try:
                     verify(key, source["sha256"], use)
-                except (KeyError, OSError, StoreError, ValueError):
+                except (ApiRefused, KeyError, OSError, StoreError, TypeError, ValueError):
                     outcome.update(status="unavailable", reason="destination_unreadable")
                 else:
                     outcome["status"] = "verified"
@@ -145,8 +180,26 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
             if not isinstance(origin, Mapping) or (origin.get("legacy_id"), origin.get("sha256")) != (
                     str(LegacyId(archive, key)), digest):
                 raise ValueError("The authored revision does not match this file")
-        else:
+        elif "chat" in use:
             _check_history(store, key, digest, use, archive, owner)
+        elif use["operation"] == "read_original":
+            from .portrayal_sidecars import reviewed_original
+
+            if reviewed_original(store, owner, use["legacy_id"], SourceRef.parse(use["ref"]))["sha256"] != digest:
+                raise ValueError("The retained original does not match this file")
+        elif use["operation"] == "read_play_state":
+            import base64
+            import hashlib
+
+            from .play_state import view
+
+            actor = InstanceRef.parse(use["actor"])
+            shown = view(store, None, owner, actor.campaign_id, actor)
+            if shown["path"] != key or shown["original"] is None or hashlib.sha256(
+                    base64.b64decode(shown["original"])).hexdigest() != digest:
+                raise ValueError("The character state does not match this file")
+        else:
+            raise ValueError("Unknown file use")
 
     with store.read_pass():
         return evidence_page(files, path=path, offset=offset, verify=verify)

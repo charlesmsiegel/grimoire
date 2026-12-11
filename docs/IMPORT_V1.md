@@ -104,6 +104,20 @@ Tagline, anchor and drift fields use separate synced manifests and immutable rev
 
 The import review lists pending flat records by family. Pending actor sidecars retain their own legacy IDs. The review also carries through unresolved inventory entries and loss rows.
 
+### Character state carried from V1
+
+V1 kept a standing note for each campaign character between scenes, with the sections *Current state*, *Knows* and *Suspects*, and rewrote it at every end-of-scene save. A selected campaign's `characters/<id>/state.md` and `pcs/<id>/play/state.md` files are listed in the preview with their actor and whether they will be used in play. The sections are read exactly as the released reader read them.
+
+Open **Campaigns**, choose the director view, then **Character state**. Pick a cast member to read or edit the three sections, switch **Use in play** off, or download the original file. Edits are kept as separate fields, so text that looks like a section heading stays where you typed it. A cast member with no V1 file starts blank and can be given a state. The panel is the director's; table and character views cannot open it.
+
+When a scene continues, a speaking character controlled by the director receives its own state and nobody else's. The director's call receives each on-stage director-controlled character's current state and what it knows. It receives suspicions only when no player-controlled character is on stage. V1 instead filtered suspicions by the names they mentioned; V2 leaves them out of the director's call whenever a player is present. A player character's state, and the state of any character a player currently controls, is kept for the owner and is sent to no model. A state that cannot be verified, is in a sync conflict, or would state a fact hidden from that reader is left out of that call and the turn continues.
+
+This text is V1's carried prose. Importing it creates no events, observations or memories. Each character's state has its own sync manifest and revision chain: a paired device reads it with V1 and the sender offline, an offline edit returns on the next sync, edits to different characters merge, and two edits to the same character use the normal **Devices and sync** conflict resolution, during which that one state is not used.
+
+A state file with no matching campaign appearance, or one that is not valid text, is retained and listed; download it from the import report. If a state file changes in V1 after it was imported, a later review reports `entity_has_revision` and keeps the state already in V2, edited or not. V1 rewrites these files as you play, so import a campaign after your last V1 session in it. To remove imported states, delete the `guidance:` sources whose portrayal field is `state`.
+
+Group state files stay listed as not carried.
+
 ## Scene history and original files
 
 Open the scene from Chats. The historical view retains the source label, order, excluded text, rolls and transitions. **Show stage directions** reveals inline V1 Note posts to the owner. An owner can edit a direction at its original position and save the original Markdown, including comments and line endings. Both the verified file and current authored directions travel through normal paired-device sync.
@@ -165,7 +179,7 @@ Reviews, receipts and errors carry ids, paths, hashes and reason codes. The V1 t
 
 ## Known limits
 
-- Other omissions include flat records, response variants, knowledge and relationships, control assignments, world outfit and expression settings, default outfits, campaign expression sprites, embed slots, and campaign-copy differences. The review lists the affected records.
+- Other omissions include knowledge and relationships, the chronicle and journal, group state, control assignments, default outfits, embed slots, and campaign-copy differences. The review lists the affected records.
 - **A missing picture that arrives later** (a V1 sync finished, a rescan): the `unresolved` placement an earlier run wrote is that run's own unchanged bytes, so a later run reports `v1_changed` and writes nothing over it, as for any changed V1 file. Replacing it with the picture is later work ([038](roadmap/sprints/expression-and-art-lineage.md) milestone 1).
 - **Voice:** no [VOICE](VOICE.md) profile is stored, and nothing is added to the stored revision for it. `imported_voices(snapshot)` (027's `SnapshotVoices` with the reader `v1_voice_texts`) derives one from each portrayal's own text when a play catalog is built ([GENERATION](GENERATION.md#imported-voices)): `v1_voice_texts` reads the card's `data.mes_example`, `data.personality` and `data.extensions` out of the verbatim `extras.v1.text`, so the revision's bytes stay what the importer wrote, a re-run reports nothing changed, and a library imported before voices existed speaks without being imported again. A persona speaks from its description. A portrayal with no usable text (the fixture's blank cards) stays `MissingVoice("no_voice_text")`.
 - **A changed V1 card on re-import** is unresolved (`entity_has_revision`): definitions are create-only, and the importer does not decide whether a new V1 version is a revision or a new portrayal. If the user deleted the entity in V2, a new card never brings it back (`entity_removed`).
