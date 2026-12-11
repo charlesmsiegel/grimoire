@@ -1005,7 +1005,8 @@ class SceneRunner:
         from grimoire.import_v1.play_state import speaker_state
 
         text, source = speaker_state(self.store, self.owner, scene, actor)
-        used = pack.tokens + sum(estimate_tokens(section) for section in (guidance.sections if guidance else ()))
+        used = pack.tokens + sum(estimate_tokens(section) for section in (
+            (*guidance.sections, guidance.correction) if guidance else ()) if section)
         return (text, source) if text and estimate_tokens(text) <= pack.budget.max_tokens - used else ("", "")
 
     def _dossier(self, actor, as_of, knowledge):

@@ -134,7 +134,7 @@ def review_files(plan):
             return "retained", "native edit kept"
         if coord.field == "state":
             from .play_state import read_original
-            if "/pcs/" in coord.folder:
+            if coord.folder.split("/")[2] == "pcs":
                 return "inactive", "player character"
             return ("inactive", "blank") if read_original(item["original_bytes"]).blank else ("active", "authored text")
         if setting.disabled and not setting.text:

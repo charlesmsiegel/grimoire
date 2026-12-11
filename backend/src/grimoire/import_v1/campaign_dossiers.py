@@ -28,7 +28,7 @@ def _roster(store, owner, campaign, evidence, bases=("characters/",)):
     ledger = str(LegacyId(legacy.archive_id, folder + "/appearances.json"))
     rows = {}
     for row in receipts.mapping.get("actors", ()):
-        if row.get("legacy_id") != ledger or not row.get("v1_ref", "").startswith(bases):
+        if row.get("legacy_id") != ledger or not str(row.get("v1_ref") or "").startswith(bases):
             continue
         try:
             ref = InstanceRef.parse(row["ref"])

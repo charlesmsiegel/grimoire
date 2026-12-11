@@ -60,7 +60,8 @@ def scenario(device, chat):
 
 def test_each_speaker_gets_only_its_own_state_and_the_director_no_suspicions_beside_a_player(tmp_path):
     root = library(tmp_path)
-    with Device(root, [say("Three."), say("Evening."), say("The fog lifts.")]) as device:
+    # Mara repeats a line of her own state aloud: hers to say, so the copied-guidance screen must not object.
+    with Device(root, [say("Mara keeps the south gate."), say("Evening."), say("The fog lifts.")]) as device:
         chat = str(V1_CHAT)
         device("continue", chat=chat)
         app = scenario(device, chat)
@@ -69,7 +70,8 @@ def test_each_speaker_gets_only_its_own_state_and_the_director_no_suspicions_bes
         app.call("chronicle.campaign_state", {**ARGS, "actor": str(MARA)})
         assert len(device.table.harness.transport.sends) == before  # reading costs nothing
         device("post", chat=chat, text="Who is watching?")
-        device("generate", chat=chat, director=True, speakers=[str(MARA), str(SERAPHINE)])
+        result = device("generate", chat=chat, director=True, speakers=[str(MARA), str(SERAPHINE)])
+        assert "copied_guidance" not in json.dumps(result) and "Mara keeps the south gate." in json.dumps(result)
         sent = prompts(device)
         mara, = (p for p in sent if "You are Mara" in p)
         sera, = (p for p in sent if "You are Seraphine" in p)
@@ -79,7 +81,8 @@ def test_each_speaker_gets_only_its_own_state_and_the_director_no_suspicions_bes
                      "What you suspect: A rival wants the harbour seal."):
             assert line in mara
         assert "Seraphine trims the quay lamps." in sera
-        assert "south gate" not in sera and "forged" not in sera and "harbour seal" not in sera
+        # Seraphine heard Mara say her line aloud; nothing else of Mara's state reaches her.
+        assert "Current state: Mara" not in sera and "forged" not in sera and "harbour seal" not in sera
         assert "quay lamps" not in mara
         assert "Character state:" in director and "Mara: Mara keeps the south gate." in director
         assert "  Knows: The tide ledger is forged." in director and "Seraphine: Seraphine trims the quay lamps." in director

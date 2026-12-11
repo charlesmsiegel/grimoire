@@ -144,7 +144,7 @@ def _read(store, owner, coord, evidence):
     if data is not None and data["setting"] is not None:
         sections = _authored(data["setting"])
     elif original is None:
-        raise ValueError("The original play state is not readable text.")
+        raise ApiRefused("malformed", "The original character state is not readable text.")
     else:
         sections = original
     return source, data, raw, sections, original

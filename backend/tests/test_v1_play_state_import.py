@@ -68,7 +68,7 @@ def test_review_reports_every_file_and_a_rerun_writes_nothing(tmp_path):
             assert outcome["read_play_state"] == ("verified" if path in (NPC, PC) else "pending")
         listed = {r["name"]: r["status"] for r in api.call("chronicle.campaign_states", {
             "campaign": CAMPAIGN_ID, "audience": "director"})["characters"]}
-        assert listed["Seraphine"] == "unavailable:unverified" and listed["Mara"] == "ok"
+        assert listed["Seraphine"] == "unavailable:malformed" and listed["Mara"] == "ok"
 
 
 def test_a_changed_v1_file_never_replaces_the_reviewed_state(tmp_path):

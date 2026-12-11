@@ -192,7 +192,11 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
             import hashlib
 
             from .play_state import view
+            from .portrayal_sidecars import reviewed_original
 
+            # The receipted pin first: a stale coverage row must not verify against a different field.
+            if reviewed_original(store, owner, use["legacy_id"], SourceRef.parse(use["ref"]))["sha256"] != digest:
+                raise ValueError("The retained original does not match this file")
             actor = InstanceRef.parse(use["actor"])
             shown = view(store, None, owner, actor.campaign_id, actor)
             if shown["path"] != key or shown["original"] is None or hashlib.sha256(

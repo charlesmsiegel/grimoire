@@ -40,15 +40,18 @@ export function statesPanel(ctx, campaign) {
         current.text.value = view.current_state;
         knows.text.value = view.knows;
         suspects.text.value = view.suspects;
+        stamp.remove();  // V1's timestamp describes the original, not this edit
         status.textContent = "Saved";
       } finally { for (const input of inputs) input.disabled = false; }
     }));
     const note = view.kind === "pcs"
       ? "A player character's state is kept for you and is never sent to a model."
       : "In play this character is given its own state. The director is given current state and what it knows, and its suspicions only when no player is in the scene.";
-    editor.replaceChildren(el("p", { class: "g-muted" }, "Carried over from V1. " + note), current.node, knows.node,
+    const stamp = el("p", { class: "g-muted" }, view.updated ? "Last updated in V1: " + view.updated : "");
+    const origin = view.original === null ? "Written in V2. " : "Carried over from V1. ";
+    editor.replaceChildren(el("p", { class: "g-muted" }, origin + note), current.node, knows.node,
       suspects.node, el("label", {}, use, " Use in play"), save, status);
-    if (view.updated) editor.append(el("p", { class: "g-muted" }, "Last updated in V1: " + view.updated));
+    if (view.updated) editor.append(stamp);
     if (view.original !== null) editor.append(el("a", { download: "state.md",
       href: "data:application/octet-stream;base64," + view.original }, "Download original state"));
   }
