@@ -18,6 +18,24 @@ sends the etag of the draft that was read (and a publish the revision it was sho
 the request the plan named. The server recomputes these and refuses `changed` on any difference. It does not issue
 a review token, so a caller that skips the plan but sends matching values is not refused.
 
+## Imported V1 rules and sheets
+
+Paired devices can edit separate imported packs, sheets and scope bindings independently. Each named check keeps its own recorded result. If both devices change the same choice, the sync conflict review keeps both versions until the owner selects one. If a campaign starts inheriting a world default that changed independently on its peer, review the campaign's inherited binding to reconcile its sheets with the current world choice.
+
+To create a pack sample, open its content file, choose the destination world or campaign and enter a new entity ID. **Review copy** shows the qualified entity and companion sheet type. **Create in this scope** writes both in one transaction. The world copy keeps its sheet under the chosen module. A campaign receiving a companion sheet must have that exact pack revision active. A stale review or occupied ID leaves the destination intact. The created entity opens in the source editor, and its sheet opens in the destination’s sheet editor.
+
+An existing record or asset directory reserves that ID within its V1 family. A campaign also respects its deletion ledger and its parent world's records. If the parent was imported only for selected dependencies, review that world before creating a sample. Re-review earlier imports that predate this ID inventory. Repeating a completed creation returns the original entity and sheet.
+
+Sample creation supports items, groups, creatures, locations and lore. It retains declared fields, including symbolic entity references. A copied lorebook uses its literal keys in its destination campaign or an eligible campaign of its world. The reader checks the current input for those keys. A location referring to a valid custom climate keeps a pin to the exact climate JSON approved with its pack. The editor identifies missing or invalid custom climates before creating the location.
+
+After an approved V1 transfer, open **Imported rules packs** on the **Rules** page. Choose a pack to see its files. A content entry shows its authored name, text, metadata and associated sheet. **Download original file** retrieves the bytes reviewed at import, including the original line endings. A file with unreadable text can still be downloaded. Saving a member creates a revision. Both the original and the current revision travel with the library.
+
+Open **Rules sheets** on the world's Source page or the Campaign director page to edit a sheet. The editor keeps the V1 groups, layout and theme where valid and shows presentation errors alongside its fallback layout. Saving a field changes the sheet in that scope. The campaign editor also reviews and applies creation allocations and advancement costs for eligible actors. A retried reviewed action reopens its recorded result.
+
+From a campaign's Rules page, choose an imported named check and its eligible scene actor. Review the bound sheet and notation, then roll. V2 draws only on that final action and retains the result under the authorized view. Imported checks and sheets use the campaign's reviewed rules revision. Editing a pack preserves the revision already bound to the campaign.
+
+The synthetic browser cases for these paths are in `backend/tests/test_v1_mechanics_browser.py`. The independent checks, creation, advancement and content comparisons in `backend/tests/test_v1_mechanics_release.py` run against the original 0.2.1 Python package.
+
 ## Mechanics modules (086)
 
 | Op | Args | Answer |
@@ -135,6 +153,5 @@ Each of these is named on the page with its reason and is never offered as a con
 
 ## Not proved here
 
-The page runs end to end in fakedom against a real app server, with a scripted draw. It has not been used in a
-real browser, with a screen reader or on a phone. The operating-system draw (`system_draw`) is 075's and is not
+The 086 and 075 UI tests run in fakedom against a real app server with a scripted draw. The imported V1 rules and sheet tests also run in desktop Chromium. Screen-reader and physical-phone verification remain open. The operating-system draw (`system_draw`) is 075's and is not
 exercised through the page.

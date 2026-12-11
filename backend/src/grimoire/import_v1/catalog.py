@@ -24,7 +24,7 @@ from ._map import ImportRefused
 from ._plan import _now, plan_verified, read_receipts
 
 FORMAT = "grimoire.v1-catalog/1"
-RULES = "0.2.1-scanner/1"
+RULES = "0.2.1-scanner/2"
 
 
 def _changed():
@@ -51,6 +51,8 @@ def _summary(m):
                            "semantics": r["semantics"], "actors": actors["campaign", r["id"]],
                            "scenes": scenes[r["id"]]} for r in m["campaigns"]],
             "standalone": [{"id": k} for k in sorted(standalone_members(m))],
+            "packs": [{"id": p["id"], "name": p["name"], "members": len(p["members"])}
+                      for p in m.get("mechanics_packs", ())],
             "counts": m["counts"], "findings": m["findings"], "losses": m["losses"], "unresolved": m["unresolved"]}
 
 
@@ -229,10 +231,12 @@ class Catalog:
         phase("Verifying full V1 inventory" if full else "Verifying selected V1 inventory")
         snap = Snapshot.take(str(src), options, phase_label="Hashing reviewed V1 inputs")
         try:
-            expected = {r["path"]: (r["kind"], r["disposition"], r["size"], r["sha256"]) for r in original["entries"]
+            expected = {r["path"]: (r["kind"], r["disposition"], r["size"], r["sha256"], r.get("flat_lower_alias", False))
+                        for r in original["entries"]
                         if full or scope.visits(r["path"].split("/"))}
             observed = {p: (e.kind, e.disposition, e.size, e.sha256) for p, e in snap.entries.items()}
-            if observed != expected or list(snap._root_identity) != b["source_key"]:
+            named = {p: (*value, snap.entries[p].flat_lower_alias) for p, value in observed.items()}
+            if named != expected or list(snap._root_identity) != b["source_key"]:
                 raise _changed()
             manifest = _interpret(Context(snap, archive_id))
             if manifest["status"] == "blocked":

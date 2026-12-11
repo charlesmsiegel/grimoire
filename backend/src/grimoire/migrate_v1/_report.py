@@ -23,7 +23,8 @@ def entry_rows(ctx: Context, legacy) -> list[dict]:
         entry = ctx.snap.entries[path]
         rows.append({"path": path, "legacy_id": legacy(path), "kind": entry.kind,
                      "disposition": entry.disposition, "family": entry.layout.family,
-                     "size": entry.size, "sha256": entry.sha256, "reason": entry.reason})
+                     "size": entry.size, "sha256": entry.sha256, "reason": entry.reason,
+                     **({"flat_lower_alias": True} if entry.flat_lower_alias else {})})
     return rows
 
 

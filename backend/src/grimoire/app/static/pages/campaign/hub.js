@@ -5,6 +5,8 @@
 // change to endorse) is decided in the inbox ("Needs you"), which the table's view links to; the director's own
 // deciding stays here.
 
+import { showSheets } from "../rules/sheets.js";
+
 import { campaignName, chatName, count, effectState, hubSections, isDirector, knowledgeTabs, mayDecline, mayWithdraw,
   pendingEffects } from "./logic.js";
 import { authoredPanel } from "./authored.js";
@@ -83,6 +85,7 @@ export async function showHub(root, ctx, campaign, asked, audience) {
     el("nav", { class: "g-chips", "aria-label": "This campaign's chats" }, chips));
   root.append(el("div", { class: "g-stack campaign-top" }, cover, nav));
   if (audience === "director" && ctx.has("instructions.scope_read")) root.append(scopeEditor(ctx, {campaign, level:"campaign_default"}, "Campaign default prompt"));
+  if (audience === "director") await showSheets(root, ctx, "campaign:" + campaign);
   if (!listing.complete) root.append(ui.notice("Only the most recent chats are listed."));
   const authored = found && ctx.has("campaign.authored_records");
   if (authored && audience === "director") root.append(authoredPanel(ctx, campaign));

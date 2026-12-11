@@ -38,6 +38,7 @@ from threading import Lock
 from grimoire.adjudication.model import PROSE_MAX
 from grimoire.app.adapter import AdapterContext, Handler
 from grimoire.campaignapi import parse
+from grimoire.chats.codec import scope_from_payload
 from grimoire.core import DIRECTOR
 from grimoire.core.authority import PlayerContribution
 from grimoire.core.identity import ChatRef, InstanceRef
@@ -54,6 +55,7 @@ from ..campaign import hub_of
 from ..prep.common import audience_of, campaign_of, chat_of, segment
 from ..prep.rulesets import CONTRACTS, NOT_PINNED, reference_module
 from .modules import plain
+from .named import campaign_checks, named_roll
 
 #: The families a die decides. Ars's season of study is arithmetic over the student's record (075: ``no_roll``).
 ROLLED = ("d20", "wod", "pbta")
@@ -132,7 +134,7 @@ def roll_view(roll: RecordedRoll, owner: str, names: Mapping[InstanceRef, str]) 
     binding = request.binding
     contribution = roll.contribution
     resolution = roll.resolution()
-    return {"attempt": roll.attempt_id, "request": request.request_id, "actor": str(request.actor),
+    return {"mode": "freeform", "attempt": roll.attempt_id, "request": request.request_id, "actor": str(request.actor),
             "name": names.get(request.actor), "family": binding.family, "edition": binding.edition,
             "module": str(request.module.ref), "action": _fields(request.action),
             "dice": list(dice_for(request.action)), "faces": list(roll.faces), "result": _fields(roll.result),
@@ -173,7 +175,8 @@ def _rolls(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     state = _library(ctx, _no_draw).state(campaign.campaign_id)
     shown = [roll_view(roll, ctx.owner, names) for roll in state.rolls.values()
              if audience == "director" or _whose(roll, ctx.owner) == "you"]
-    return {"campaign": campaign.campaign_id, "chat": None if chat is None else str(chat), "audience": audience,
+    return {**campaign_checks(ctx, campaign, scene, audience),
+            "campaign": campaign.campaign_id, "chat": None if chat is None else str(chat), "audience": audience,
             "rolls": shown, "actors": None if scene is None else _actors(ctx, scene, audience),
             "profiles": _profiles(), "no_roll": NO_ROLL, "module_note": MODULE_NOTE, "pinned": None,
             "ledger": f"authority/{ledger_for(campaign.campaign_id)}/", "unavailable": [dict(item) for item in UNAVAILABLE]}
@@ -209,6 +212,12 @@ def _request(ctx: AdapterContext, args: Mapping[str, object], *, reviewing: bool
     campaign = campaign_of(args)
     chat: ChatRef = chat_of(args, campaign)
     audience = audience_of(args)
+    mode = args.get("mode")
+    if mode != "freeform":
+        declaration = ctx.store.read(campaign).record
+        imported = scope_from_payload(campaign, declaration.schema, declaration.payload).extras.get("v1_import")
+        if imported or mode is not None:
+            raise ApiRefused("freeform_required", "Choose a campaign check or explicitly request a freeform roll.")
     scene = hub_of(ctx).runner.open(chat)
     actor = parse.actor_of(args.get("actor"), "actor", campaign.campaign_id)
     if actor not in scene.cast:
@@ -277,6 +286,8 @@ def _request(ctx: AdapterContext, args: Mapping[str, object], *, reviewing: bool
 def _roll_plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """What would be rolled, under which attempt, with every check 075 makes before drawing already made. Nothing is
     drawn or written. A request already rolled exactly so answers its roll, which ``roll`` would read back."""
+    if "check" in args or "sheet" in args:
+        return named_roll(ctx, args)
     chat, audience, scene, request, contribution, digest = _request(ctx, args, reviewing=True)
     library = _library(ctx, _no_draw)
     attempt = attempt_for(request, contribution)
@@ -298,7 +309,7 @@ def _roll_plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
         if roll.attempt_id != attempt and roll.request.actor == request.actor and roll.contribution is not None
         and roll.contribution.scene_id == contribution.scene_id and roll.contribution.turn_id == contribution.turn_id
         and (audience == "director" or _whose(roll, ctx.owner) == "you")]
-    return {"plan": {"chat": str(chat), "audience": audience, "attempt": attempt_for(request, contribution),
+    return {"plan": {"mode": "freeform", "chat": str(chat), "audience": audience, "attempt": attempt_for(request, contribution),
                      "request": request.request_id, "actor": str(request.actor), "name": scene.names.get(request.actor),
                      "family": request.binding.family, "edition": request.binding.edition,
                      "module": str(request.module.ref), "action": _fields(request.action),
@@ -313,6 +324,8 @@ def _roll_plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
 
 def _roll(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """The reviewed request, rolled once and recorded before it is answered; asked again, read back."""
+    if "check" in args or "sheet" in args:
+        return named_roll(ctx, args, _draw(ctx))
     chat, audience, scene, request, contribution, digest = _request(ctx, args, reviewing=False)
     reviewed = args.get("review")
     if type(reviewed) is not str:

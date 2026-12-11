@@ -19,13 +19,14 @@ from .lore import Unpack, check_readers, lore, lore_problems
 from .model import (
     AUDIENCES, MAX_SCENE_TEXT, Budget, ContextError, EntryReader, LorePack, TokenCounter, estimate_tokens,
 )
-from .pack import pack
+from .pack import Candidate, pack
 from .trigger import SceneWords
 
 
 def director_lore(snapshot: EffectiveSnapshot, *, campaign_id: str, table_text: str, budget: Budget, literal_seed: str | None = None,
                   readers: Mapping[str, EntryReader] | None = None, unpack: Unpack | None = None,
-                  count: TokenCounter = estimate_tokens, measurement: str = "estimated") -> LorePack:
+                  count: TokenCounter = estimate_tokens, measurement: str = "estimated",
+                  mechanics: tuple[Candidate, ...] = ()) -> LorePack:
     """The director's bounded lore from ``snapshot``'s bound ``lorebook`` and ``scenario`` sources.
 
     ``common`` and ``director`` entries alike are candidates: ``constant`` ones always, the rest when
@@ -54,7 +55,7 @@ def director_lore(snapshot: EffectiveSnapshot, *, campaign_id: str, table_text: 
         raise ContextError(f"measurement must be one of {sorted(MEASUREMENTS)}", "invalid_measurement")
     basis = selection_basis(snapshot, campaign_id)
     found, untriggered, problems = lore(snapshot, SceneWords([table_text], literal_text=literal_seed), readers, unpack, AUDIENCES)
-    items, omitted = pack(found, budget, count)
+    items, omitted = pack([*found, *mechanics], budget, count)
     problems += lore_problems(snapshot)
     return LorePack(budget, measurement, items, omitted, tuple(sorted(untriggered, key=lambda pair: str(pair[0]))),
                     tuple(sorted(set(problems), key=lambda p: (str(p.source), p.code, p.detail or ""))), basis,

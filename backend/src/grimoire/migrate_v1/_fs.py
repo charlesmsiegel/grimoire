@@ -84,6 +84,7 @@ class Entry:
     size: int | None = None
     sha256: str | None = None
     reason: str | None = None  # why refused, unreadable or excluded
+    flat_lower_alias: bool = False
 
     def changes_from(self, before: Entry) -> list[str]:
         changes = []
@@ -95,6 +96,8 @@ class Entry:
             changes.append("size")
         if self.sha256 != before.sha256:
             changes.append("digest availability" if None in (self.sha256, before.sha256) else "content")
+        if self.flat_lower_alias != before.flat_lower_alias:
+            changes.append("flat record spelling")
         if self.stamp != before.stamp:
             # A failed lstat has no stamp. A refused file can retain its observed size only in the stamp.
             if not self.stamp or not before.stamp:
@@ -333,6 +336,20 @@ class Snapshot:
             return os.stat(parts[-1], dir_fd=dfd, follow_symlinks=False)
         return os.lstat(self._path(parts))
 
+    def _flat_lower_alias(self, parts: tuple[str, ...], dfd: int | None, info: os.stat_result) -> bool:
+        """Observe whether the tagged writer's lowercase destination reaches this exact file or directory."""
+        name = parts[-1].lower()
+        if (len(parts) != 4 or parts[0] not in ("worlds", "campaigns")
+                or parts[2] not in _layout.FLAT_KINDS or name == parts[-1] or not name.isascii()):
+            return False
+        try:
+            alias = self._lstat((*parts[:-1], name), dfd)
+        except FileNotFoundError:
+            return False
+        if dfd is None:
+            self._same_directory(parts[:-1])
+        return (alias.st_dev, alias.st_ino) == (info.st_dev, info.st_ino)
+
     def _visit(self, parts: tuple[str, ...], dfd: int | None) -> tuple[str, ...] | None:
         rel = "/".join(parts)
         try:
@@ -363,6 +380,11 @@ class Snapshot:
         device = self.options.device_of(rel, info) if self.options.device_of else info.st_dev
         if device != self._root_device:
             return self._refuse(entry, "mount_point")
+        try:
+            entry.flat_lower_alias = self._flat_lower_alias(parts, dfd, info)
+        except OSError as error:
+            self._unreadable(entry, error)
+            return None
         if kind == "dir":
             return parts
         if layout.disposition == _layout.IGNORED:

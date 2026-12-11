@@ -60,7 +60,7 @@ def _lore_access(readers: Mapping[str, EntryReader] | None, evidence: ScopeEvide
 
     def unpack(definition):
         result = stored_record(definition)
-        if result and result[0] == LOREBOOK_SCHEMA and imported(result[1]):
+        if result and result[0] == LOREBOOK_SCHEMA and (imported(result[1]) or "rules_sample" in result[1]):
             if evidence is None or not evidence(definition.ref):
                 return LOREBOOK_SCHEMA, {"entries": []}
         return result
@@ -105,6 +105,7 @@ def _context(pack: ContextPack, ledger: CampaignKnowledge, chat: ChatRef, captur
 def actor_context(view: LibraryView, chat: ChatRef, ledger: CampaignKnowledge, actor: InstanceRef, *, as_of: int,
                   budget: Budget, present: Iterable[InstanceRef] = (), scene_text: str = "", literal_seed: str | None = None,
                   authored_evidence: ScopeEvidence | None = None, readers: Mapping[str, EntryReader] | None = None,
+                  mechanics=(),
                   count: TokenCounter = estimate_tokens,
                   measurement: str = "estimated",
                   exclude_sections: Iterable[str] = DEFAULT_EXCLUDED_SECTIONS,
@@ -126,6 +127,7 @@ def actor_context(view: LibraryView, chat: ChatRef, ledger: CampaignKnowledge, a
     formats, unpack = _lore_access(readers, authored_evidence)
     pack = pack_actor_context(captured.snapshot, ledger.knowledge, actor, as_of=as_of, budget=budget,
                               present=present, scene_text=scene_text, literal_seed=literal_seed, claims=ledger.claims,
+                              mechanics=mechanics,
                               readers=formats,
                               unpack=unpack, count=count, measurement=measurement,
                               exclude_sections=exclude_sections, memory=memory)
@@ -172,7 +174,7 @@ class ChatLore:
 def chat_lore(view: LibraryView, chat: ChatRef, *, table_text: str, budget: Budget, literal_seed: str | None = None,
               authored_evidence: ScopeEvidence | None = None, readers: Mapping[str, EntryReader] | None = None,
               count: TokenCounter = estimate_tokens,
-              measurement: str = "estimated") -> ChatLore:
+              measurement: str = "estimated", mechanics=()) -> ChatLore:
     """``director_lore`` for ``chat``'s scene over ``view``, with ``actor_context``'s default readers.
 
     The caller obligation on ``table_text`` applies unchanged. ``RecordNotFound`` and ``ChatCodecError``
@@ -184,5 +186,5 @@ def chat_lore(view: LibraryView, chat: ChatRef, *, table_text: str, budget: Budg
     formats, unpack = _lore_access(readers, authored_evidence)
     lore = director_lore(captured.snapshot, campaign_id=chat.campaign_id, table_text=table_text, budget=budget,
                          literal_seed=literal_seed, readers=formats, unpack=unpack,
-                         count=count, measurement=measurement)
+                         count=count, measurement=measurement, mechanics=mechanics)
     return ChatLore(lore, chat, captured.chat_etag, captured.scope_etag, captured.problems)

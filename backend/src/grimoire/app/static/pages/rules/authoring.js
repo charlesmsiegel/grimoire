@@ -12,6 +12,10 @@ const RECENT = "rules:recent";
 export async function mountAuthoring(root, ctx) {
   const { ui } = ctx;
   const { el } = ui;
+  if (ctx.query.has("pack")) {
+    await importedPack(root, ctx);
+    return;
+  }
   const moduleId = ctx.query.get("module") || null;
   const revision = moduleId ? ctx.query.get("revision") || null : null;
   if (moduleId && moduleIdError(moduleId)) {
@@ -31,6 +35,10 @@ export async function mountAuthoring(root, ctx) {
     recent.set(JSON.stringify(recentIds(recent.get(), moduleId)));
   }
   if (!moduleId) {
+    if (info.packs?.length) {
+      cards.append(card(ui, "Imported rules packs", ui.el("ul", {}, info.packs.map(pack =>
+        ui.el("li", {}, ui.link(pack.name, "rules", [], { pack: pack.ref }))))));
+    }
     cards.append(openCard(ctx, info), startCard(ctx, info, ""), notHereCard(ctx, info));
     return;
   }
@@ -547,4 +555,104 @@ function gradedBox(ctx, view, check, answer, refusal) {
       + (record.difficulty !== null ? " · difficulty " + record.difficulty : "") + " · modifier " + record.modifier),
     el("p", { class: "g-muted" }, "Confirmed under revision ", code(ui, answer.revision), ": the same dice give the same outcome."),
     el("p", { class: "g-muted" }, answer.not_saved));
+}
+
+async function importedPack(root, ctx) {
+  const { ui } = ctx;
+  const ref = ctx.query.get("pack");
+  const pack = await ctx.api("rules.pack", { ref });
+  const path = ctx.query.get("member");
+  ctx.setCrumb(ui.link("Rules", "rules"), " / ", pack.name);
+  root.append(ui.el("h2", {}, pack.name));
+  if (!path) {
+    root.append(ui.el("ul", {}, pack.members.map(member => ui.el("li", {},
+      ui.link(member.path, "rules", [], { pack: ref, member: member.path })))));
+    return;
+  }
+  const file = await ctx.api("rules.pack_member", { ref, path });
+  root.append(ui.link("Pack files", "rules", [], { pack: ref }));
+  if (file.entry) {
+    const entry = file.entry;
+    root.append(ui.el("h3", {}, entry.name), ui.el("p", { class: "rules-prose" }, entry.body.trim()));
+    const values = ui.el("dl", {});
+    for (const [key, value] of Object.entries(entry.properties)) {
+      values.append(ui.el("dt", {}, key), ui.el("dd", {}, value));
+    }
+    if (entry.sheet_path) {
+      if (typeof entry.sheet.type === "string") {
+        values.append(ui.el("dt", {}, "Sheet type"), ui.el("dd", {}, entry.sheet.type));
+      }
+      for (const [key, value] of Object.entries(entry.sheet.fields || {})) {
+        values.append(ui.el("dt", {}, key), ui.el("dd", {}, JSON.stringify(value)));
+      }
+      root.append(ui.link("Open associated sheet", "rules", [], { pack: ref, member: entry.sheet_path }));
+    }
+    root.append(values);
+    if (entry.scope_problem) root.append(ui.notice(entry.scope_problem));
+    if (entry.scopes?.length) sampleCopy(root, ctx, ref, path, entry);
+  }
+  if (file.text === null) {
+    root.append(ui.notice("This file cannot be displayed as UTF-8."));
+  } else {
+    const field = ui.field(path, { multiline: true, value: file.text });
+    field.input.readOnly = file.current !== ref;
+    root.append(field.node);
+    if (file.current === ref) {
+      root.append(ui.button("Save new revision", () => ctx.act(async () => {
+        const saved = await ctx.api("rules.pack_save", { ref, path, text: field.value });
+        ctx.navigate(ctx.href("rules", [], { pack: saved.ref, member: path }));
+      })));
+    }
+  }
+  root.append(ui.button("Download original file", () => ctx.act(() => downloadOriginal(ctx, file.original, path))));
+  if (file.original !== ref) {
+    root.append(ui.link("View original", "rules", [], { pack: file.original, member: path }));
+  }
+  if (file.current !== ref) {
+    root.append(ui.link("View current revision", "rules", [], { pack: file.current, member: path }));
+  }
+}
+
+function sampleCopy(root, ctx, pack, path, entry) {
+  const { ui } = ctx;
+  const status = ui.el("div", { class: "g-stack", "aria-live": "polite" });
+  const gate = latest();
+  const reset = () => { gate.bump(); status.replaceChildren(); };
+  const where = ui.choice("Destination for this sample", entry.scopes.map(({ scope, name }) =>
+    ({ value: scope, label: name + " (" + scope + ")" })), { onchange: reset });
+  const id = ui.field("New entity ID", { value: path.split("/").pop().slice(0, -3) });
+  id.input.addEventListener("input", reset);
+  const open = async () => {
+    const turn = gate.next();
+    const args = { pack, path, scope: where.value, id: id.value, audience: "director" };
+    const planned = await ctx.api("rules.sample_plan", args);
+    if (!gate.current(turn)) return;
+    const save = ui.button("Create in this scope", () => ctx.act(async () => {
+      const saved = await ctx.api("rules.instantiate", { ...args, review: planned.review });
+      if (gate.current(turn)) status.replaceChildren(ui.link("Open " + planned.name, "source", [saved.entity]));
+    }), { kind: "primary" });
+    status.replaceChildren(ui.el("p", {}, planned.entity + (planned.sheet_type ? " · Sheet: " + planned.sheet_type : "")),
+      ...(planned.activation_note ? [ui.el("p", {}, planned.activation_note)] : []), save);
+  };
+  root.append(ui.el("section", { class: "g-stack" }, ui.el("h3", {}, "Create a copy"), where.node, id.node,
+    ui.button("Review copy", () => ctx.act(open)), status));
+}
+
+async function downloadOriginal(ctx, ref, path) {
+  const chunks = [];
+  const first = await ctx.api("rules.pack_original", { ref, path, part: 0 });
+  for (let index = 0; index < Math.max(1, first.parts); index++) {
+    const part = index === 0 ? first : await ctx.api("rules.pack_original", { ref, path, part: index });
+    if (part.original !== ref || part.path !== path || part.sha256 !== first.sha256 || part.parts !== first.parts) {
+      throw new Error("The original file changed during download.");
+    }
+    chunks.push(Uint8Array.from(atob(part.base64), char => char.charCodeAt(0)));
+  }
+  const file = new Blob(chunks, { type: "application/octet-stream" });
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+  const hex = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
+  if (hex !== first.sha256 || file.size !== first.size) throw new Error("Original file verification failed.");
+  const url = URL.createObjectURL(file);
+  ctx.ui.el("a", { href: url, download: path.split("/").pop() }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

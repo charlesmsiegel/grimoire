@@ -19,7 +19,7 @@ from pathlib import Path
 from .. import progress
 from ..core.identity import validate_segment
 from ..library import check_migration_paths, resolve_library
-from . import _campaigns, _identity, _images, _records, _report, _layout
+from . import _campaigns, _identity, _images, _records, _report, _layout, _mechanics
 from ._context import Context
 from ._fs import NotADirectory, Options, Snapshot, SourceChanged, TooLarge
 from ._report import SCHEMA, render_json, render_summary
@@ -99,8 +99,8 @@ def scan(source, *, archive_id: str, destination=None, environ=None, home: Path 
         raise NotAV1Library(f"{src} is not a directory") from None
     try:
         if not any(snap.is_dir(name) or name in snap.entries and snap.entries[name].disposition == "refused"
-                   for name in ("worlds", "campaigns")) and not _has_roster(snap):
-            raise NotAV1Library(f"{src} has no worlds, campaigns, or standalone character or PC roster")
+                   for name in ("worlds", "campaigns")) and not _has_roster(snap) and not _mechanics.registry(snap):
+            raise NotAV1Library(f"{src} has no worlds, campaigns, standalone character or PC roster, or rules pack")
         manifest = _interpret(Context(snap, archive_id))
         snap.verify_unchanged()
     finally:
@@ -270,6 +270,11 @@ def _interpret(ctx: Context) -> dict:
     images["referenced_objects"] = [{"id": i, "known": i in pictures.objects}
                                     for i in sorted(pictures.referenced)]
     entries = _report.entry_rows(ctx, legacy)
+    mechanics_sheets = _mechanics.sheet_inventory(ctx)
+    requested_modules = {row.get("module") for row in worlds}
+    requested_modules.update(row["meta"].get("module") for row in campaign_rows)
+    requested_modules.update(row["module"] for row in mechanics_sheets)
+    mechanics_packs = _mechanics.inventory(ctx, requested_modules)
     _report.path_findings(ctx)
     manifest = {
         "_markers": markers,
@@ -277,6 +282,8 @@ def _interpret(ctx: Context) -> dict:
         "entries": entries,
         "worlds": worlds,
         "records": records,
+        "mechanics_packs": mechanics_packs,
+        "mechanics_sheets": mechanics_sheets,
         "actors": _records.actor_rows(lib),
         "campaigns": campaign_rows,
         "scenes": scenes,

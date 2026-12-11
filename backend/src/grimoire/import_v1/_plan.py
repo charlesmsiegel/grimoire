@@ -53,6 +53,7 @@ from grimoire.store.media import ImageBlob
 from grimoire.transcripts import TRANSCRIPT_SCHEMA
 from grimoire.recovered_history import HISTORY_PAGE_SCHEMA, RECOVERED_CHAT_SCHEMA
 from grimoire.store.layout import address_parts, manifest_parts
+from grimoire.store.library import CapturedPut
 from grimoire.store.replica import CanonicalRecord
 
 from ._art_collections import missing_member_change
@@ -193,7 +194,8 @@ def _current_receipt(store: LibraryStore, archive_id: str) -> Receipts:
 def _report_of(fields: Mapping) -> dict:
     """The newest run's report from its receipt payload: each ``REPORT_KEYS`` list, and when it was applied."""
     report: dict = {"run": fields.get("run")}
-    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope", "reference_evidence", "scene_identities"):
+    for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope",
+                "reference_evidence", "scene_identities", "scene_mechanics"):
         if key in fields:
             report[key] = thaw(fields[key])
     selection = fields.get("selection", {})
@@ -238,6 +240,7 @@ class _Target:
     etag: str | None = None  # what a dependent pins: the current file's etag or the one being written
     envelope: object = None
     v1_changed: bool = False
+    captured: CapturedPut | None = None
 
 
 @dataclass
@@ -278,7 +281,7 @@ class ImportPlan:
     new_actors: dict[str, set[str]] = field(default_factory=dict)
     images: list[tuple] = field(default_factory=list)
     art_blobs: dict = field(default_factory=dict)
-    art_leaves: list = field(default_factory=list)
+    captured_leaves: list[CapturedPut] = field(default_factory=list)
     places: list[tuple] = field(default_factory=list)
     art_originals: list[dict] = field(default_factory=list)
     verified_images: dict[ImageRef, tuple[str, int]] = field(default_factory=dict)
@@ -300,6 +303,9 @@ class ImportPlan:
     local_scene_state: dict[str, set[str] | None] = field(default_factory=dict)
     upgrading: set[ChatRef] = field(default_factory=set)
     transcripts: dict[object, int] = field(default_factory=dict)  # chat -> pages this run plans for it (036)
+    pack_mapping: list[dict] = field(default_factory=list)
+    binding_mapping: list[dict] = field(default_factory=list)
+    sheet_mapping: list[dict] = field(default_factory=list)
     _paired: dict[str, frozenset[InstanceRef]] = field(default_factory=dict)
     _played: dict[InstanceRef, SourceRef] = field(default_factory=dict)  # actor -> revision ``_plays`` found
     #: campaign -> its chats at the etags read when a played revision was taken from them; re-checked at apply
@@ -368,7 +374,10 @@ class ImportPlan:
 
     def _put(self, target: _Target) -> None:
         if target.outcome == WRITE:
-            self.puts.append(target.envelope)
+            if target.captured is None:
+                self.puts.append(target.envelope)
+            else:
+                self.captured_leaves.append(target.captured)
 
     def plan_records(self, mapper, library: ImageLibrary) -> None:
         """Finish each dependency before using it in another record's identity or pin."""
@@ -1250,7 +1259,7 @@ class ImportPlan:
             batch.put(envelope, expected)  # type: ignore[arg-type]
         for scope, image_id, captured, provenance in self.images:
             batch.add_captured_image(scope, image_id, captured, provenance)
-        for leaf in self.art_leaves:
+        for leaf in self.captured_leaves:
             batch.put_captured_leaf(leaf)
         for subject, slot, placement, expected in self.places:
             batch.place(subject, slot, placement, expected)
@@ -1296,7 +1305,7 @@ class ImportPlan:
             else:
                 for _, captured in targets:
                     if captured is not None:
-                        self.art_leaves.append(captured)
+                        self.captured_leaves.append(captured)
                         self._probe.put_captured_leaf(captured)
                 self.art_originals.append(original.row())
                 available.add(content)
@@ -1345,6 +1354,10 @@ class ImportPlan:
         sidecars = review_files(self)
         if sidecars:
             mapping["portrayal_sidecars"] = sidecars
+        for family, rows in (("rules_packs", self.pack_mapping), ("rules_bindings", self.binding_mapping),
+                             ("rules_sheets", self.sheet_mapping)):
+            if rows:
+                mapping[family] = rows
         if self.instruction_mapping:
             mapping["instruction_sources"] = self.instruction_mapping
         metadata = [{"ref": str(ref), "scope": picture.metadata_scope, "legacy_id": picture.legacy_id,
@@ -1438,13 +1451,27 @@ class ImportPlan:
         if reviewed_files:
             self._review["file_coverage"] = reviewed_files
         coverage_changed |= reviewed_files != prior_files
+        previous_mechanics = self.receipts.report.get("scene_mechanics", {})
+        scene_mechanics = dict(previous_mechanics)
+        for campaign in self.desired.campaigns:
+            for scene in campaign.scenes:
+                pin = str(scene.history.source.original_ref(scene.ref))
+                if self.scene_mapping.get(scene.ref, {}).get("original") != pin:
+                    continue
+                scene_mechanics[pin] = {"location": scene.mechanics_location,
+                                        "scan_depth": campaign.mechanics_scan_depth}
+        if scene_mechanics:
+            self._review["scene_mechanics"] = scene_mechanics
+            coverage_changed |= scene_mechanics != previous_mechanics
         for source, info in self.desired.sources.items():
-            if "plot_sha256" not in info or not self._source_usable(source):
+            if not self._source_usable(source):
                 continue
-            prior = self.source_components.setdefault(source, {"heads": {}, "links": []})
-            if "plot_sha256" not in prior or prior["plot_sha256"] != info["plot_sha256"]:
-                prior["plot_sha256"] = info["plot_sha256"]
-                coverage_changed = True
+            for field in ("plot_sha256", "flat_reservations"):
+                if field in info:
+                    prior = self.source_components.setdefault(source, {"heads": {}, "links": []})
+                    if field not in prior or prior[field] != info[field]:
+                        prior[field] = info[field]
+                        coverage_changed = True
         if self.source_components:
             self._review["source_components"] = self.source_components
         coverage_changed = coverage_changed or any((r.get("path"), r.get("what")) in resolved_losses
@@ -1550,7 +1577,9 @@ class ImportPlan:
         self._probe = None
         self.images.clear()
         self.art_blobs.clear()
-        self.art_leaves.clear()
+        self.captured_leaves.clear()
+        for target in self.targets.values():
+            target.captured = None
         self.desired.pictures.clear()
         self.desired.originals.clear()
         self.desired.art_capture.release()
@@ -1735,6 +1764,8 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
         library = ImageLibrary(store, handle, owner=owner)
         plan.select_collection_images(library)
         plan.plan_records(mapper, library)
+        from ._mechanics import plan_packs
+        plan_packs(plan, manifest, read)
         phase("Planning V1 images and placements", len(desired.placings), "total placements")
         plan.plan_placements()
         phase("Staging V1 paths for review")

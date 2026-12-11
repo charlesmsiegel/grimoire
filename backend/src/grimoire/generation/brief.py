@@ -431,7 +431,7 @@ def _intention(intention: Choice, actor: InstanceRef, hidden: tuple[SecretFact, 
 
 def _packed(context: ContextPack, lane: str) -> list[str]:
     """A lane's lines as the brief shows them: never the name line, never the card's voice section."""
-    return [_one_line(item.line) for item in context.lane(lane) if item.origin.kind != "identity"
+    return [_one_line(item.line) for item in context.lane(lane) if item.origin.kind not in ("identity", "sheet", "rule")
             and not (item.origin.kind == "section" and item.origin.name == VOICE_SECTION)]
 
 
@@ -579,6 +579,7 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
         text for _name, text in sections)
     if context is not None:
         own += (*card, *setting, *memory)
+    mechanics = [_one_line(item.line) for item in context.items if item.origin.kind in ("sheet", "rule")] if context else []
     aims = _intention(intention, actor, hidden, own) if intention is not None else []
     rendered = [text for _key, text in _knowledge_items(knowledge, names, hidden, own)]
     try:
@@ -600,6 +601,8 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
         parts.append("Who you are:\n" + "\n".join(card))
     if setting:
         parts.append(_listed("What anyone here may know:", setting))
+    if mechanics:
+        parts.append(_listed("Campaign rules and sheet references for your actions:", mechanics))
     if shown:
         # 027's own rendering is in time order; a pack's memory is in 031's rank order.
         parts.append(_listed("What you know, oldest first:" if context is None else "What you know:", shown))

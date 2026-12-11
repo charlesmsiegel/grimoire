@@ -8,6 +8,7 @@ from grimoire.migrate_v1._group_identity import actor_tokens
 from grimoire.store import StoredDefinition, StoreError
 
 from ._authored_overlay import ENTITY, KIND, SCHEMA, plot_gate
+from ._authored_records import KINDS
 from ._map import ImportRefused, MARKER, revision_of
 from .authored_refs import observed_refs
 from ._plan import _path_of, read_receipts
@@ -121,21 +122,58 @@ def _inherited_group_refs(refs, detached_kinds, severed, group_actors, pending):
             yield ref if token == ref["target"] else {**ref, "target": token, "status": "unverified"}
 
 
+def _sample_rows(store, manifest, scope, *, inherited):
+    samples = manifest.extra.get("rules_samples", {})
+    aliases = manifest.extra.get("sample_aliases", {})
+    if not isinstance(samples, Mapping) or not isinstance(aliases, Mapping):
+        return
+    for key, target in samples.items():
+        if target != scope or key not in manifest.heads:
+            continue
+        kind, _, holder = key.partition("/")
+        ref = SourceRef(manifest.source, kind, holder, manifest.heads[key])
+        found = store.check_definition(ref)
+        if not isinstance(found, StoredDefinition) or found.envelope.owner != manifest.owner:
+            continue
+        origin = found.envelope.payload.get("rules_sample")
+        if (isinstance(origin, Mapping) and origin.get("scope") == scope and isinstance(origin.get("family"), str)
+                and KINDS.get(origin.get("family")) == kind):
+            logical_id = origin.get("id", holder)
+            if logical_id != holder and aliases.get(f"{kind}/{logical_id}") != holder:
+                continue
+            yield {"family": origin["family"], "id": logical_id, "name": found.name, "ref": str(ref),
+                   "inherited": inherited, "refs": []}
+
+
 def _campaign_records(store, campaign_id):
     with store.read_pass():
         scope = _scope(store, campaign_id)
         marker = scope.extras.get(MARKER)
         if not isinstance(marker, Mapping):
+            if scope.world:
+                world = store.check_source(scope.world.source)
+                if (not isinstance(world, str) and world.manifest.owner == store.read(scope.ref).record.owner
+                        and world.manifest.extra.get(MARKER)):
+                    return list(_sample_rows(store, world.manifest, world.manifest.source, inherited=True))
             return []
         archive = marker["archive_id"]
         receipts = read_receipts(store, archive)
+        if not any(row.get("campaign_id") == campaign_id and row.get("legacy_id") == marker.get("legacy_id")
+                   for row in receipts.mapping.get("campaigns", ())):
+            return []
+        rows = []
+        # Native copies from a pack have their own scoped creation record and survive independently of V1.
+        local_source = store.check_source(f"samples:{archive}:{campaign_id}")
+        if (not isinstance(local_source, str) and local_source.manifest.extra.get("rules_samples")
+                and local_source.manifest.extra.get("sample_scope") == str(scope.ref)
+                and local_source.manifest.owner == store.read(scope.ref).record.owner):
+            rows.extend(_sample_rows(store, local_source.manifest, str(scope.ref), inherited=False))
         campaign = _campaign(store, scope, receipts, archive)
         if campaign is None:
-            return []
+            return rows
         source, overlay = campaign
         marker = LegacyId.parse(overlay["owner"])
         owner = LegacyId(archive, marker.path.removesuffix("/campaign.md"))
-        rows = []
         cast = _owned_source(store, receipts, source, owner)
         roots = [(cast, owner, False)] if cast else []
         if overlay["verified"] and overlay["parent"]:
@@ -145,10 +183,14 @@ def _campaign_records(store, campaign_id):
                 roots.append((world, parent, True))
         local = set(overlay["local"])
         hidden = local | set(overlay["detached"]) | set(overlay["deleted"])
+        hidden.update(f"{row['family']}/{row['id']}" for row in rows)
         severed = set(overlay["detached"])
         detached_kinds = {coord.partition("/")[0] for coord in severed}
         group_actors = overlay.get("group_actors", {})
         for target, root, inherited in roots:
+            if inherited and target.owner == store.read(scope.ref).record.owner:
+                rows.extend(row for row in _sample_rows(store, target, target.source, inherited=True)
+                            if f"{row['family']}/{row['id']}" not in hidden)
             for head, record in _records(store, receipts, target, root):
                 family, rid = record["family"], record["id"]
                 coord = f"{family}/{rid}"
@@ -203,11 +245,15 @@ def batch_authored_evidence(store, view, refs, campaign_id):
     """Validate exact played pins and their original bytes together for this one context."""
     by_source = {}
     expected = {}
+    samples = {}
     for ref in refs:
         if ref is None or not ref.pinned or ref.kind != "lorebook" or view.index.check(ref):
             continue
         played = view.index.resolve(ref)
         payload = played.envelope.payload
+        if isinstance(payload, Mapping) and "rules_sample" in payload:
+            samples[ref] = played.etag
+            continue
         origin = payload.get("v1_record") if isinstance(payload, Mapping) else None
         if not isinstance(origin, Mapping) or not isinstance(origin.get("sha256"), str):
             continue
@@ -226,8 +272,15 @@ def batch_authored_evidence(store, view, refs, campaign_id):
                 continue
             definitions.update(verified)
         allows = _evidence_reader(store, definitions.get)
-        return frozenset(ref for ref, etag in expected.items() if ref in definitions
-                         and definitions[ref].etag == etag and allows(ref, campaign_id, plot=False))
+        allowed = {ref for ref, etag in expected.items() if ref in definitions
+                   and definitions[ref].etag == etag and allows(ref, campaign_id, plot=False)}
+        if samples and campaign_id:
+            visible = {row["ref"] for row in campaign_authored_records(store, campaign_id) if row["family"] == "lore"}
+            for ref, etag in samples.items():
+                found = store.check_definition(ref)
+                if str(ref) in visible and isinstance(found, StoredDefinition) and found.etag == etag:
+                    allowed.add(ref)
+        return frozenset(allowed)
 
 
 def _evidence_reader(store, definition):

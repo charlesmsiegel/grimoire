@@ -50,6 +50,7 @@ from grimoire.ledgers import SovereigntyLedger
 from grimoire.ledgers.codec import ControlChange
 from grimoire.memory import PLAY_COLLECTION, corrected_knowledge
 from grimoire.memorystore import MemoryLibrary
+from grimoire.mechanicsstore.v1_scene import scene_rules
 from grimoire.obstaclestore import ObstacleLibrary
 from grimoire.history_cast import CastRefused, check_controls, check_turn_cast, projection
 from grimoire.partystore import PartyLibrary
@@ -963,10 +964,13 @@ class SceneRunner:
         if memory is not None:  # the pack, the brief and the agenda's choice all read the corrected projection
             knowledge = corrected_knowledge(knowledge, memory)
         with span("pack") as packed:
+            seed = _literal_seed(turns, actor)
             built = actor_context(context.view, chat, ledger, actor, as_of=as_of,
                                   budget=self.budget if budget is None else budget,
                                   present=seen, scene_text=render(heard), memory=memory,
-                                  literal_seed=_literal_seed(turns, actor),
+                                  literal_seed=seed,
+                                  mechanics=scene_rules(self.store, scene, context.captured, self.owner,
+                                                        actor=actor, heard=heard, seed=seed),
                                   authored_evidence=self._authored_evidence(context))
             packed.count(items=len(built.pack.items), omitted=len(built.pack.omitted))
         view = snapshot_actor_view(snap.instance(actor), snap, knowledge)
@@ -1125,8 +1129,11 @@ class SceneRunner:
         table = table_lines(turns, scene.names, before=scene.imported if opener is None else None,  # the opener starts at turn zero
                             outcomes=outcome_lines(self, turns, scene.names)[0], as_heard=True)
         with span("pack") as packed:
+            seed = _literal_seed(turns, None)
             lore = chat_lore(context.view, chat, table_text=render(table), budget=self.budget,
-                             literal_seed=_literal_seed(turns, None), authored_evidence=self._authored_evidence(context)).lore
+                             literal_seed=seed, authored_evidence=self._authored_evidence(context),
+                             mechanics=scene_rules(self.store, scene, context.captured, self.owner,
+                                                   actor=None, heard=table, seed=seed)).lore
             packed.count(items=len(lore.items), omitted=len(lore.omitted))
         names = {actor.instance_id: name for actor, name in scene.names.items()}
         here = [a.instance_id for a in scene.on_stage]  # 041: a cast member off stage is not in the scene's present

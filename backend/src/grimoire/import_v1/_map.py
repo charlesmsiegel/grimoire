@@ -18,6 +18,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import TypeVar
 
 from grimoire.core.entity import EntityDefinition
@@ -97,6 +98,7 @@ class Selection:
     skip: frozenset[str] = frozenset()
     unproposed: tuple[tuple[str, str], ...] = ()  # ("world" | "campaign", V1 id) no V2 id could be proposed for
     standalone: bool = False
+    packs: frozenset[str] = frozenset()
 
     @classmethod
     def proposed(cls, manifest: Mapping) -> Selection:
@@ -122,12 +124,13 @@ class Selection:
                 campaigns[row["id"]] = row["id"]
             except ValueError:
                 left.append(("campaign", row["id"]))
-        return cls(worlds, campaigns, frozenset(), tuple(left), standalone=True)
+        return cls(worlds, campaigns, frozenset(), tuple(left), standalone=True,
+                   packs=frozenset(row["id"] for row in manifest.get("mechanics_packs", ())))
 
     def describe(self) -> dict:
         return {"worlds": dict(sorted(self.worlds.items())), "campaigns": dict(sorted(self.campaigns.items())),
                 "skip": sorted(self.skip), "unproposed": [list(row) for row in self.unproposed],
-                "standalone": self.standalone}
+                "standalone": self.standalone, **({"packs": sorted(self.packs)} if self.packs else {})}
 
 
 @dataclass
@@ -163,6 +166,7 @@ class Scene:
     response_players: list[str] | None = None
     stage_location: str | None = None
     stage_players: tuple[str, ...] = ()
+    mechanics_location: str | None = None
 
 
 @dataclass
@@ -174,6 +178,7 @@ class Campaign:
     world: str | None  # V2 source id, if bound
     actors: list[Actor] = field(default_factory=list)
     scenes: list[Scene] = field(default_factory=list)
+    mechanics_scan_depth: int = 8
 
 
 @dataclass
@@ -577,6 +582,20 @@ class _Mapper:
         from ._authored_overlay import map_overlays
         map_overlays(self)
 
+    @cached_property
+    def global_scan_depth(self) -> int:
+        """The released keyword window. Only this one count is copied from the verified config."""
+        config = self.entries.get("config.md")
+        if config:
+            try:
+                raw = self.read("config.md")
+                if _sha(raw) == config["sha256"]:
+                    meta, _ = parse_frontmatter(decode_v1_text(raw))
+                    return max(0, int(meta.get("context_scan_depth", "8").strip()))
+            except (KeyError, ValueError):
+                pass
+        return 8
+
     def campaign(self, row: Mapping, instances: Mapping, scenes: Mapping) -> None:
         campaign_id = self.sel.campaigns.get(row["id"])
         if campaign_id is None:
@@ -600,6 +619,11 @@ class _Mapper:
             self.unresolved(legacy, "campaign_world", "its world is not resolved or not imported")
             return
         campaign = Campaign(row["id"], campaign_id, legacy, _display(row.get("name"), row["id"]), source)
+        override = parse_frontmatter(decode_v1_text(data))[0].get("context_scan_depth", "")
+        if re.fullmatch(r"[0-9]{1,10}", override) and int(override) <= 2147483647:
+            campaign.mechanics_scan_depth = int(override)
+        else:
+            campaign.mechanics_scan_depth = self.global_scan_depth
         self.out.campaigns.append(campaign)
         if row.get("semantics") != "resolved" or status != "resolved":
             self.unresolved(legacy, "campaign_semantics", "Play bindings require a verified parent and campaign overlay.")

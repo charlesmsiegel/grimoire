@@ -70,22 +70,25 @@ def standalone_members(manifest):
 
 class Scope:
     def __init__(self, manifest, raw, receipts):
-        if not isinstance(raw, Mapping) or set(raw) - {"worlds", "campaigns", "standalone", "whole_library", "parent_policy", "overrides"}:
+        fields = {"worlds", "campaigns", "standalone", "packs", "whole_library", "parent_policy", "overrides"}
+        if not isinstance(raw, Mapping) or set(raw) - fields:
             raise ImportRefused("Choose a world, a campaign or the whole library.", "invalid_selection")
         self.archive = manifest["archive_id"]
         worlds = {r["id"]: r for r in manifest["worlds"]}
         campaigns = {r["id"]: r for r in manifest["campaigns"]}
+        packs = {r["id"]: r for r in manifest.get("mechanics_packs", ())}
+        self.packs = _picks(raw, "packs", packs)
         self.worlds, self.campaigns = _picks(raw, "worlds", worlds), _picks(raw, "campaigns", campaigns)
         self.standalone = _picks(raw, "standalone", standalone_members(manifest))
         self.whole = raw.get("whole_library", False)
         self.policy = raw.get("parent_policy", "required")
         if (type(self.whole) is not bool or self.policy not in ("required", "whole")
-                or self.whole and (self.worlds or self.campaigns or self.standalone)):
+                or self.whole and (self.worlds or self.campaigns or self.standalone or self.packs)):
             raise ImportRefused("Choose individual items or the whole library.", "invalid_selection")
         if self.whole:
-            self.worlds, self.campaigns = set(worlds), set(campaigns)
-        if not self.whole and not (self.worlds or self.campaigns or self.standalone):
-            raise ImportRefused("Select a character, world or campaign first.", "empty_selection")
+            self.worlds, self.campaigns, self.packs = set(worlds), set(campaigns), set(packs)
+        if not self.whole and not (self.worlds or self.campaigns or self.standalone or self.packs):
+            raise ImportRefused("Select a character, world, campaign or rules pack first.", "empty_selection")
         self.members, self.evidence = Witness(), Witness()
         for root in self.standalone:
             self.members.add(root, tree=True)
@@ -178,6 +181,32 @@ class Scope:
         for row in campaigns.values():
             if row["id"] in self.campaigns and row.get("world"):
                 self.evidence.add(f"worlds/{row['world']}/world.md")
+        bindings = [(worlds[wid]["path"], worlds[wid].get("module")) for wid in self.full_worlds]
+        for cid in self.campaigns:
+            campaign = campaigns[cid]
+            wid = campaign.get("world")
+            module = campaign.get("meta", {}).get("module") or worlds.get(wid, {}).get("module")
+            bindings.append((campaign["path"] + "/campaign.md", module))
+        bindings.extend((row["path"], row["module"]) for row in manifest.get("mechanics_sheets", ())
+                        if row["scope"] == "world" and row["scope_id"] in self.full_worlds)
+        for header, mid in bindings:
+            if not mid or mid == "none":
+                continue
+            if mid in packs:
+                self.packs.add(mid)
+                self.related[header].update(row["path"] for row in packs[mid]["members"])
+                self.related[header].update(row["path"] for row in packs[mid].get("climates", ()))
+            elif _text.safe_id(mid):
+                self.evidence.add(f"modules/{mid}/module.md")
+        for mid in self.packs:
+            for path in packs[mid].get("climate_paths", ()):
+                self.evidence.add(path)
+            for climate in packs[mid].get("climates", ()):
+                self.members.add(climate["path"])
+            if packs[mid].get("origin", "user") == "user":
+                self.members.add(packs[mid]["path"], tree=True)
+            else:
+                self.evidence.add(f"modules/{mid}/module.md")
         self._parent_visibility(manifest, entry_hashes)
         self._media(manifest)
         # A required art tree includes expression settings and unsupported legacy files as
@@ -217,7 +246,7 @@ class Scope:
         declined = receipts.report.get("selection_skip", receipts.report.get("skipped", ()))
         self.selection = Selection(*selected_maps, skip=frozenset(declined),
                                    unproposed=tuple(v for v in proposed.unproposed if self.whole),
-                                   standalone=self.whole or bool(self.standalone))
+                                   standalone=self.whole or bool(self.standalone), packs=frozenset(self.packs))
 
     def _version_art(self, campaign, actor_root, version):
         tree = f"{actor_root}/assets/{version}"
@@ -431,7 +460,7 @@ class Scope:
             if len(parts) == 3:
                 owned[tuple(parts[:2])].add(path)
         result = {}
-        for family, ids in (("worlds", self.full_worlds | self.parents), ("campaigns", self.campaigns)):
+        for family, ids in (("worlds", self.full_worlds | self.parents), ("campaigns", self.campaigns), ("modules", self.packs)):
             for key in ids:
                 if family == "worlds" and key not in self.full_worlds:
                     roots = {f"worlds/{key}/world.md"}
@@ -445,7 +474,8 @@ class Scope:
         return self.members.visits(parts) or self.evidence.visits(parts)
 
     def describe(self):
-        return {"worlds": sorted(self.worlds), "campaigns": sorted(self.campaigns), "whole_library": self.whole,
+        return {"worlds": sorted(self.worlds), "campaigns": sorted(self.campaigns), "packs": sorted(self.packs),
+                "whole_library": self.whole,
                 **({"standalone": sorted(self.standalone)} if self.standalone else {}),
                 "parent_policy": self.policy, "dependencies": self.dependencies, "full_worlds": sorted(self.full_worlds)}
 
@@ -458,6 +488,8 @@ class Scope:
         result = {k: projected[k] for k in ("worlds", "campaigns", "actors", "scenes", "records",
                                             "unresolved", "losses")}
         result["greeting_collection_keys"] = projected.get("greeting_collection_keys", {})
+        result["mechanics_sheets"] = projected.get("mechanics_sheets", [])
+        result["mechanics_packs"] = projected.get("mechanics_packs", [])
         result["warnings"] = [r for r in projected["findings"] if r["severity"] != "info"]
         result.update(definitions=claimants, instances=ii["instances"],
                       links=[r for r in ii["proposed_links"] if {r["subject"], r["object"]} <= candidates],
@@ -490,6 +522,8 @@ class Scope:
         m["campaigns"] = [{**r, "inheritance": [], "appearances": r["appearances"] if r["id"] in self.parent_of else []}
                           for r in m["campaigns"] if r["id"] in self.campaigns]
         m["reviewed_full_worlds"] = sorted(self.full_worlds)
+        m["mechanics_sheets"] = [r for r in m.get("mechanics_sheets", ()) if owned(r["path"])]
+        m["mechanics_packs"] = [r for r in m.get("mechanics_packs", ()) if r["id"] in self.packs]
         m["scenes"] = [r for r in m["scenes"] if r["campaign"] in self.campaigns]
         m["records"] = [r for r in m["records"] if owned(r["path"])]
         m["actors"] = [{**r, "versions": [v for v in r["versions"] if owned(v["path"])],

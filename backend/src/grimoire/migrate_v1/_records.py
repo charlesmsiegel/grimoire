@@ -124,6 +124,8 @@ def read_worlds(ctx: Context, lib: Library) -> list[dict]:
             ctx.finding("invalid_v1_id", entry.path, detail="world")
         world = {"id": wid, "path": entry.path, "name": meta.get("name"), "readable": text is not None,
                  "v1_listed": _text.safe_id(wid), "unknown_fields": _unknown(ctx, entry.path, meta, WORLD_KEYS)}
+        if "module" in meta:
+            world["module"] = meta["module"].strip()
         lib.worlds[wid] = world
         out.append(world)
     return out

@@ -374,6 +374,9 @@ def boundary_problems(source: str, filename: str, package: PurePackage, within: 
     edge = package.name.replace(".", "/") + "/"
     io = any(filename.replace("\\", "/") == edge + module for module in package.io_modules)
     io_stdlib = package.io_stdlib if io else frozenset()
+    # The released mechanics arithmetic parser inspects a bounded AST without executing its input.
+    if filename.replace("\\", "/") == "grimoire/mechanics/v1/expressions.py":
+        io_stdlib = io_stdlib | {"ast"}
     banned_names = BANNED_NAMES - (package.io_names if io else frozenset())
     banned_attributes = BANNED_ATTRIBUTES
     problems = []
