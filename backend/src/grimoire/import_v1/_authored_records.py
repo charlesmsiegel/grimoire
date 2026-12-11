@@ -114,6 +114,7 @@ def _map_record(mapper, row, source, campaign):
                                                "legacy_id": mapper.legacy(f"campaigns/{campaign.v1_id}"),
                                                "campaign_id": campaign.campaign_id,
                                                "links": []})
+    mapper.flat_art_subjects[row["scope"], row["scope_id"], family, rid] = ref
     mapper.out.definitions[ref] = Definition(ref, legacy, {"name": name, "payload": payload, "schema": schema})
     pending_gates = list(policy["gates"])
     if policy["activation"] == "literal_keys":

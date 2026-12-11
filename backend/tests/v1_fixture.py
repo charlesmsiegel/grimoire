@@ -44,6 +44,15 @@ def card(name: str, extensions: dict | None = None) -> str:
                       indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def other_encoding(data: bytes) -> bytes:
+    """A PNG with the same pixels and an additional ancillary text chunk."""
+    import struct
+    import zlib
+
+    chunk = b"tEXtComment\x00Different original"
+    return data[:-12] + struct.pack(">I", len(chunk) - 4) + chunk + struct.pack(">I", zlib.crc32(chunk)) + data[-12:]
+
+
 def placement(image: str | None = None, focus: int | None = None) -> str:
     raw: dict = {"format": 1}
     if image is not None:

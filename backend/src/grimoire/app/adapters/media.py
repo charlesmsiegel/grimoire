@@ -20,7 +20,8 @@ from grimoire.textapi import TextApi
 
 #: ``media.<op>`` and the adapter op it runs: pictures as ``media.*``, devices and sync as ``sync.*``.
 OPS = {
-    "scopes": "media.scopes", "gallery": "media.gallery", "art": "media.art", "upload": "media.upload",
+    "picture_settings": "media.picture_settings", "save_picture_settings": "media.save_picture_settings",
+    "embeds": "media.embeds", "originals": "media.originals", "scopes": "media.scopes", "gallery": "media.gallery", "art": "media.art", "upload": "media.upload",
     "place": "media.place", "shown": "media.shown", "entries": "media.entries", "chat": "media.chat",
     "backdrop_from": "media.backdrop_from",
     "devices": "sync.devices", "identify": "sync.identify", "pair": "sync.pair", "sync": "sync.run",

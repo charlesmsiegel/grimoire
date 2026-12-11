@@ -1,0 +1,153 @@
+"""Capture reviewed source bytes before V1 is closed. Every locator has an explicit selected owner."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+
+from grimoire.core.identity import ScopeRef
+from grimoire.scene_material import SourceFile
+from grimoire.store.jsonfmt import etag
+from grimoire.store.layout import address_parts
+
+_CAMPAIGN_FILES = {"responses.json": "responses", "authors_notes.json": "authors_notes",
+                   "default_prompt.md": "campaign_default", "regex.json": "campaign_regex",
+                   "rolls.json": "roll_witness", "proposals.json": "proposal_witness"}
+_DIGEST_FILE = re.compile(r"(?:primary|resume)-([a-f0-9]{64})\.json")
+_RESPONSE = re.compile(r"[a-f0-9]{32}")
+
+
+def _campaign_file(rest, scenes, identities):
+    if len(rest) == 1 and rest[0] in _CAMPAIGN_FILES:
+        return _CAMPAIGN_FILES[rest[0]]
+    if len(rest) == 2 and rest[0] == "scenes":
+        for suffix, family in ((".alts.json", "alternates"), (".steering.json", "steering"), (".review.json", "review_witness")):
+            if rest[1].endswith(suffix) and rest[1].removesuffix(suffix) in scenes:
+                return family
+    if len(rest) == 2 and rest[0] == "rewrites" and rest[1].endswith(".json"):
+        if rest[1].removesuffix(".json") in identities:
+            return "rewrites"
+    if (len(rest) == 3 and rest[0] == "response-prompts" and _RESPONSE.fullmatch(rest[1])
+            and _DIGEST_FILE.fullmatch(rest[2])):
+        return "response_snapshot"
+    return None
+
+
+def map_files(mapper):
+    campaigns = {c.v1_id: c for c in mapper.out.campaigns}
+    scene_ids = {cid: {s.history.source.path.rsplit("/", 1)[-1][:-3] for s in c.scenes}
+                 for cid, c in campaigns.items()}
+    identities = {cid: {s.history.source.scene_id for s in c.scenes} for cid, c in campaigns.items()}
+    declined_cast = {cid for cid, _ in mapper.declined_appearances}
+    partial = {cid for cid in campaigns if cid in declined_cast or any(
+        skip.startswith(f"v1:{mapper.archive}:campaigns/{cid}/scenes/") and skip.endswith(".md")
+        for skip in mapper.sel.skip)}
+    snapshot_members = {}
+    for path, row in sorted(mapper.entries.items(), key=lambda item: (not item[0].endswith("/responses.json"), item[0])):
+        parts = path.split("/")
+        if len(parts) < 3 or row.get("kind") != "file" or not row.get("sha256"):
+            continue
+        root, scope, *rest = parts
+        if root == "worlds" and scope in mapper.sel.worlds and rest in (["default_prompt.md"], ["regex.json"]):
+            family = "world_default" if rest[0] == "default_prompt.md" else "world_regex"
+            dest = mapper.sel.worlds[scope]
+        elif root == "campaigns" and scope in campaigns:
+            family = _campaign_file(rest, scene_ids[scope], identities[scope])
+            if not family:
+                continue
+            dest = str(ScopeRef(campaigns[scope].campaign_id))
+        else:
+            continue
+        legacy = mapper.legacy(path)
+        if mapper.skipped(legacy):
+            continue
+        if scope in partial and family == "response_snapshot":
+            if "/".join(rest[1:]) not in snapshot_members.get(scope, ()):
+                continue
+        data = mapper.read(path)
+        digest = hashlib.sha256(data).hexdigest()
+        if len(data) != row["size"] or digest != row["sha256"]:
+            mapper.unresolved(legacy, "instruction_source_changed")
+            continue
+        parent, members = None, ()
+        status = "verified_original"
+        if root == "campaigns" and scope in partial and family in ("responses", "authors_notes", "roll_witness", "proposal_witness"):
+            from ._instruction_members import subset
+            actors = {a.extras["v1"]["ref"].replace("/", ":", 1) for a in campaigns[scope].actors}
+            try:
+                data, members = subset(family, data, identities[scope], scene_ids[scope], actors, scope in declined_cast)
+            except (ValueError, TypeError, RecursionError):
+                mapper.unresolved(legacy, "shared_members_unreadable")
+                continue
+            parent, digest = digest, hashlib.sha256(data).hexdigest()
+            status = "selected_members"
+            mapper.unresolved(legacy, "whole_file_excluded_by_selection")
+            if family == "responses":
+                snapshot_members[scope] = {p for pins in snapshot_paths(data).values() for p in pins}
+        source = SourceFile(mapper.archive, dest, path, family, digest, len(data), parent, members)
+        if family == "response_snapshot" and _DIGEST_FILE.fullmatch(rest[-1]).group(1) != digest:
+            status = "snapshot_digest_mismatch"
+            mapper.unresolved(legacy, status)
+        mapper.out.instruction_files.append((source, data, status))
+
+
+def snapshot_paths(data):
+    """Get frozen inputs through a scene's own response ledger entries, including superseded resumes."""
+    try:
+        doc = json.loads(data)
+    except (ValueError, RecursionError):
+        return {}
+    scenes = doc.get("scenes") if isinstance(doc, dict) else None
+    paths = {}
+    if not isinstance(scenes, dict):
+        return paths
+    for sid, scene in scenes.items():
+        rows = scene.get("responses") if isinstance(scene, dict) else None
+        if not isinstance(rows, dict):
+            continue
+        pins = paths.setdefault(sid, set())
+        for rid, row in rows.items():
+            if not isinstance(row, dict) or not _RESPONSE.fullmatch(rid) or row.get("id", rid) != rid:
+                continue
+            resumes = row.get("resume_snapshot_refs")
+            refs = [row.get("snapshot_ref"), row.get("resume_snapshot_ref"), *(resumes if isinstance(resumes, list) else [])]
+            for item in refs:
+                if isinstance(item, str) and item.startswith(rid + "/") and _DIGEST_FILE.fullmatch(item[len(rid) + 1:]):
+                    pins.add(item)
+    return paths
+
+
+def publish_files(plan, admitted):
+    campaign_scopes = {str(ScopeRef(cid)) for cid in admitted}
+    for source, data, status in plan.desired.instruction_files:
+        if source.scope.startswith("campaign:"):
+            if source.scope not in campaign_scopes:
+                continue
+        elif not plan._source_usable(source.scope):
+            continue
+        legacy = f"v1:{source.archive}:{source.path}"
+        targets = []
+        for record in source.records(data, plan.owner):
+            path = "/".join(address_parts(record.address))
+            rendered = plan._rendered(path, "instruction_source", legacy, record)
+            if rendered is None:
+                break
+            target = plan._decide(path, "instruction_source", legacy, rendered, record, etag(rendered))
+            targets.append(target)
+            if target.outcome not in ("present", "write") or (
+                    target.outcome == "present" and (path not in plan.receipts.written or target.etag != etag(rendered))):
+                break
+        else:
+            for target in targets:
+                plan._put(target)
+            if source.family == "responses":
+                plan.response_snapshots[source.scope] = snapshot_paths(data)
+            plan.instruction_mapping.append({"path": source.path, "scope": source.scope, "family": source.family,
+                                  "ref": str(source.pin), "sha256": source.sha256, "size": source.size, "status": status,
+                                  **({"custody": "selected_members", "parent_sha256": source.parent_sha256,
+                                      "members": list(map(list, source.members))} if source.parent_sha256 else {})})
+            continue
+        plan._unresolve(legacy, "instruction_source_conflict")
+        for target in targets:
+            if target.outcome == "write":
+                plan.targets.pop(target.path)

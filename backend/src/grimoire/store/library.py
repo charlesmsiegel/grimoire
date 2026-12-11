@@ -1266,6 +1266,7 @@ class _Put:
     #: ``put_blob_exact``: loads the bytes on demand (one blob at a time), checked against ``tag``
     reader: Callable[[], bytes] | None = None
     tag: str = ""  # precomputed etag for a lazy put
+    size: int | None = None  # reviewed immutable or prepared data
 
     def payload(self) -> bytes:
         """Load the exact bytes to authorize or stage for this target."""
@@ -1293,6 +1294,34 @@ class _Put:
         if self.kind == "keep":
             return "keep" if self.regenerable else "hold"
         return {"state": "state", "remove": "remove"}.get(self.kind, "publish")
+
+
+@dataclass(frozen=True)
+class CapturedPut:
+    """One native immutable put with its exact bytes held privately outside the Python heap."""
+    _put: _Put
+
+    @property
+    def envelope(self):
+        return self._put.envelope
+
+
+class ReviewFiles(Mapping[str, bytes]):
+    """A read-only native preview. Opening one path loads only that file."""
+    def __init__(self, puts):
+        self._files = {put.key: put for put in puts}
+        self.etags = {path: put.digest for path, put in self._files.items()}
+        self.sizes = {path: put.size if put.size is not None else len(put.payload())
+                      for path, put in self._files.items()}
+
+    def __iter__(self):
+        return iter(self._files)
+
+    def __len__(self):
+        return len(self._files)
+
+    def __getitem__(self, path):
+        return self._files[path].payload()
 
 
 class LedgerWriter:
@@ -1588,6 +1617,35 @@ class Transaction:
         self._add(_Put(parts, None, bytes(data), expected, None, "state", key, rendered=True))
         return key
 
+    def capture_immutable(self, envelope: RecordEnvelope | ImageBlob, save) -> CapturedPut:
+        """Render and check an immutable leaf normally, retaining only its header and verified loader."""
+        if not isinstance(envelope, ImageBlob) and not (
+                isinstance(envelope, RecordEnvelope) and envelope.is_definition):
+            raise InvalidEnvelope("only immutable definitions and image blobs can be captured")
+        candidate = self._store.transaction()
+        candidate.put(envelope, None)
+        put, = candidate._puts.values()
+        tag = put.digest
+        loader = save(put.data)
+        header = (BlobCopy(envelope.sha256, envelope.ext, envelope.size) if isinstance(envelope, ImageBlob)
+                  else replace(envelope, payload=None))
+
+        key = put.key
+
+        def checked():
+            data = loader()
+            if type(data) is not bytes or etag(data) != tag:
+                raise StaleWrite([(key, "captured bytes changed")])
+            return data
+
+        return CapturedPut(replace(put, data=None, envelope=header, reader=checked, tag=tag, size=len(put.data)))
+
+    def put_captured(self, captured: CapturedPut) -> None:
+        self._add(captured._put)
+
+    def review_files(self) -> ReviewFiles:
+        return ReviewFiles(self._puts.values())
+
     def preview(self) -> dict[str, bytes]:
         """The exact bytes each target will hold, keyed by what is approved: a record's logical
         address, a kept version's ``kept/...`` address, or a ``.sync/...`` path (not authorized).
@@ -1606,7 +1664,7 @@ class Transaction:
             if isinstance(envelope, ImageBlob):
                 envelope = BlobCopy(envelope.sha256, envelope.ext, envelope.size)
             tag = prepared.etags[put.key]
-            self._puts[parts] = replace(put, envelope=envelope, data=None, tag=tag,
+            self._puts[parts] = replace(put, envelope=envelope, data=None, tag=tag, size=prepared.sizes[put.key],
                                         reader=prepared.reader(put.key, tag))
 
     def replay_prepared(self, puts) -> Transaction:  # type: ignore[no-untyped-def]

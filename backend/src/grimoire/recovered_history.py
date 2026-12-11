@@ -1,6 +1,8 @@
 """Typed V1 source evidence. Neither a historical appearance nor a line grants a play binding."""
 from __future__ import annotations
 
+from grimoire.scene_responses.schemas import base_schema
+
 import hashlib
 import json
 import re
@@ -208,7 +210,7 @@ def recovered_chat_to_payload(chat: RecoveredChat) -> dict:
 
 
 def recovered_chat_from_payload(ref: ChatRef, schema: object, payload: object) -> RecoveredChat:
-    if schema != RECOVERED_CHAT_SCHEMA:
+    if base_schema(schema) != RECOVERED_CHAT_SCHEMA:
         raise ValueError("unsupported recovered chat schema")
     row = _object(payload, {"label", "source", "original", "appearances", "status", "future", "page_count", "first_page"})
     source = HistorySource(**_object(row["source"], _fields(HistorySource)))

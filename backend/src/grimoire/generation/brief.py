@@ -14,14 +14,15 @@ imports their value types and ``selection_basis``, never the packer, so 031 depe
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import InitVar, dataclass
+from dataclasses import InitVar, dataclass, field
 
 from grimoire.context import ContextError, ContextPack, LorePack, knowledge_digest, selection_basis
 from grimoire.core.authority import DIRECTOR
 from grimoire.core.entity import EntityError
-from grimoire.core.identity import InstanceRef, SourceRef
+from grimoire.core.identity import InstanceRef, SourceRef, TranscriptRef
 from grimoire.core.model import ActorView, ControlAssignment
 from grimoire.core.perspective import ActorKnowledge
 from grimoire.core.portrayal import PortrayalError
@@ -30,6 +31,8 @@ from grimoire.core.snapshot import EffectiveSnapshot
 from grimoire.evals.text import contains_marker, count_words, has_words
 from grimoire.goals import Choice
 from grimoire.voice import DEFAULT_MAX_CHARS, ResolvedVoice, SecretFact, SpeakerFragment, speaker_fragment
+
+from .instructions import Instructions, inject
 
 from .errors import GenerationError
 from .delivery import ContributionMode
@@ -68,6 +71,39 @@ def _one_line(text: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class HeardPicture:
+    """The original occurrence a listener can resolve again before an image leaves the device."""
+    page: TranscriptRef
+    source_sha256: str
+    ordinal: int
+    index: int
+    url_sha256: str
+    response: tuple = ()
+
+    @classmethod
+    def from_post(cls, page, post, index, url):
+        origin = post.source
+        ordinal, digest = origin.get("v1_index"), page.origin.get("sha256")
+        if type(ordinal) is not int or not isinstance(digest, str) or origin.get("v1_response_unverified"):
+            return None
+        proof = origin.get("v1_response")
+        response = ()
+        if proof is not None:
+            if (not isinstance(proof, Mapping) or proof.get("scene_sha256") != digest
+                    or proof.get("post_id") != origin.get("v1_post_id")):
+                return None
+            response = tuple(proof.get(k) for k in ("response_id", "variant", "response_part", "post_id"))
+            if not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{32}", v) for v in (response[0],response[1],response[3])):
+                return None
+            if type(response[2]) not in (str, int, type(None)):
+                return None
+        return cls(page.ref, digest, ordinal, index, hashlib.sha256(url.encode("utf8")).hexdigest(), response)
+
+    def key(self):
+        return (str(self.page), self.source_sha256, self.ordinal, self.index, self.url_sha256, *self.response)
+
+
+@dataclass(frozen=True, slots=True)
 class HeardLine:
     """One line spoken aloud at the table, as every present actor heard it.
 
@@ -79,6 +115,9 @@ class HeardLine:
     speaker: str
     text: str
     actor: InstanceRef | None = None
+    role: str = field(default="assistant", compare=False)
+
+    pictures: tuple[HeardPicture, ...] = ()
 
     def __post_init__(self) -> None:
         if self.actor is not None and not isinstance(self.actor, InstanceRef):
@@ -157,6 +196,7 @@ class NpcBrief:
     decision_system: str | None = None
     guidance: SpeakerGuidance | None = None
     _seal: InitVar[object] = None
+    standing: Instructions | None = None
 
     __hash__ = None  # type: ignore[assignment]  # holds a ResolvedVoice
 
@@ -182,6 +222,7 @@ class DirectorBrief:
     directory: tuple[str, ...] = ()
     private_dossiers: tuple[str, ...] = ()
     _seal: InitVar[object] = None
+    standing: Instructions | None = None
 
     def __post_init__(self, _seal: object) -> None:
         if _seal is not _SEAL:
@@ -465,7 +506,8 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
               names: Mapping[InstanceRef, str] | None = None, knowledge_chars: int = KNOWLEDGE_CHARS,
               context_chars: int = CONTEXT_CHARS, voice_chars: int = DEFAULT_MAX_CHARS,
               context: ContextPack | None = None, snapshot: EffectiveSnapshot | None = None,
-              intention: Choice | None = None, guidance: SpeakerGuidance | None = None) -> NpcBrief:
+              intention: Choice | None = None, guidance: SpeakerGuidance | None = None,
+              standing: Instructions | None = None) -> NpcBrief:
     """Build one NPC's sealed brief from its own view; ``secrets`` has no default on purpose.
 
     ``view`` must carry the actor's own ``ActorKnowledge`` (``no_knowledge``/``foreign_knowledge``
@@ -578,7 +620,7 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
     cast = frozenset(ref.instance_id for ref in intention.scene) if intention is not None else None
     return NpcBrief(actor, name, voice, fragment, "\n\n".join(parts), heard, hidden,
                     own + (name,) + tuple(line.text for line in heard), tuple(names.items()), cast, intention,
-                    own + (name,), decision_system, guidance, _SEAL)
+                    own + (name,), decision_system, guidance, _SEAL, standing)
 
 
 def _check_lore(lore: object, campaign_id: str, snapshot: object) -> None:
@@ -628,7 +670,7 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
                    secrets: Iterable[SecretFact], scenario_chars: int = SCENARIO_CHARS,
                    lore: LorePack | None = None, snapshot: EffectiveSnapshot | None = None,
                    direction: str | None = None, directory: Sequence[str] = (),
-                   private_dossiers: Sequence[str] = ()) -> DirectorBrief:
+                   private_dossiers: Sequence[str] = (), standing: Instructions | None = None) -> DirectorBrief:
     """The scene-level reply's sealed brief: authored scenario text, lore and table-visible lines only.
 
     The player characters are derived here from ``controls``, never passed in: every ``present``
@@ -711,7 +753,7 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
         raise GenerationError("directory_leak", "The off-scene directory contains a hidden fact.")
     return DirectorBrief(campaign_id, frozenset(players), "\n\n".join(parts), heard, tuple(hidden),
                          (scenario, *labels, *common, *table) + tuple(line.text for line in heard),
-                         tuple(unscreened), tuple(directory), tuple(private_dossiers), _SEAL)
+                         tuple(unscreened), tuple(directory), tuple(private_dossiers), _SEAL, standing)
 
 
 def _transcript(lines: Sequence[HeardLine], names: Mapping[InstanceRef, str], hidden: tuple[SecretFact, ...],
@@ -727,6 +769,21 @@ def heard_transcript(brief: NpcBrief, spoken: Sequence[HeardLine] = ()) -> str:
             if lines else "Nothing has been said yet.")
 
 
+def _directed_messages(brief, spoken, names, cue, *, system, correction=""):
+    system = "\n\n".join((system, *brief.standing.sections))
+    lines = brief.heard + _spoken(spoken)
+    seen = brief.exposed + tuple(line.text for line in lines)
+    history = [(line.role, _transcript([line], names, brief.hidden, seen)) for line in lines]
+    messages = (("system", system), *inject(history, brief.standing.notes), ("user", cue))
+    if correction:
+        messages = (*messages, ("system", correction))
+    if brief.standing.budget is not None:
+        from grimoire.context.model import estimate_tokens
+        if sum(estimate_tokens(content) + 4 for _,content in messages) > brief.standing.budget:
+            raise GenerationError("budget_too_small", "The full prompt exceeds the approved input budget.")
+    return messages
+
+
 def npc_messages(brief: NpcBrief, spoken: Sequence[HeardLine] = (), *, mode: ContributionMode | None = None,
                  portrayal: bool = True) -> tuple[tuple[str, str], ...]:
     """The (role, content) messages of one NPC call: its brief, then everything it heard so far."""
@@ -734,20 +791,26 @@ def npc_messages(brief: NpcBrief, spoken: Sequence[HeardLine] = (), *, mode: Con
         raise GenerationError("bad_brief", "npc_messages needs an NpcBrief")
     if mode is not None and not isinstance(mode, ContributionMode):
         raise GenerationError("bad_mode", "a contribution mode must be a ContributionMode")
-    cue = "" if mode is None else f"\n\n{mode.instruction}"
+    mode_cue = "" if mode is None else f"\n\n{mode.instruction}"
+    cue = f"Give {brief.name}'s reply only.{mode_cue}"
     system = brief.system
-    if portrayal and brief.guidance and brief.guidance.sections:
+    correction = ""
+    if portrayal and brief.guidance:
         system = "\n\n".join((system, *brief.guidance.sections))
-    messages = (("system", system), ("user", f"{heard_transcript(brief, spoken)}\n\nGive {brief.name}'s reply only.{cue}"))
-    if portrayal and brief.guidance and brief.guidance.correction:
-        return (*messages, ("system", brief.guidance.correction))
-    return messages
+        correction = brief.guidance.correction
+    if brief.standing:
+        return _directed_messages(brief, spoken, dict(brief.names), cue, system=system, correction=correction)
+    messages = (("system", system), ("user", f"{heard_transcript(brief, spoken)}\n\n{cue}"))
+    return (*messages, ("system", correction)) if correction else messages
 
 
 def director_messages(brief: DirectorBrief, spoken: Sequence[HeardLine] = ()) -> tuple[tuple[str, str], ...]:
     """The (role, content) messages of the scene-level call."""
     if not isinstance(brief, DirectorBrief):
         raise GenerationError("bad_brief", "director_messages needs a DirectorBrief")
+    system = "\n\n".join((brief.system, *brief.directory))
+    if brief.standing:
+        return _directed_messages(brief, spoken, {}, "Narrate what happens next.", system=system)
     lines = brief.heard + _spoken(spoken)
     said = f"What was just said:\n{_transcript(lines, {}, brief.hidden, brief.exposed)}\n\n" if lines else ""
-    return (("system", "\n\n".join((brief.system, *brief.directory))), ("user", f"{said}Narrate what happens next."))
+    return (("system", system), ("user", f"{said}Narrate what happens next."))

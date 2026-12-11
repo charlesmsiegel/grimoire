@@ -1,15 +1,17 @@
 """A successful write is only one part of a usable transfer."""
 import hashlib
+import json
 
 import pytest
 
 from grimoire.app.appapi import AppApi
-from grimoire.core.identity import TranscriptRef
+from grimoire.core.identity import SourceRef, TranscriptRef
+from grimoire.history_original import OriginalUnavailable
 from grimoire.import_v1.catalog import Catalog
 from grimoire.store.layout import address_parts
 from grimoire.textapi.errors import ApiRefused
 from image_fixtures import handle
-from import_fixtures import ARCHIVE, Env
+from import_fixtures import ARCHIVE, CAMPAIGN_ID, Env
 from scene_fixtures import secure
 from store_helpers import OWNER
 from test_recovered_scene_import import CHAT, SCENE
@@ -99,6 +101,38 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
         page = AppApi(device.api).call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})
         outcomes = {use["operation"]: use["status"] for use in page["rows"][0]["uses"]}
         assert outcomes == {"read_transcript": "unavailable", "read_original": "verified"}
+
+
+def test_file_report_requires_the_current_transcript_projection(tmp_path):
+    env = Env(tmp_path)
+    rules = f"{CAMPAIGN}/regex.json"
+    write(env.v1, rules, json.dumps({"rules": [{
+        "id": "door", "pattern": "The door opens", "replacement": "A bell sounds",
+    }]}))
+    catalog = Catalog(env.store, home=env.home, environ={})
+    scan = catalog.refresh(env.v1, ARCHIVE)
+    result = catalog.plan(ARCHIVE, scan["generation"], {"campaigns": [CAMPAIGN_ID]},
+                          handle=handle(), owner=OWNER).apply()
+    pins = result.review["mapping"]["instruction_sources"]
+    descriptor = SourceRef.parse(next(row["ref"] for row in pins if row["path"] == rules))
+    folder = env.store.root
+    env.store.close()
+    env.v1.rename(tmp_path / "offline")
+    secure(folder)
+
+    def outcomes(device):
+        report = AppApi(device.api).call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})
+        return {use["operation"]: use["status"] for use in report["rows"][0]["uses"]}
+
+    with Device(folder) as device:
+        page = device("history.page", chat=str(CHAT), page=1)
+        assert any("A bell sounds." in post["text"] for post in page["posts"])
+        assert outcomes(device) == {"read_transcript": "verified", "read_original": "verified"}
+    folder.joinpath(*address_parts(descriptor)).unlink()
+    with Device(folder) as device:
+        with pytest.raises(OriginalUnavailable, match="original file is missing"):
+            device("history.page", chat=str(CHAT), page=1)
+        assert outcomes(device) == {"read_transcript": "unavailable", "read_original": "verified"}
 
 
 def test_file_operations_are_visible_before_and_after_apply(tmp_path, browser):

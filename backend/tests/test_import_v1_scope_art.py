@@ -296,3 +296,156 @@ def test_old_catalog_receipt_repairs_scope_art_while_preserving_v2_changes(libra
     assert media.read_placement(avatar)[0].mode == "hide"
     assert isinstance(media.effective_placements(OwnerRef(SALTMARCH)).slot("cover"), Shown)
     assert preview(updated_catalog, generation, worlds=["saltmarch"]).preview() == {}
+
+
+def test_scoped_px1_projection_matches_subject_review_without_cross_owner_metadata():
+    from grimoire.import_v1._scope_art import project_object
+
+    scope = "campaign:one"
+    local = {"kind": "character", "relation": "subject", "scope": scope, "id": "mara"}
+    foreign = dict(local, scope="world:foreign", id="private-subject")
+    raw = {
+        "description": "", "description_conflicts": ["foreign-caption"], "sources": ["private-url"],
+        "associations": [foreign, local], "reviews": {"subjects": ["world:foreign", scope]},
+        "extension": {"foreign": "secret"}, "blob": {"sha256": "digest", "unknown": "private"},
+    }
+    assert project_object(raw, scope) == {
+        "description": "", "associations": [local], "reviews": {"subjects": [scope]},
+    }
+    assert project_object(raw, "campaign:absent")["reviews"]["subjects"] == []
+    assert raw["associations"] == [foreign, local]
+
+
+def test_campaign_art_review_keeps_only_authorized_picture_metadata(library):
+    import json
+    env, catalog = library
+    path = f"assets/image-store/objects/{BLUE_ID[4:6]}/{BLUE_ID}.json"
+    raw = json.loads(sidecar(BLUE_ID, BLUE))
+    local_scope = f"campaign:{CAMPAIGN_ID}"
+    raw.update(description="Shared caption", description_conflicts=[{"text": "private-conflict"}],
+               sources=["private-source"], associations=[
+                   {"kind": "character", "relation": "subject", "scope": "world:saltmarch", "id": "private-world-tag"},
+                   {"kind": "character", "relation": "subject", "scope": local_scope, "id": "mara"}],
+               reviews={"subjects": ["world:saltmarch", local_scope]})
+    write(env.v1, path, json.dumps(raw))
+    write(env.v1, f"{CAMPAIGN}/assets/images/image-refs/local-art.json", placement(BLUE_ID))
+    generation = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    plan = preview(catalog, generation, campaigns=[CAMPAIGN_ID])
+    expected = next(r for r in plan.review()["mapping"]["picture_metadata"] if r["scope"] == local_scope)
+    assert expected["metadata"]["description"] == "Shared caption"
+    assert expected["metadata"]["associations"][0]["id"] == "mara"
+    assert expected["metadata"]["reviews"]["subjects"] == [local_scope]
+    plan.apply()
+    rows = read_receipts(env.store, ARCHIVE).mapping["picture_metadata"]
+    assert expected in rows
+    for secret in ("private-world-tag", "private-source", "private-conflict"):
+        assert secret not in json.dumps(rows)
+    assert preview(catalog, generation, campaigns=[CAMPAIGN_ID]).preview() == {}
+
+
+def test_scoped_metadata_has_editable_native_head_with_original_evidence(library):
+    import json
+    from grimoire.core.identity import SourceRef
+    env, catalog = library
+    path = f"assets/image-store/objects/{BLUE_ID[4:6]}/{BLUE_ID}.json"
+    raw = json.loads(sidecar(BLUE_ID, BLUE))
+    raw["description"] = "Sea glass"
+    write(env.v1, path, json.dumps(raw))
+    write(env.v1, f"{CAMPAIGN}/assets/images/image-refs/local-art.json", placement(BLUE_ID))
+    generation = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    plan = preview(catalog, generation, campaigns=[CAMPAIGN_ID])
+    plan.apply()
+    row = next(r for r in read_receipts(env.store, ARCHIVE).mapping["picture_metadata"]
+               if r["scope"] == f"campaign:{CAMPAIGN_ID}")
+    ref = SourceRef.parse(row["definition"])
+    current = env.store.check_definition(ref.unpinned())
+    assert current.ref == ref
+    assert current.envelope.payload["description"] == "Sea glass"
+    assert current.envelope.payload["image"] == row["ref"]
+    assert current.envelope.extra["schema"] == "grimoire.image-metadata.v1"
+
+    from grimoire.mediaapi import MediaSyncApi
+    from grimoire.sourceapi.authoring import SourceAuthoring
+    from textapi_fixtures import Device
+
+    editor = SourceAuthoring(env.store, handle(), owner=OWNER)
+    edited = dict(current.envelope.payload)
+    edited["description"] = "New caption"
+    editor.save_raw(ref.unpinned(), edited, expected=env.store.check_source(ref.source).etag,
+                    head=ref.revision, etag=current.etag)
+    env.v1.rename(env.v1.with_name("archive-offline"))
+    assert env.store.check_definition(ref).envelope.payload["description"] == "Sea glass"
+    env.store.close()
+    with Device(env.store.root, runtime=False) as device:
+        result = MediaSyncApi(device.api).call("media.gallery", {"scope": f"campaign:{CAMPAIGN_ID}"})
+        displayed = next(item for item in result["images"] if item["image"] == row["ref"])
+        assert displayed["metadata"]["description"] == "New caption"
+        assert displayed["metadata"]["record"] == str(ref.unpinned())
+
+    from scene_fixtures import secure
+    from textapi_fixtures import DESKTOP, pair_devices, phone_library, serving
+
+    desk = env.store.root
+    secure(desk)
+    phone = phone_library(desk.parent / "phone")
+    pair_devices(desk, phone)
+    with Device(desk) as sender, serving(sender) as service:
+        with Device(phone, peers={DESKTOP: service.address}) as receiver:
+            assert receiver("sync", peer=DESKTOP)["status"] == "synced"
+    with Device(phone, runtime=False) as receiver:
+        received = MediaSyncApi(receiver.api).call("media.gallery", {"scope": f"campaign:{CAMPAIGN_ID}"})
+        assert next(i for i in received["images"] if i["image"] == row["ref"])["metadata"] == displayed["metadata"]
+        assert receiver.table.store.check_definition(ref).envelope.payload["description"] == "Sea glass"
+
+
+def test_reviewing_a_changed_caption_updates_only_untouched_native_head(library):
+    import json
+    from grimoire.core.identity import SourceRef
+    env, catalog = library
+    path = f"assets/image-store/objects/{BLUE_ID[4:6]}/{BLUE_ID}.json"
+    raw = json.loads(sidecar(BLUE_ID, BLUE))
+    for caption in ("Blue", "Deep blue"):
+        write(env.v1, path, json.dumps({**raw, "description": caption}))
+        generation = catalog.refresh(env.v1, ARCHIVE)["generation"]
+        plan = preview(catalog, generation, worlds=["saltmarch"])
+        plan.apply()
+        row = next(r for r in plan.review()["mapping"]["picture_metadata"] if r["scope"] == "world:saltmarch")
+        native = SourceRef.parse(row["definition"])
+        assert env.store.check_definition(native.unpinned()).envelope.payload["description"] == caption
+    assert preview(catalog, generation, worlds=["saltmarch"]).preview() == {}
+
+    from grimoire.sourceapi.authoring import SourceAuthoring
+    head = env.store.check_definition(native)
+    editor = SourceAuthoring(env.store, handle(), owner=OWNER)
+    editor.save_raw(native.unpinned(), {**head.envelope.payload, "description": "Owner caption"},
+                    expected=env.store.check_source(native.source).etag, head=native.revision, etag=head.etag)
+    write(env.v1, path, json.dumps({**raw, "description": "V1 changed again"}))
+    generation = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    reviewed = preview(catalog, generation, worlds=["saltmarch"])
+    reviewed.apply()
+    assert env.store.check_definition(native.unpinned()).envelope.payload["description"] == "Owner caption"
+    assert any(r["reason"] == "head_kept" for r in reviewed.review()["unresolved"])
+
+
+def test_native_actor_shelf_serves_only_distinct_shadowed_pictures(library):
+    from grimoire.mediaapi import MediaSyncApi
+    from textapi_fixtures import Device
+
+    env, catalog = library
+    write(env.v1, f"{CAMPAIGN_ASSETS}/image-refs/avatar.json", placement(BLUE_ID))
+    generation = catalog.refresh(env.v1, ARCHIVE)["generation"]
+    preview(catalog, generation, campaigns=[CAMPAIGN_ID]).apply()
+    env.store.close()
+    env.v1.rename(env.v1.with_name("offline"))
+    from scene_fixtures import secure
+    secure(env.store.root)
+    with Device(env.store.root, runtime=False) as device:
+        media = MediaSyncApi(device.api)
+        art = media.call("media.art", {"subject": str(ACTOR)})
+        originals = art["world_originals"]
+        assert [r["slot"] for r in originals] == ["avatar"]
+        assert device.api.image(originals[0]["image"])[1] == RED
+        assert next(r for r in art["slots"] if r["slot"] == "avatar")["image"] != originals[0]["image"]
+        media.call("media.place", {"subject": str(ACTOR), "slot": "gallery9", "mode": "set",
+                                   "image": originals[0]["image"], "expected": None})
+        assert media.call("media.art", {"subject": str(ACTOR)})["world_originals"] == []

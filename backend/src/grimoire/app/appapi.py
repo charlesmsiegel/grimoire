@@ -89,6 +89,9 @@ class AppApi:
         _check_answer(op, result)
         return result
 
+    def art_original(self, ref: str, scope: str, sink=None) -> bytes | int:
+        return self.api.art_original(ref, scope, sink)
+
     def image(self, ref: str) -> tuple[str, bytes]:
         return self.api.image(ref)
 

@@ -1,6 +1,7 @@
 """Owner preview and compare-and-swap approval of one recovered scene's future cast."""
 from dataclasses import replace
 
+from grimoire.scene_responses.schemas import base_schema
 from grimoire.history_cast import (
     DECISION_SCHEMA, CastRefused, actor_options, check_turn_cast, controllers, decision, digest, review, verify_identity, witnessed_history,
 )
@@ -12,7 +13,7 @@ from .recovered import _required
 def _operation(api, args, action):
     with api.store.lock:
         chat, history, current = _required(api, args)
-        if current.record.schema != RECOVERED_CHAT_SCHEMA:
+        if base_schema(current.record.schema) != RECOVERED_CHAT_SCHEMA:
             raise ApiRefused("history_review_required", "This chat already uses its regular native cast.")
         view = api.store.load()
         controls = api.runner.sovereignty.load(chat.campaign_id).controls

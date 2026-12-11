@@ -30,7 +30,8 @@ from grimoire.migrate_v1 import _text, decode_v1_text, definition_candidate, par
 from grimoire.recovered_history import HistoricalPost, RecoveredChat, chat_id_of
 from grimoire.store.errors import UnstorableIdentifier
 from grimoire.store.layout import address_parts, manifest_parts
-from grimoire.store.media import sniff
+from grimoire.art_original import Original, decoded_extension
+from ._art_capture import ArtCapture, CapturedBytes
 
 #: The marker an imported source manifest and play scope carry, so a later run knows them as its own.
 MARKER = "v1_import"
@@ -158,6 +159,10 @@ class Scene:
     current_time: str = ""
     pcless: bool = False
     dismissed: tuple[str, ...] = ()
+    stage_tokens: dict[int, str | None] = field(default_factory=dict)
+    response_players: list[str] | None = None
+    stage_location: str | None = None
+    stage_players: tuple[str, ...] = ()
 
 
 @dataclass
@@ -175,8 +180,11 @@ class Campaign:
 class Picture:
     ref: ImageRef
     legacy_id: str
-    data: bytes
+    data: CapturedBytes
     provenance: dict
+    metadata: dict = field(default_factory=dict)
+    metadata_scope: str | None = None
+    metadata_ref: SourceRef | None = None
 
 
 @dataclass
@@ -189,18 +197,24 @@ class Placing:
     #: for a campaign actor's placement over world art: the world portrayal the actor must still derive
     #: from as stored (a V2 edit may have re-sourced it), checked by the planner
     derives_from: SourceRef | None = None
+    collection_blob_sha256: str | None = None  # reviewed format-2 sidecar's expected encoding
 
 
 @dataclass
 class Desired:
     """Everything the manifest asks for under one selection, before the destination is consulted."""
+    art_capture: ArtCapture = field(default_factory=ArtCapture)
 
+    post_image_settings: dict | None = None
     sources: dict[str, dict] = field(default_factory=dict)  # source id -> title, legacy_id, links
     definitions: dict[SourceRef, Definition] = field(default_factory=dict)
     campaigns: list[Campaign] = field(default_factory=list)
     pictures: dict[ImageRef, Picture] = field(default_factory=dict)
+    originals: dict[tuple[str, str], Original] = field(default_factory=dict)
     placings: list[Placing] = field(default_factory=list)
     unresolved: list[dict] = field(default_factory=list)
+    instruction_files: list[tuple] = field(default_factory=list)
+    prompt_layout: dict = field(default_factory=dict)
     not_imported: list[dict] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     flags: list[dict] = field(default_factory=list)
@@ -268,6 +282,7 @@ class _Mapper:
                 self.campaign_actors[actor["scope_id"]][f"{actor['base']}/{actor['id']}"] = actor
         #: candidate text (unpinned, scanner's, or a derived key) -> pinned definition ref
         self.candidates: dict[str, SourceRef] = {}
+        self.flat_art_subjects = {}
         #: legacy id -> candidate derived for a selected world 011 could not spell (see ``derive``)
         self.derived: dict[str, dict] = {}
         #: legacy id -> entity id two records of one source would share (withheld from both, by 011 or by ``derive``)
@@ -276,11 +291,23 @@ class _Mapper:
         #: appearance) built on them
         self.declined: set[tuple[str, str, str, str]] = set()
         self.declined_appearances: set[tuple[str, str]] = set()
-        self.metadata_reported: set[str] = set()
+        self.metadata_reported: set[tuple[str, tuple[str, ...]]] = set()
+        full_worlds = manifest.get("artwork_full_worlds", selection.worlds)
+        self.artwork_scopes = {native: f"world:{wid}" for wid, native in selection.worlds.items() if wid in full_worlds}
+        self.artwork_scopes.update({f"campaign:{native}": f"campaign:{cid}" for cid, native in selection.campaigns.items()})
         #: V1 path -> legacy id of every text imported verbatim (a portrayal or a campaign's own copy)
         self.imported_texts: dict[str, str] = {}
         self.refused_paths: set[str] = set()
         self.entries = {row["path"]: row for row in manifest["entries"]}
+        self.checkpoints_by_folder = defaultdict(list)
+        self.stage_tracker_folders = set()
+        for path in self.entries:
+            if "/scene-history/" in path:
+                folder, _, name = path.rpartition("/")
+                if re.fullmatch(r"[0-9a-f]{64}\.json", name):
+                    self.checkpoints_by_folder[folder].append(path)
+            if re.fullmatch(r"campaigns/[^/]+/tracker/[0-9a-f]{32}/[pr]-[0-9a-f-]+\.json", path):
+                self.stage_tracker_folders.add(path.rpartition("/")[0])
 
     def legacy(self, path: str) -> str:
         try:
@@ -312,12 +339,15 @@ class _Mapper:
 
     def skipped(self, legacy_id: str) -> bool:
         if legacy_id in self.sel.skip:
-            self.out.skipped.append(legacy_id)
+            if legacy_id not in self.out.skipped:
+                self.out.skipped.append(legacy_id)
             return True
         return False
 
     # -- selection --------------------------------------------------------------------------
     def check_selection(self) -> None:
+        from grimoire.historical_stage import stage_archive_source
+
         worlds = {row["id"]: row for row in self.m["worlds"]}
         campaigns = {row["id"] for row in self.m["campaigns"]}
         targets: set[str] = set()
@@ -352,6 +382,8 @@ class _Mapper:
             if self.cast_source(campaign_id) in targets:
                 raise ImportRefused(f"a world and a campaign cast would both use {self.cast_source(campaign_id)}",
                                     "duplicate_target")
+            if stage_archive_source(self.archive, campaign_id) in targets:
+                raise ImportRefused("A selected world would occupy a historical stage source.", "duplicate_target")
             ids.add(campaign_id)
         rows = {(kind, row["id"]): row for kind, family in (("world", "worlds"), ("campaign", "campaigns"))
                 for row in self.m[family]}
@@ -683,7 +715,7 @@ class _Mapper:
     # -- pictures --------------------------------------------------------------------------
     def pictures(self) -> None:
         from ._art_collections import map_collections
-        from ._scope_art import actor_layers, scope_placement, with_loose_files
+        from ._scope_art import actor_layers, map_outfit_library, scope_placement, with_loose_files
 
         images = self.m["images"]
         # 011 lists a sidecar in the wrong shard too, but V1 only ever reads the addressable one
@@ -708,15 +740,13 @@ class _Mapper:
         for layer in images.get("expression_layers", ()):
             owner = layer.get("owner") or {}
             if owner.get("scope") == "world" and self.sel.worlds.get(owner.get("scope_id")) in self.out.sources:
-                self.guarded(lambda path=layer["path"]: self.out.not_imported.append(
-                    {"legacy_id": self.legacy(path), "family": "expression_settings"}))
+                self.guarded(map_outfit_library, self, layer)
             elif owner.get("scope") == "campaign" and owner.get("scope_id") in selected:
                 # a campaign's expression settings are listed like a world's; what it hides or replaces
                 # is carried
-                self.guarded(lambda path=layer["path"]: self.out.not_imported.append(
-                    {"legacy_id": self.legacy(path), "family": "expression_settings"}))
+                self.guarded(map_outfit_library, self, layer, selected[owner["scope_id"]])
                 self.guarded(self.campaign_expressions, layer, images.get("expression_layers", ()), world_rows,
-                             images["placements"], objects)
+                             images["placements"], objects, blobs)
         for layer in layers:
             if layer["campaign"] in selected and layer["slot"] != "library":
                 self.guarded(self.layering, selected[layer["campaign"]], layer, world_rows, actors_by_subject,
@@ -726,11 +756,23 @@ class _Mapper:
     def placement_row(self, row: Mapping, layered: set, selected: dict, actors_by_subject: Mapping,
                       world_rows: dict, objects: Mapping, blobs: Mapping) -> None:
         owner = row["owner"]
+        flat = self.flat_art_subjects.get((owner["scope"], owner["scope_id"], owner["base"], owner["record"]))
+        if flat is not None and owner.get("version") == "default":
+            if not self.declined_placement(row, objects, blobs):
+                mapped = self.world_placement(row, flat.source, flat, objects, blobs)
+                if owner["scope"] == "world":
+                    world_rows[row["path"]] = mapped
+            return
         if owner["scope"] != "world":
             if owner["scope"] == "campaign" and owner.get("scope_id") in selected and row["path"] not in layered:
                 if self._campaign_sprite_over_world(row):
-                    # its slot is marked missing on the actors (``campaign_expressions``), never the world's
-                    self.unresolved(self.legacy_of(row), "campaign_sprite_not_carried", row["path"])
+                    return  # campaign_expressions applies hides before verified replacements
+                if row["area"] == "expression":
+                    layer = self._campaign_layer(owner) or {}
+                    outfit, name = row.get("outfit"), row.get("name")
+                    if outfit in layer.get("hidden_outfits", ()) or name in layer.get("hidden_expressions", {}).get(outfit, ()):
+                        return
+                    self.campaign_slot(row, selected[owner["scope_id"]], actors_by_subject, objects, blobs)
                 elif row["area"] == "record" and row["slot"] in ("gallery", "avatar"):
                     self.campaign_slot(row, selected[owner["scope_id"]], actors_by_subject, objects, blobs)
                 else:  # a campaign's own slot over no world art: not carried by this slice, and said so
@@ -792,15 +834,8 @@ class _Mapper:
             return None
 
     def campaign_expressions(self, layer: Mapping, layers: object, world_rows: Mapping, placements: list,
-                             objects: Mapping) -> None:
-        """A campaign expression layer over a world one, on each actor playing the world portrayal under
-        it, over each world sprite it touches: what it hides (011's ``hides``: ``<outfit>/<name>`` or a
-        whole ``<outfit>/*``) becomes a ``hide``, and a sprite it replaces with its own (``overrides``),
-        which this slice does not carry, an ``unresolved`` slot, so V2 never shows a world sprite the V1
-        campaign hid or replaced. A hide wins over a replacement. Both build on the world sprite as
-        imported, and a sprite the world never placed needs neither. 011 fills ``hides`` and
-        ``overrides`` only from a header it validated, so they are carried even from a layer it marks
-        unavailable (one not yet synchronized, say): the layer fails closed."""
+                             objects: Mapping, blobs: Mapping) -> None:
+        """Apply campaign hides and verified replacements to actors playing the reviewed world portrayal."""
         if layer.get("over") is None:
             return
         campaign = next((c for c in self.out.campaigns if c.v1_id == (layer.get("owner") or {}).get("scope_id")), None)
@@ -849,6 +884,13 @@ class _Mapper:
             for actor in campaign.actors:
                 if actor.definition.unpinned() != placing.subject:
                     continue
+                if not hide and own_row is not None and layer.get("status") == "available":
+                    if self.declined_placement(own_row, objects, blobs):
+                        continue
+                    mapped, _ = self.world_placement(own_row, f"campaign:{campaign.campaign_id}",
+                                                     actor.definition, objects, blobs, actor=actor)
+                    if mapped is not None:
+                        continue
                 if not storable(PlacementRef(actor.ref, placing.slot)):
                     self.unresolved(source, "unstorable_id", placing.slot)
                     continue
@@ -940,27 +982,46 @@ class _Mapper:
             self.unresolved(obj_legacy, "image_bytes_unavailable", "hash_mismatch")
             return None, "image_bytes_unavailable"
         try:
-            data = self.read(blob["path"])
+            data = self.out.art_capture.file(blob["path"], self.read)
         except ValueError as error:
             self.unresolved(obj_legacy, "too_large", type(error).__name__)
             return None, "too_large"
-        if _sha(data) != digest:  # the reader verified the walk's digest; this is the object's
+        if data.sha256 != digest:  # the reader verified the walk's digest; this is the object's
             self.unresolved(obj_legacy, "image_bytes_unavailable", "hash_mismatch")
             return None, "image_bytes_unavailable"
-        omitted = [name for name, present in (("description", obj.get("has_description")),
-                                               ("sources", obj.get("sources")), ("subjects", obj.get("subjects")),
-                                               ("unknown_fields", obj.get("unknown_fields"))) if present]
-        if omitted and obj_legacy not in self.metadata_reported:  # the picture imports; its metadata does not
-            self.metadata_reported.add(obj_legacy)
-            self.unresolved(obj_legacy, "image_metadata_not_carried", ", ".join(omitted))
-        ext = sniff(data)
-        if ext is None or not loose and ext != obj["ext"]:
+        formats = self.out.art_capture.formats
+        if digest not in formats:
+            formats[digest] = decoded_extension(data.read())
+        ext = formats[digest]
+        displayable = ext is not None and (loose or ext == obj["ext"])
+        original = Original(self.archive, scope, blob["path"], digest, data, ref if displayable else None)
+        self.out.originals[scope, original.path] = original
+        if not displayable:
             self.unresolved(obj_legacy, "unsupported_media")
             return None, "unsupported_media"
         provenance = {"legacy_id": obj_legacy, "v1_blob": self.legacy(blob["path"])}
         if not loose:
             provenance["v1_object"] = obj["id"]
-        self.out.pictures[ref] = Picture(ref, obj_legacy, data, provenance)
+        metadata = {}
+        metadata_scope = self.artwork_scopes.get(scope)
+        if not loose and metadata_scope:
+            from ._scope_art import project_object
+            try:
+                raw, _ = _text.load_json(self.read(obj["path"]))
+            except ValueError:
+                raw = None
+            if isinstance(raw, dict):
+                metadata = project_object(raw, metadata_scope)
+        omitted = [name for name, present in (
+            ("description", obj.get("has_description") and "description" not in metadata),
+            ("sources", obj.get("sources")), ("subjects", obj.get("subjects") and not metadata_scope),
+            ("unknown_fields", obj.get("unknown_fields")),
+        ) if present]
+        report_key = obj_legacy, tuple(omitted)
+        if omitted and report_key not in self.metadata_reported:
+            self.metadata_reported.add(report_key)
+            self.unresolved(obj_legacy, "image_metadata_not_carried", ", ".join(omitted))
+        self.out.pictures[ref] = Picture(ref, obj_legacy, data, provenance, metadata, metadata_scope)
         return ref, None
 
     def world_placement(self, row: Mapping, source: str, pinned: SourceRef, objects: Mapping,
@@ -1078,10 +1139,13 @@ class _Mapper:
                                               expression=placing.placement.expression,
                                               provenance={"legacy_id": legacy, "note": MISSING_NOTES[missing]})
                     else:
+                        provenance = {"legacy_id": legacy}
+                        if image is not None and placing.placement.role in {"avatar", "gallery"}:
+                            provenance["world_original"] = {"base": str(actor.definition), "image": str(image),
+                                                            "slot": placing.slot}
                         placement = Placement("set", placing.placement.role, own,
                                               focus=self.placement_focus(campaign_row),
-                                              expression=placing.placement.expression,
-                                              provenance={"legacy_id": legacy})
+                                              expression=placing.placement.expression, provenance=provenance)
                 except ImageModelError as error:
                     self.unresolved(legacy, "invalid_placement", str(error))
                     continue
@@ -1096,8 +1160,8 @@ class _Mapper:
             self.out.placings.append(Placing(actor.ref, placing.slot, placement, legacy, needs, actor.definition))
 
 
-def desired_state(manifest: Mapping, selection: Selection, read: Callable[[str], bytes], owner: str) -> Desired:
-    """Map a verified manifest under ``selection`` (``read`` returns verified source bytes)."""
+def map_verified(manifest: Mapping, selection: Selection, read: Callable[[str], bytes], owner: str) -> _Mapper:
+    """Map selected verified files before assigning destination-specific picture metadata heads."""
     mapper = _Mapper(manifest, selection, read, owner)
     mapper.check_selection()
     mapper.worlds()
@@ -1111,9 +1175,34 @@ def desired_state(manifest: Mapping, selection: Selection, read: Callable[[str],
     if selection.standalone:
         from ._standalone import map_standalone
         map_standalone(mapper)
-    from ._portrayal_sidecars import map_sidecars
-    map_sidecars(mapper)
+    from ._portrayal_sidecars import map_sidecars as map_portrayals
+    map_portrayals(mapper)
+    from ._instruction_sources import map_files
+    map_files(mapper)
     mapper.pictures()
+    from ._placement_metadata import map_sidecars
+    map_sidecars(mapper)
+    from ._scope_art import bundle_art_originals
+    bundle_art_originals(mapper)
+    if manifest.get("artwork_whole_library") and not selection.skip:
+        from ._scope_art import global_originals
+        global_originals(mapper)
+        if "config.md" in mapper.entries:
+            from grimoire.providers.post_images import send_limit
+            from grimoire.migrate_v1 import decode_v1_text
+            config = _text.parse_frontmatter(decode_v1_text(read("config.md")))[0]
+            if not _text.newer_format(config.get("inference_format")) and (
+                    "send_images" in config or "send_images_limit" in config):
+                mapper.out.post_image_settings = {"send_images": "on" if config.get("send_images") == "on" else "off",
+                    "send_images_limit": send_limit("on", config.get("send_images_limit", 3))}
+    return mapper
+
+
+def desired_state(manifest: Mapping, selection: Selection, read: Callable[[str], bytes], owner: str) -> Desired:
+    """Map verified files without a destination or any previously imported picture identities."""
+    from ._scope_art import map_metadata
+    mapper = map_verified(manifest, selection, read, owner)
+    map_metadata(mapper, mapper.out.pictures.values())
     return mapper.out
 
 

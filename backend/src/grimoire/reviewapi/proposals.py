@@ -41,7 +41,7 @@ class Proposal:
 
     proposal_id: str
     kind: str
-    preview: Callable[[], dict[str, bytes]]
+    preview: Callable[[], Mapping[str, bytes]]
     commit: Callable[[], dict]
     view: dict
     digest: str

@@ -32,6 +32,31 @@ def test_both_protocols_send_the_authored_correction_last_after_optional_plannin
         assert "Lengthen each vowel." not in json.dumps(body["messages"][:-1])
 
 
+def test_image_request_binds_both_the_picture_and_final_correction():
+    from dataclasses import replace
+
+    from grimoire.providers import ChatMessage, ModelRequest, ProviderEndpoint, RouteChoice, request_body
+    from grimoire.providers.post_images import PostImages
+    from grimoire.providers.request import PostImage, request_digest
+    from v1_fixture import RED
+
+    picture = PostImage("chat", "post", "image", "table")
+    prompt = (("system", "Portray Mara."), ChatMessage("user", "We can see it.", (picture,)),
+              ("system", "Lengthen each vowel."))
+    request = ModelRequest.from_generation_messages(prompt, 42)
+    provider = ProviderEndpoint("primary", "https://example.com/v1", protocol="openai_chat")
+    lowered, count = PostImages(lambda _: 1, lambda _: ("image/png", RED)).messages(
+        request, RouteChoice("primary", "model"))
+    assert count == 1
+    sent = json.loads(request_body(request, provider, "model", messages=lowered))["messages"]
+    assert sent[:-1] == lowered and sent[1]["content"][1]["type"] == "image_url"
+    assert sent[-1] == {"role": "system", "content": "Lengthen each vowel."}
+    without_picture = ModelRequest.from_generation_messages(
+        (prompt[0], replace(prompt[1], images=()), prompt[-1]), 42)
+    assert request_digest(request) != request_digest(without_picture)
+    assert request_digest(request) != request_digest(replace(request, post_history_direction="Slow down."))
+
+
 def test_an_echoed_private_direction_is_screened_before_display_or_another_actor_call(tmp_path):
     env = Env(tmp_path)
     write(env.v1, "worlds/saltmarch/characters/mara/voice_anchor.md", "A slow cadence.")

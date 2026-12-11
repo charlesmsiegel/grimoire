@@ -36,6 +36,7 @@ class Connection:
     models: tuple[str, ...]
     primary: bool
     key: Secret | None = field(repr=False)
+    vision: str = "auto"
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +134,8 @@ def _connection(source_id, meta, models, primary, keys):
         except ValueError:
             reason = "The endpoint, model or saved credential is invalid or unsafe."
         else:
-            return Connection(source_id, name, kind, ep.protocol, ep.base_url, tuple(models), primary, secret), None
+            return Connection(source_id, name, kind, ep.protocol, ep.base_url, tuple(models), primary, secret,
+                              meta.get("vision") if meta.get("vision") in ("on", "off") else "auto"), None
     return None, {"name": name, "reason": reason}
 
 

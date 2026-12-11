@@ -9,6 +9,8 @@ refusal is ``ApiRefused`` with the service's own reason. See docs/TEXT_API.md.
 
 from __future__ import annotations
 
+from grimoire.scene_responses.schemas import base_schema
+
 import base64
 import binascii
 import copy
@@ -63,6 +65,8 @@ from .steering import OPS as STEERING_OPS
 from .future_cast import OPS as CAST_OPS
 from .table import OPS as TABLE_OPS, drafts_view
 from .continuity import configure_extractor
+from .scene_instructions import OPS as INSTRUCTION_OPS
+from .response_choices import OPS as RESPONSE_OPS
 from . import recovered
 from .navcache import Basis, NavigationCache
 from .workspace import basis_of, workspace
@@ -169,13 +173,18 @@ class TextApi:
         self.quick = QuickStart(self.chats, self.runner)
         self.images = ImageLibrary(store, self.owner_handle, owner=owner)
         self.runtime = runtime
+        self.clock = clock
         self.peers = {peer: (str(host), int(port)) for peer, (host, port) in dict(peers or {}).items()}
         self.reports: dict[str, dict] = {}
         self.transfer_timeout = transfer_timeout
         self._new_image = new_id
         self._lock = threading.RLock()
+        self.response_cancels = {}  # active local provider calls, indexed by authenticated owner/chat/request
         self._ops: dict[str, Callable[[Mapping[str, object]], dict]] = {
+            **{op: partial(run, self) for op, run in RESPONSE_OPS.items()},
+            **{op: partial(run, self) for op, run in INSTRUCTION_OPS.items()},
             "history.edit_direction": partial(recovered.edit_direction, self),
+            "history.edit_stage": partial(recovered.edit_stage, self),
             "history.page": partial(recovered.page, self), "history.original": partial(recovered.original, self),
             "library": self._library, "chats": self._chats, "chats.workspace": lambda args: workspace(self, args), "open": self._open, "continue": self._continue,
             "post": self._post, "generate": self._generate, "keep": self._keep, "pass": self._pass,
@@ -211,6 +220,8 @@ class TextApi:
             args = {}
         if not isinstance(args, Mapping):
             raise ApiRefused("invalid_field", "the arguments must be a JSON object")
+        if op == "responses.cancel":  # generation holds the dispatcher lock while the provider reads
+            return self.unlocked(handler, args)
         return self.serialized(handler, args)
 
     def serialized(self, handler: Callable[[Mapping[str, object]], dict], args: Mapping[str, object]) -> dict:
@@ -232,6 +243,17 @@ class TextApi:
             if refused is None:
                 raise
             raise refused from None
+
+    def art_original(self, ref: str, scope: str, sink=None) -> bytes | int:
+        from grimoire.art_original import OriginalUnavailable, copy_original, read_original
+        from grimoire.import_v1 import ImportRefused
+        with self._lock:
+            try:
+                if sink is not None:
+                    return copy_original(self.store, ref, scope, self.owner, sink)
+                return read_original(self.store, ref, scope, self.owner)
+            except (OriginalUnavailable, ImportRefused, ValueError, KeyError, TypeError, StoreError, OSError):
+                raise ApiRefused("original_unavailable", "The original is unavailable in this scope.") from None
 
     def image(self, ref: str) -> tuple[str, bytes]:
         """A picture's media type and exact bytes (038 checks them against the blob's name)."""
@@ -374,7 +396,7 @@ class TextApi:
             history, current = found
             if current.record.owner != self.owner:
                 raise ApiRefused("not_owner", "This history belongs to another owner.")
-            if current.record.schema == recovered.RECOVERED_CHAT_SCHEMA:
+            if base_schema(current.record.schema) == recovered.RECOVERED_CHAT_SCHEMA:
                 history, identity_problem = recovered.presented_history(self.store, history, current, self.runner.scenes.turns)
                 found = history, current
                 if history.future is None or identity_problem:
@@ -382,7 +404,7 @@ class TextApi:
         try:
             scene = self.runner.open(chat)
         except SceneRefused as error:
-            if found is None or current.record.schema != recovered.RECOVERED_CHAT_SCHEMA:
+            if found is None or base_schema(current.record.schema) != recovered.RECOVERED_CHAT_SCHEMA:
                 raise
             reply = recovered.pending_scene(history, current.etag)
             reply["problems"].append({"code": error.reason, "detail": str(error)})

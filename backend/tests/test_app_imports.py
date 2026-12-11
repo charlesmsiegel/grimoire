@@ -37,6 +37,7 @@ from store_helpers import owner_handle
 from test_app import Running
 from test_reviewapi import files_of
 from textapi_fixtures import Device
+from v1_fixture import MARA
 
 JS = Path(__file__).with_name("js")
 
@@ -316,8 +317,11 @@ def test_the_import_page_finds_a_card_and_says_every_review_state(app, tmp_path)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
-@pytest.mark.parametrize("disk_full_at", ["", "before", "after"])
-def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path, monkeypatch, disk_full_at):
+@pytest.mark.parametrize(("disk_full_at", "unverified_expressions"), [
+    ("", False), ("before", False), ("after", False), ("", True),
+], ids=["ordinary", "disk-full-before", "disk-full-after", "unverified-expressions"])
+def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path, monkeypatch, disk_full_at,
+                                                              unverified_expressions):
     private = tmp_path / "profile"
     private.mkdir()
     monkeypatch.setenv("HOME", str(private))
@@ -325,6 +329,11 @@ def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path, monkey
     from grimoire.reviewapi import api as review
     monkeypatch.setattr(review, "V1_FILES_PER_PAGE", 3)
     v1 = build_two_npc_library(tmp_path / "v1")
+    (v1 / "worlds/saltmarch/characters/seraphine/voice_anchor.md").write_text("Synthetic voice note.", encoding="utf8")
+    if unverified_expressions:
+        manifest = v1 / MARA / "assets/older/expressions/manifest.json"
+        data = json.loads(manifest.read_bytes())
+        manifest.write_text(json.dumps({**data, "content_digest": "0" * 64}), encoding="utf8")
     folder = secured(tmp_path / "lib")
     with Device(folder) as device:
         if disk_full_at:
@@ -348,7 +357,8 @@ def test_the_import_page_keeps_a_v1_runs_report_after_the_write(tmp_path, monkey
                                     capture_output=True, text=True, timeout=180, check=False,
                                     env={**os.environ, "GRIMOIRE_APP": f"http://{host}:{port}", "GRIMOIRE_TOKEN": server.token,
                                          "GRIMOIRE_V1": str(v1), "GRIMOIRE_ARCHIVE": ARCHIVE,
-                                         "GRIMOIRE_DISK_FULL": disk_full_at})
+                                         "GRIMOIRE_DISK_FULL": disk_full_at,
+                                         "GRIMOIRE_UNVERIFIED_EXPRESSIONS": "1" if unverified_expressions else ""})
         finally:
             server.close()
             thread.join(10)

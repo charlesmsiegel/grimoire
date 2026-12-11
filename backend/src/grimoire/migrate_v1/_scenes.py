@@ -41,6 +41,9 @@ class Post:
     excluded: bool = False
     marker_span: tuple[int, int] = field(default=(0, 0), repr=False, compare=False)
     content_start: int = field(default=0, repr=False, compare=False)
+    response: dict = field(default_factory=dict)
+    with_stage_token: bool = False
+    stage_token: str | None = None
 
 
 def sid_grammar(sid: str) -> tuple[str, int | None]:
@@ -104,7 +107,8 @@ def parse_posts(body: str, players: list[str]) -> tuple[list[Post], str]:
         posts.append(Post(index, speaker, role,
                           bool(speaker) and speaker.startswith(SYNTHETIC_PREFIX),
                           post_id if isinstance(post_id, str) else None, content, unknown, base, sub, bool(metadata.get("excluded")),
-                          m.span(), m.end() + len(trimmed) - len(content)))
+                          m.span(), m.end() + len(trimmed) - len(content), metadata, "scene_state_token" in metadata,
+                          metadata.get("scene_state_token")))
     return posts, preamble
 
 

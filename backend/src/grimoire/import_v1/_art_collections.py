@@ -34,6 +34,68 @@ def collection_members(row: Mapping) -> list[str] | None:
     return names
 
 
+def foreign_greeting_collections(images, owns):
+    """Foreign manifests are evidence of which greeting keys exist, never selected pictures."""
+    collections = {(r["world"], r["id"]): r for r in images["collections"]}
+    valid = {}
+    for reference in images["references"]:
+        slot = reference.get("slot", {})
+        path = reference["source"]
+        if (slot.get("base") != "collection" or slot["scope"] != "world" or not owns(path)
+                or not path.startswith("worlds/") or "/greetings/" not in path
+                or path.split("/")[1] == slot["scope_id"]):
+            continue
+        row = collections.get((slot["scope_id"], slot["record"]))
+        if row is None:
+            continue
+        if row["path"] not in valid:
+            valid[row["path"]] = collection_members(row) is not None
+        if not valid[row["path"]]:
+            continue
+        name = slot["name"]
+        if name == "image":
+            positions = range(len(row["members"]))
+        else:
+            match = re.fullmatch(r"members/(0|[1-9][0-9]{0,3})", name)
+            if not match or int(match[1]) >= len(row["members"]):
+                continue
+            positions = (int(match[1]),)
+        yield path, row, positions, name == "image"
+
+
+def greeting_collection_keys(images, owns):
+    result = {}
+    for source, row, positions, cover in foreign_greeting_collections(images, owns):
+        scope = f"/api/worlds/{row['world']}"
+        collection = f"{scope}/image-collections/{row['id']}"
+        answers = result.setdefault(source, {})
+        for i in positions:
+            member = row["members"][i]
+            if member["status"] != "resolved":
+                continue
+            key = f"{collection}/members/{i}"
+            if cover and row["format"] == 1:
+                key = f"{scope}/images/{member['member']}"
+            answers.setdefault(collection + "/image" if cover else key, {})[str(i)] = key
+    return result
+
+
+def missing_member_change(placing: Placing, previous, digest, path):
+    """Recognize an older desired placement by all of its original fields, including its ordinal."""
+    def missing(reason, **evidence):
+        identity = {k: v for k, v in placing.placement.provenance.items() if k not in ("note", "v1_expected_blob")}
+        provenance = {**identity, "note": MISSING_NOTES[reason], **evidence}
+        return digest(Placement("unresolved", "gallery", provenance=provenance))
+
+    if previous in (missing("dangling_object"),
+                    missing("image_bytes_unavailable", v1_expected_blob=placing.collection_blob_sha256)):
+        return "write", path
+    if previous == missing("image_bytes_unavailable"):
+        return ("collection_original_digest_unknown",
+                f"{path}: the earlier import did not record the original blob digest; review this picture manually.")
+    return "v1_changed", path
+
+
 def map_collections(mapper, images, objects, blobs, library_slots):
     """Place the members in their world's scope. Only selected, mapped worlds can own collections."""
     for row in images.get("collections", ()):
@@ -53,6 +115,7 @@ def _map_collection(mapper, row, owner, objects, blobs, library_slots):
     for index, member in enumerate(members):
         provenance = {"legacy_id": legacy, "v1_collection": row["id"], "v1_member": member, "v1_index": index}
         needs = (owner,)
+        collection_blob = None
         image = focus = crop = note = None
         if row["format"] == 1:
             key = (row["world"], member)
@@ -74,7 +137,11 @@ def _map_collection(mapper, row, owner, objects, blobs, library_slots):
                 if reason is None:  # a declined image object or its bytes
                     continue
                 note = MISSING_NOTES[reason]
+                obj = objects.get(member)
+                if reason == "image_bytes_unavailable" and obj and obj.get("valid"):
+                    collection_blob = provenance["v1_expected_blob"] = obj["blob_sha256"]
             else:
+                collection_blob = objects[member]["blob_sha256"]
                 needs += (image,)
         if note is not None:
             provenance["note"] = note
@@ -82,4 +149,5 @@ def _map_collection(mapper, row, owner, objects, blobs, library_slots):
         else:
             placement = Placement("set", "gallery", image, focus=focus, crop=crop, provenance=provenance)
         slot = f"v1-collection.{row['id']}.{index:04}"
-        mapper.out.placings.append(Placing(owner, slot, placement, legacy, needs))
+        mapper.out.placings.append(Placing(owner, slot, placement, legacy, needs,
+                                              collection_blob_sha256=collection_blob))

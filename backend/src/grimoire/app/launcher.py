@@ -88,6 +88,13 @@ class Launcher:
             result = {**result, "ops": list(self.ops)}
         return result
 
+    def art_original(self, ref: str, scope: str, sink=None) -> bytes | int:
+        self._not_closed()
+        app = self._app
+        if app is None:
+            raise ApiRefused("no_library", "no library is open yet: set one up first")
+        return app.art_original(ref, scope, sink)
+
     def image(self, ref: str) -> tuple[str, bytes]:
         self._not_closed()
         app = self._app

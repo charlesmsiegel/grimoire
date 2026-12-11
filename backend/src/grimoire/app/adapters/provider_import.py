@@ -61,7 +61,8 @@ def preview(ctx, args, review_api):
         review_api.provider_review = pending
     return {"review_id": pending.token, "include_keys": pending.include_keys, "skipped": list(evidence.skipped),
             "connections": [{"name": c.name, "kind": c.kind, "protocol": c.protocol, "base_url": c.base_url,
-                             "models": list(c.models), "primary": c.primary, "has_key": c.key is not None}
+                             "models": list(c.models), "primary": c.primary, "has_key": c.key is not None,
+                             "vision": c.vision, "picture_wire": "supported" if c.protocol == "openai_chat" else "text_only"}
                             for c in evidence.connections]}
 
 

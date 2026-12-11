@@ -39,6 +39,30 @@ jobs:
           GRIMOIRE_TEST_SHARD: ${{ matrix.shard }}
           GRIMOIRE_REQUIRE_RELEASED_READER: ${{ matrix.shard == 'rest' && '1' || '0' }}
 
+      - name: Check response histories against the preceding integrated V2 reader
+        if: matrix.shard == 'rest'
+        env:
+          GRIMOIRE_REQUIRE_RELEASED_READER: '1'
+        run: python -m pytest backend/tests/test_variant_reader_compatibility.py -k integrated -q
+
+      - name: Compare collection and response transfer with the released 0.2.1 app
+        if: matrix.shard == 'app'
+        env:
+          V1_COMMIT: e4c4ec4abacd0beb87fc9f1cdd06e6787d5a88ce
+        run: |
+          git fetch --no-tags --depth=1 origin "$V1_COMMIT"
+          mkdir "$RUNNER_TEMP/released-src"
+          git archive "$V1_COMMIT" backend/pyproject.toml backend/src | tar -x -C "$RUNNER_TEMP/released-src"
+          python -m venv "$RUNNER_TEMP/released-python"
+          export GRIMOIRE_V021_PYTHON="$RUNNER_TEMP/released-python/bin/python"
+          "$GRIMOIRE_V021_PYTHON" -m pip install "$RUNNER_TEMP/released-src/backend"
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          export CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          test -x "$CHROMIUM"
+          python -m pytest -q backend/tests/test_v1_collection_release.py backend/tests/test_joint_focus_scope.py \
+            backend/tests/test_response_retirement.py backend/tests/test_import_v1_art_originals.py
+
   # 061's local recognizer and 083's performances: the acoustic tests run only where pocketsphinx and an ffmpeg
   # with Flite are installed (docs/SPEECH.md, docs/VOICE_CASTING.md), so this job installs both and fails if they
   # are skipped.
@@ -127,6 +151,7 @@ jobs:
           - os: windows-latest
             python: "3.11"
             shard: rest
+            timeout: 45
           - os: windows-latest
             python: "3.11"
             shard: rest-late

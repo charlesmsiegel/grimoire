@@ -86,13 +86,16 @@ def _retry_after(value: str | None) -> int | None:
     return None
 
 
+_DATA_URI = re.compile(r'''(data:[\w/\\+.-]+;base64,)[^"'\s<>)\]]+''', re.IGNORECASE)
+
+
 def _redact(text: str | None, key: Secret | None) -> str | None:
     """Redact the key from the whole text, then truncate (never the other way round)."""
     if text is None:
         return None
     if key is not None:
         text = text.replace(key.reveal(), "<redacted>")
-    return text[:DIAGNOSTIC_LIMIT]
+    return _DATA_URI.sub(r"\g<1>[elided]", text)[:DIAGNOSTIC_LIMIT]
 
 
 def _carries(key: Secret | None, text: str | None) -> bool:
@@ -104,7 +107,8 @@ def _carries(key: Secret | None, text: str | None) -> bool:
 def _sanitize(error: ProviderError, key: Secret | None) -> ProviderError:
     """Provider-chosen fields must not carry the key into ``repr`` or reports."""
     for name in ("error_code", "error_type"):
-        if _carries(key, getattr(error, name)):
+        value = getattr(error, name)
+        if _carries(key, value) or value and _DATA_URI.search(value):
             setattr(error, name, None)
     error.diagnostic = _redact(error.diagnostic, key)
     return error
@@ -169,10 +173,10 @@ class ProviderAdapter:
 
     def execute(self, meter: TurnMeter, call: PlannedCall, request: ModelRequest,
                 routes: Sequence[RouteChoice], handle: WorkerHandle, *,
-                approvals: Approvals | None = None,
+                post_images=None, approvals: Approvals | None = None,
                 on_delta: Callable[[str], None] | None = None,
                 cancel: CancelToken | None = None,
-                redo_after_delivery: bool = False) -> CallResult:
+                redo_after_delivery: bool = False, request_variants=None, before_dispatch=None) -> CallResult:
         """Run one planned call; see the module docstring and ``docs/PROVIDERS.md``."""
         if not isinstance(meter, TurnMeter):
             raise ValueError("execute needs the turn's TurnMeter")
@@ -195,12 +199,15 @@ class ProviderAdapter:
         self._meters[turn] = weakref.ref(meter)
         cancel = cancel if cancel is not None else CancelToken()
         digest = request_digest(request)
+        if request_variants is not None:
+            import hashlib
+            digest = hashlib.sha256(" ".join(request_digest(request_variants[r]) for r in routes).encode()).hexdigest()
         booked_before = len(meter.ledger.attempts)
         status: CallStatus | None = None
         remaining = meter._begin(call, digest, redo_after_delivery, len(routes))
         try:
             result = self._run(meter, call, request, routes, handle, approvals, on_delta,
-                               cancel, remaining)
+                               cancel, remaining, post_images, request_variants, before_dispatch)
             status = result.status
             return result
         finally:
@@ -213,21 +220,41 @@ class ProviderAdapter:
     def _run(self, meter: TurnMeter, call: PlannedCall, request: ModelRequest,
              routes: tuple[RouteChoice, ...], handle: WorkerHandle,
              approvals: Approvals | None, on_delta: Callable[[str], None] | None,
-             cancel: CancelToken, remaining: int) -> CallResult:
+             cancel: CancelToken, remaining: int, post_images=None, request_variants=None, before_dispatch=None) -> CallResult:
         reports: list[AttemptReport] = []
 
         def result(status: ResultStatus, **kw) -> CallResult:
             return CallResult(status, attempts=tuple(reports), **kw)
 
+        next_route = 0
+        text_retry = None
         for index in range(remaining):
-            choice = routes[min(index, len(routes) - 1)]
+            text_only = text_retry is not None
+            if text_only:
+                choice, text_retry = text_retry, None
+            else:
+                choice = routes[min(next_route, len(routes) - 1)]
+                next_route += 1
             endpoint = self._registry.get(choice.provider_id)
+            if request_variants is not None:
+                request = request_variants[choice]
             label = route_label(endpoint, choice.model)
             number = meter.next_attempt(call.call_id)
             if cancel.cancelled:
                 return result("cancelled")
-            authorized = envelope(endpoint.completions_url,
-                                  request_body(request, endpoint, choice.model))
+            if endpoint.protocol == "anthropic_messages":
+                first_turn = next((i for i, msg in enumerate(request.messages) if msg.role != "system"), None)
+                if first_turn is None or any(msg.role == "system" for msg in request.messages[first_turn:]):
+                    if index + 1 < len(routes) and index + 1 < remaining:
+                        continue
+                    return result("refused", refusal_reason="unsupported_instruction_placement")
+            messages = None
+            image_count = 0
+            if not text_only and post_images is not None and endpoint.protocol == "openai_chat" and any(m.images for m in request.messages):
+                messages, image_count = post_images.messages(request, choice)
+            body = (request_body(request, endpoint, choice.model, messages=messages) if messages is not None
+                    else request_body(request, endpoint, choice.model))
+            authorized = envelope(endpoint.completions_url, body)
             approval_id = approvals(label, number, authorized) if approvals else None
             resource = provider_resource(endpoint.provider_id)
             with self._authorize_lock:
@@ -248,6 +275,10 @@ class ProviderAdapter:
                 if not isinstance(key, Secret):
                     return result("refused", refusal_reason="bad_key")
 
+            if before_dispatch is not None:
+                if cancel.cancelled:
+                    return result("cancelled")
+                before_dispatch(choice, body)
             attempt = self._attempt(meter, call, number, label, endpoint, url, body, key,
                                     on_delta, cancel)
             reports.append(attempt.report)
@@ -262,6 +293,10 @@ class ProviderAdapter:
             if attempt.outcome == "cancelled" or cancel.cancelled:
                 return result("cancelled", error=attempt.error)
             error = attempt.error
+            if (index < remaining - 1 and image_count and error is not None
+                    and error.status in {400, 404, 413, 415, 422} and not meter.delivered(call.call_id)):
+                text_retry = choice
+                continue
             if (index == remaining - 1 or error is None
                     or not self._retryable(error.kind, meter.delivered(call.call_id))):
                 return result("failed", error=error)

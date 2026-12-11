@@ -1,3 +1,4 @@
+import { inlineDescription } from "../../shell/inline-art.js";
 // One library entry (109): #/source/<SourceRef>?tab=<tab>. A character opens as its character sheet (portrait,
 // name, what it is made of); a scenario, lorebook, location, item or any other entry opens as an entry sheet under
 // a title band. Both have the same tabs, and the tab in view is in the address, so Back and a link land on it:
@@ -56,6 +57,11 @@ export async function mount(root, ctx) {
   }
   const read = await ctx.api("sources.read", { ref: asked });
   const pinned = read.entity + "@" + read.revision;
+  if ((read.payload?.v1 || read.payload?.v1_record) && ctx.has("media.embeds") &&
+      [read.payload.description, ...(read.payload.openings || []).map(o => o?.text),
+        ...(read.payload.entries || []).map(e => e?.content)].some(text => typeof text === "string" && text.includes("!["))) {
+    read.occurrences = (await ctx.api("media.embeds", { ref: pinned })).occurrences;
+  }
   const name = read.name || read.id || read.ref;
   ctx.setTitle(read.name || read.ref);
   const library = ctx.registered("sources");
@@ -263,7 +269,8 @@ function sheetTab(ctx, page) {
   main.append(...parts.top);
   const opens = opensWith(read);
   if (opens.length) {
-    main.append(labelled(el, "Opens with", ...opens.map((text) => el("p", { class: "g-quote source-quote" }, text))));
+    main.append(labelled(el, "Opens with", ...opens.map((text, index) => el("p", { class: "g-quote source-quote" },
+      inlineField(ctx, read, "openings/" + index + "/text", text)))));
   }
   const bound = loreBound(read);
   if (read.kind === "character" && read.payload && read.payload.card) {
@@ -275,6 +282,11 @@ function sheetTab(ctx, page) {
   const pictures = read.kind === "character" ? null : entryPictures(ctx, { subject: read.entity, source: read.source, name: page.name, kind: read.kind });
   if (pictures) main.append(pictures);
   return el("div", { class: "source-sheet" }, main, aside(ctx, page));
+}
+
+function inlineField(ctx, read, field, value) {
+  const uses = read.occurrences?.filter(use => use.field === field);
+  return uses?.length ? inlineDescription(ctx, value, uses) : value;
 }
 
 // One field of what the revision composes to. A portrayal's fields say where each comes from and carry its tools.
@@ -295,7 +307,8 @@ function fieldBlock(ctx, read, item, { lede = false, editable = false } = {}) {
   const empty = item.value === null || item.value === undefined;
   const row = el("div", { class: "source-field" + (lede ? " source-field-lede" : "") }, head.childNodes.length ? head : null,
     el("div", { class: empty ? "g-muted" : lede ? "source-lede" : facet ? "source-value g-mono" : "source-value g-prose" },
-      empty ? "(nothing)" : shown(item.value)),
+      empty ? "(nothing)" : item.field === "description" && item.value === read.payload.description && read.occurrences?.length
+        ? inlineField(ctx, read, item.field, item.value) : shown(item.value)),
     read.derived && item.source && item.source !== read.ref ? el("div", { class: "g-muted" }, "From ", ui.sourceLink(item.source, item.source)) : null,
     UPSTREAM[item.upstream] ? el("div", { class: "g-muted" }, UPSTREAM[item.upstream]) : null);
   if (editable) {
@@ -376,7 +389,7 @@ function written(ctx, read) {
         el("div", { class: "g-stack source-lore" },
           el("div", { class: "g-row" }, el("span", { class: "g-mono g-muted source-keys" }, entry.keys.length ? entry.keys.join(", ") : "no keys"),
             entry.enabled ? null : ui.pill("Off"), entry.constant ? ui.pill("Always in context", { kind: "accent" }) : null),
-          el("div", { class: "source-value source-lore-text" }, entry.content || "(empty)"))))), pictured ? pictured.note : null)
+          el("div", { class: "source-value source-lore-text" }, inlineField(ctx, read, "entries/" + index + "/content", entry.content || "(empty)")))))), pictured ? pictured.note : null)
       : el("p", { class: "g-muted" }, model.locked ? "Its entries are not all plain text; the Raw tab shows them." : "No entries yet.")));
   }
   if (model.locked && read.family !== "lorebook") {

@@ -35,6 +35,7 @@ from grimoire.store import (
     StoredRecord, StoredSource, StoreError, TakenIdsUnlisted, UnsupportedFormat,
 )
 from grimoire.store.import_publication import ImportOperation, PreparedPreview
+from grimoire.store.library import CapturedPut
 from grimoire.store.media import BlobCopy
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts, blob_parts, manifest_parts
@@ -137,6 +138,9 @@ class ImageBatch:
         self._disk = _Disk(library.store)
         self._preview: dict[str, str] | None = None
         self._review_transaction = None
+        self._captured_blobs: dict[BlobCopy, CapturedPut] = {}
+        self._captured_leaves: dict[SourceRef, CapturedPut] = {}
+        self._leaf_headers: list[RecordEnvelope] = []
         self._committed = False
 
     # -- building --------------------------------------------------------------------------
@@ -174,6 +178,27 @@ class ImageBatch:
     def repair_blob(self, data: bytes) -> BlobKey:
         return self._add(("repair", data))  # type: ignore[return-value]
 
+    def add_captured_image(self, scope, image_id, captured: CapturedPut, provenance):
+        blob = captured.envelope
+        if not isinstance(blob, BlobCopy):
+            raise InvalidBatch("captured image needs a verified blob", "invalid_image")
+        info = BlobInfo(blob.sha256, "image/jpeg" if blob.ext == "jpg" else "image/" + blob.ext, blob.size)
+        ref = self._add(("prepared_image", scope, image_id, info, provenance))
+        self._captured_blobs[blob] = captured
+        return ref
+
+    def put_captured_leaf(self, captured: CapturedPut):
+        """A terminal definition in the native transaction, independent of placement resolution."""
+        if self._committed:
+            raise StoreError("this batch was already committed")
+        envelope = captured.envelope
+        if not isinstance(envelope, RecordEnvelope) or not envelope.is_definition:
+            raise InvalidBatch("captured leaf needs a definition", "invalid_definition")
+        if envelope.address in self._captured_leaves:
+            raise InvalidBatch("captured leaf was already added", "duplicate_put")
+        self._captured_leaves[envelope.address] = captured
+        self._leaf_headers.append(envelope)
+
     def place(self, subject: SourceRef | InstanceRef | OwnerRef, slot: str, placement: Placement,
               expected: str | None) -> PlacementRef:
         return self._add(("place", subject, slot, placement, expected))  # type: ignore[return-value]
@@ -210,6 +235,7 @@ class ImageBatch:
         for op in self._ops:
             if op[0] == "put":
                 puts.append((op[1], op[2]))
+        puts.extend((header, None) for header in self._leaf_headers)
         for ref, image in state.images.items():
             puts.append((AssetRecord(ref, IMAGE_SCHEMA, image_to_payload(image), owner=library.owner), None))
         for ref, placed in state.placements.items():
@@ -221,18 +247,26 @@ class ImageBatch:
     def _transaction(self, puts):  # type: ignore[no-untyped-def]
         transaction = self.library.store.transaction()
         for envelope, expected in puts:
-            transaction.put(envelope, expected)
+            if isinstance(envelope, BlobCopy):
+                transaction.put_captured(self._captured_blobs[envelope])
+            elif isinstance(envelope, RecordEnvelope) and envelope.address in self._captured_leaves:
+                captured = self._captured_leaves[envelope.address]
+                if envelope is not captured.envelope:
+                    raise InvalidBatch("record duplicates a captured leaf", "duplicate_put")
+                transaction.put_captured(captured)
+            else:
+                transaction.put(envelope, expected)
         return transaction
 
-    def preview(self, *, keep_transaction: bool = False) -> dict[str, bytes]:
+    def preview(self, *, keep_transaction: bool = False, lazy: bool = False) -> Mapping[str, bytes]:
         """The exact bytes each target will hold, keyed by logical path: what a human approves."""
         with self.library.store.read_pass():
             puts, _, _ = self._build()
             transaction = self._transaction(puts)
-            rendered = transaction.preview()
+            rendered = transaction.review_files() if lazy else transaction.preview()
             if keep_transaction:
                 self._review_transaction = transaction
-            self._preview = {path: etag(data) for path, data in rendered.items()}
+            self._preview = rendered.etags if lazy else {path: etag(data) for path, data in rendered.items()}
         return rendered
 
     def use_prepared_files(self, prepared: PreparedPreview) -> None:
@@ -240,6 +274,8 @@ class ImageBatch:
         if self._review_transaction is None:
             raise StoreError("the import batch has no reviewed transaction")
         self._review_transaction.use_prepared_files(prepared)
+        self._captured_blobs.clear()
+        self._captured_leaves.clear()
         self._ops = [("prepared_image", op[1], op[2], self._state.images[ImageRef(op[1], op[2])].blob, op[4])
                      if op[0] == "image" else op for op in self._ops]
         self._state = _State()

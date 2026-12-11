@@ -58,7 +58,8 @@ from grimoire.textapi import ApiRefused, TextApi
 from grimoire.textapi.views import fork_view, set_aside_view, turn_view
 
 from .beyond import BeyondSlots
-from .views import MAX_PROVENANCE_TEXT, image_view, placement_view, report_problems, slot_view, subject_ref
+from .inline import card_occurrences
+from .views import MAX_PROVENANCE_TEXT, expression_appearance, gallery_order, image_view, picture_metadata, placement_view, report_problems, slot_view, subject_ref
 
 #: 038's own cap on one picture's bytes (W1-W2).
 MAX_ART_BYTES = 32 * 1024 * 1024
@@ -217,6 +218,8 @@ class MediaSyncApi(BeyondSlots):
         self._lock = text._lock  # noqa: SLF001 -- the one library's writer lock, shared on purpose
         self._ops: dict[str, Callable[[Mapping[str, object]], dict]] = {
             "media.scopes": self._scopes, "media.gallery": self._gallery, "media.art": self._art,
+            "media.picture_settings": self._picture_settings, "media.save_picture_settings": self._save_picture_settings,
+            "media.originals": self._originals, "media.embeds": self._embeds,
             "media.upload": self._upload, "media.place": self._place,
             "media.shown": self._shown, "media.entries": self._entries, "media.chat": self._chat_art,
             "media.backdrop_from": self._backdrop_from,
@@ -257,6 +260,24 @@ class MediaSyncApi(BeyondSlots):
                 raise ApiRefused(type(error).__name__, str(error)) from None
 
     # -- the gallery ---------------------------------------------------------------------------------------
+    def _picture_settings(self, args):
+        from grimoire.play.picture_settings import read_settings
+        if self.text.player != self.owner:
+            raise ApiRefused("not_owner", "Only the owner can manage library picture settings.")
+        try:
+            return read_settings(self.store, self.owner)
+        except ValueError as error:
+            raise ApiRefused("invalid_settings", str(error)) from error
+
+    def _save_picture_settings(self, args):
+        from grimoire.play.picture_settings import update_settings
+        if self.text.player != self.owner:
+            raise ApiRefused("not_owner", "Only the owner can manage library picture settings.")
+        try:
+            return update_settings(self.store, self.owner, self.text.owner_handle, args)
+        except ValueError as error:
+            raise ApiRefused("invalid_settings", str(error)) from error
+
     def _campaigns(self, view) -> list[str]:  # type: ignore[no-untyped-def]
         found = {ref.campaign_id for ref in view.scopes} | {ref.campaign_id for ref in view.instances} \
             | {ref.campaign_id for ref in view.chats}
@@ -336,6 +357,10 @@ class MediaSyncApi(BeyondSlots):
                 own.append({"slot": ref.slot, "state": "unreadable", "reason": type(error).__name__, "etag": None})
                 continue
             item = {"slot": ref.slot, "state": "placed", "etag": tag, **placement_view(placement)}
+            if isinstance(subject, InstanceRef) and placement.mode == "set":
+                original = (placement.provenance or {}).get("world_original")
+                if isinstance(original, Mapping):
+                    item["world_original"] = dict(original)
             if isinstance(subject, OwnerRef) and ref.slot.startswith("v1-gallery."):
                 label = (placement.provenance or {}).get("v1_name")
                 if isinstance(label, str) and label:
@@ -367,6 +392,34 @@ class MediaSyncApi(BeyondSlots):
                 page.append({"index": index, "state": "hidden"})
         return {"scope": scope, "collection": collection, "members": page, "more": offset + limit < len(members),
                 "problems": report_problems(resolution.problems)}
+
+    def _originals(self, args: Mapping[str, object]) -> dict:
+        from grimoire.import_v1 import ImportRefused, read_receipts
+        scope = _scope(args)
+        limit = _limit(args, GALLERY_PAGE, MAX_GALLERY)
+        offset = _field(args, "offset", int, required=False, default=0)
+        if offset < 0:
+            raise ApiRefused("invalid_field", "offset must be nonnegative")
+        with self.store.read_pass():
+            facts = self.store.source_facts()
+            if scope.startswith("campaign:"):
+                if self.store.campaign_presence(scope.split(":", 1)[1]) == "absent":
+                    raise ApiRefused("invalid_field", "Campaign unavailable")
+            elif scope not in facts.prints or scope in facts.excluded:
+                raise ApiRefused("invalid_field", "Source unavailable")
+            rows = []
+            problems = []
+            for source in sorted(facts.prints):
+                if not source.startswith("import:") or source.count(":") != 1 or source in facts.excluded:
+                    continue
+                try:
+                    receipt = read_receipts(self.store, source.split(":", 1)[1])
+                except ImportRefused:
+                    problems.append("An artwork receipt could not be read.")
+                    continue
+                rows.extend(r for r in receipt.mapping.get("art_originals", ()) if r.get("scope") == scope)
+            rows.sort(key=lambda r: (r["path"], r["pin"]))
+            return {"originals": rows[offset:offset + limit], "more": len(rows) > offset + limit, "problems": problems}
 
     def _gallery(self, args: Mapping[str, object]) -> dict:
         """One scope's pictures, each with its blob, provenance and the placements of the scope's own subjects
@@ -416,7 +469,11 @@ class MediaSyncApi(BeyondSlots):
                     problem = "missing_blob"
                 elif present[1] != image.blob.size:
                     problem = "blob_size_mismatch"
-                images.append(image_view(ref, image, tag, problem, used.get(str(ref), [])))
+                row = image_view(ref, image, tag, problem, used.get(str(ref), []))
+                metadata = picture_metadata(view, ref, image)
+                if metadata is not None:
+                    row["metadata"] = metadata
+                images.append(row)
             return {"scope": scope, "images": images, "more": len(refs) > offset + limit,
                     "collections": [{"id": key, "count": len(members)} for key, members in collections.items()],
                     "subjects": [{"subject": str(subject), "name": self._name(view, subject)} for subject in subjects],
@@ -436,10 +493,22 @@ class MediaSyncApi(BeyondSlots):
         prefix = "/".join(placement_parts(PlacementRef(subject, "x"))[:-1]) + "/"
         return {path[len(prefix):].removesuffix(".json") for path in found if path.startswith(prefix)}, complete
 
-    def _art(self, args: Mapping[str, object]) -> dict:
-        return self._art_of(_subject(args))
+    def _embeds(self, args):
+        try:
+            ref = SourceRef.parse(_field(args, "ref", str))
+        except ValueError:
+            raise ApiRefused("invalid_field", "ref must be a pinned source revision") from None
+        if not ref.pinned:
+            raise ApiRefused("invalid_field", "ref must be a pinned source revision")
+        with self.store.read_pass(), self.store.cached_reads():
+            return {"ref": str(ref), "occurrences": card_occurrences(self, ref)}
 
-    def _art_of(self, subject: SourceRef | InstanceRef | OwnerRef) -> dict:
+    def _art(self, args: Mapping[str, object]) -> dict:
+        return self._art_of(_subject(args), _field(args, "outfit", str, required=False),
+                            _field(args, "expression", str, required=False),
+                            _field(args, "explicit", bool, required=False, default=False))
+
+    def _art_of(self, subject: SourceRef | InstanceRef | OwnerRef, outfit=None, expression=None, explicit=False) -> dict:
         """What ``subject`` shows in every slot, who decided it, what it placed itself (with each slot's etag for
         a compare-and-swap edit), which modes and image scopes an edit may use here, and slots in conflict."""
         with self.store.read_pass(), self.store.cached_reads():
@@ -447,6 +516,11 @@ class MediaSyncApi(BeyondSlots):
             resolution = self.images.effective_placements(subject)
             own, own_problems = self._own_placements(subject)
             conflicts, complete = self._slot_conflicts(subject)
+            originals, shelf_errors = self._world_originals(subject, view, own, resolution)
+            appearance = expression_appearance(view, subject, resolution, outfit, expression, explicit)
+            from grimoire.placement_metadata import describe_slots
+            slots = [slot_view(slot, resolution) for slot in resolution.slots]
+            describe_slots(view, self.images, resolution, slots, self.owner)
         lineage = [str(ref) for ref in resolution.lineage]
         inherits = None
         if isinstance(subject, InstanceRef):
@@ -466,11 +540,43 @@ class MediaSyncApi(BeyondSlots):
         if not complete:
             problems.append({"path": f"campaigns/{subject.campaign_id}", "code": "conflicts_unknown",  # type: ignore[union-attr]
                              "detail": "this device's sync records cannot be read: no slot is editable"})
+        if any(row.get("provenance", {}).get("legacy_id") for row in own):
+            slots.sort(key=lambda row: gallery_order(row["slot"]))
         return {"subject": str(subject), "name": self._name(view, subject), "lineage": lineage,
-                "inherits": inherits, "slots": [slot_view(slot, resolution) for slot in resolution.slots],
-                "own": own,
+                "inherits": inherits, "slots": slots, "appearance": appearance,
+                "own": own, "world_originals": originals, "world_originals_errors": shelf_errors,
                 "modes": modes, "reusable": reusable, "conflicts": sorted(conflicts), "editable": complete,
                 "problems": problems}
+
+    def _world_originals(self, subject, view, own, resolution):
+        """Tagged record-art supplemental shelf, independent of every effective slot."""
+        if not isinstance(subject, InstanceRef) or subject not in view.instances:
+            return [], []
+        base_text = view.instances[subject].envelope.derived_from
+        held_slots = {row["slot"] for row in own if row.get("mode") == "set"
+                      and row.get("role") in {"avatar", "gallery"}}
+        held = {slot.blob.sha256 for slot in resolution.slots if isinstance(slot, Shown) and slot.slot in held_slots}
+        originals = []
+        errors = []
+        for placement in own:
+            row = placement.get("world_original")
+            if not row or row.get("base") != base_text or row.get("slot") != placement["slot"]:
+                continue
+            try:
+                base = SourceRef.parse(base_text)
+                ref = ImageRef.parse(row["image"])
+                if not base.pinned or base.source != ref.scope or ref.campaign_id is not None:
+                    continue
+                image, _ = self.images.read_image(ref)
+                if self.store.blob_stat(image.blob.sha256, image.blob.ext) != ("present", image.blob.size):
+                    raise ValueError("original missing")
+            except (KeyError, OSError, StoreError, ValueError):
+                errors.append({"slot": placement["slot"], "reason": "world_original_unavailable"})
+                continue
+            if image.blob.sha256 not in held:
+                originals.append({"slot": row["slot"], "image": str(ref), "source": str(base)})
+        originals.sort(key=lambda row: gallery_order(row["slot"]))
+        return originals, errors
 
     def _derived(self, subject: SourceRef) -> bool:
         """Whether a definition's head is a 022 derived portrayal, as 038's placement check decides it (046):

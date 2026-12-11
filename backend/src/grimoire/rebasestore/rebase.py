@@ -410,7 +410,7 @@ class SourceRebase:
             # the reviewed individual, retaining the other bindings and their revisions.
             record = chat.record.detach(chat.binding, chat.role, at,
                                         actor=review.actor if chat.role == "actor" else None).attach(repinned, at)
-            puts.append((ScopeRecord(chat.ref, CHAT_SCHEMA, chat_to_payload(record), owner=chat.stored.owner,
+            puts.append((ScopeRecord(chat.ref, chat.stored.schema, chat_to_payload(record), owner=chat.stored.owner,
                                      extra=chat.stored.extra), chat.etag))
         chain = {node.ref: node.etag for node in (*review.ancestor.chain, *review.upstream.chain)}
         chain[review.ancestor.ref] = review._ancestor_etag

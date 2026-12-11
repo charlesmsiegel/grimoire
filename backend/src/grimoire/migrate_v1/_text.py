@@ -181,11 +181,17 @@ def name_key(name: str) -> str:
 # ---- Markdown image references and URLs ------------------------------------------------
 
 #: CommonMark inline image: ``![alt](destination "optional title")``.
-_IMAGE = re.compile(r"!\[[^\]\n]*\]\(\s*(?:<([^>\n]*)>|([^\s)]+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)")
+_IMAGE = re.compile(r"!\[(?P<alt>[^\]\n]*)\]\(\s*(?:<(?P<bracketed>[^>\n]*)>|(?P<plain>[^\s)]+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)")
+
+
+def image_occurrences(text: str):
+    for match in _IMAGE.finditer(text):
+        url = match["bracketed"] if match["bracketed"] is not None else match["plain"]
+        yield match.start(), match.end(), match["alt"], url
 
 
 def image_urls(text: str) -> list[str]:
-    return [m.group(1) if m.group(1) is not None else m.group(2) for m in _IMAGE.finditer(text)]
+    return [url for _, _, _, url in image_occurrences(text)]
 
 
 def redact_url(url: str) -> str:

@@ -65,9 +65,37 @@ test("a V1 import's report of what it left behind is shown after the write and r
   byText(main, "button", "Preview import")[0].click();
   const review = await until(() => main.querySelector("section.import-review"), 30000, "the preview");
   assert.ok(byText(review, "summary", "Mapped authored records").length, "the preview lists native records");
-  const warned = ["Unresolved", "Mapped authored records"].flatMap(label =>
-    byText(review, "summary", label).map(node => node.textContent));
-  assert.ok(warned.length, "the preview warns of what it cannot resolve");
+  const unverifiedExpressions = process.env.GRIMOIRE_UNVERIFIED_EXPRESSIONS === "1";
+  const unresolved = ["dangling_object"];
+  if (unverifiedExpressions) unresolved.push("expression_layer_unavailable");
+  const expectedGroups = [
+    ["Unresolved (" + unresolved.length + ")", unresolved],
+    ["Authored records with pending play behavior (2)", ["harbour-dawn.md", "the-salt-pact.md"]],
+    ["Authored records with pending artwork (1)", ["harbour-dawn.md"]]
+  ];
+  if (unverifiedExpressions) {
+    expectedGroups.push(["Not imported (1)", ["mara/assets/older/expressions/manifest.json"]]);
+  }
+  function checkReport(root, portrayalTitle) {
+    const headings = root.querySelectorAll("summary");
+    for (const [title, entries] of expectedGroups) {
+      const group = headings.find(node => node.textContent === title);
+      assert.ok(group, "the report includes " + title);
+      const rows = group.parentNode.querySelectorAll("li");
+      assert.equal(rows.length, entries.length);
+      for (const entry of entries) assert.ok(rows.some(row => row.textContent.includes(entry)), entry);
+    }
+    if (!unverifiedExpressions) {
+      assert.ok(!headings.some(node => node.textContent.startsWith("Not imported")), "no omitted files");
+    }
+    const guidance = headings.find(node => node.textContent === portrayalTitle);
+    assert.ok(guidance, "the report includes " + portrayalTitle);
+    const [anchor, extra] = guidance.parentNode.querySelectorAll("li");
+    assert.ok(anchor?.textContent.includes("seraphine/voice_anchor.md · active · "), "the imported voice anchor is active");
+    assert.equal(extra, undefined);
+    assert.ok(byText(root, "summary", "Mapped authored records").length);
+  }
+  checkReport(review, "Portrayal guidance (1)");
 
   const firstPath = review.querySelector(".import-path").textContent;
   byText(review, "button", "Next files")[0].click();
@@ -101,8 +129,7 @@ test("a V1 import's report of what it left behind is shown after the write and r
   // after the write, the run's report stays on the page, with every warning the preview gave
   const report = await until(() => byText(main, "h2", "Import report: " + archiveName + ", run 1")[0], 15000, "the report");
   const card = report.parentNode;
-  for (const text of warned) assert.ok(byText(card, "summary", text).length, "the report keeps " + text);
-  assert.ok(byText(card, "summary", "Not imported").length, "the report keeps what was not imported");
+  checkReport(card, "Portrayal guidance files (1)");
   assert.ok(!main.textContent.includes("[object"), "no value is shown as an object's name");
 
   // later, from a fresh form, the same report is read back from the receipt
@@ -114,7 +141,7 @@ test("a V1 import's report of what it left behind is shown after the write and r
   byText(main, "button", "Show the last import report")[0].click();
   const again = await until(() => byText(main, "h2", "Import report: " + archiveName + ", run 1")[0], 15000, "the kept report");
   const kept = again.parentNode;
-  for (const text of warned) assert.ok(byText(kept, "summary", text).length, "the kept report still says " + text);
+  checkReport(kept, "Portrayal guidance files (1)");
 
   byText(main, "button", "Open saved inventory")[0].click();
   await until(() => byText(main, "label", "Whole library").length, 15000, "saved inventory");

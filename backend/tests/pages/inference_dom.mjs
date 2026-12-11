@@ -47,7 +47,7 @@ const api = async (op, args) => { calls.push([op, args]);
 
 const seen = { title: null, styles: [], layout: null, refreshed: 0, sent: [] };
 // the shell's ctx: the page calls its own ops as providers.<op> and the text API's chats as is
-const context = (send, extra = {}) => ({ ui, api: send, setTitle() {}, styles() {}, layout() {}, setCrumb() {},
+const context = (send, extra = {}) => ({ ui, api: send, has: op => op === "chats" || op.startsWith("providers."), setTitle() {}, styles() {}, layout() {}, setCrumb() {},
   refreshLibrary: async () => {}, ...extra });
 const ctx = context((op, args) => { seen.sent.push(op);
   if (op !== "chats" && !op.startsWith("providers.")) throw new Error("unprefixed " + op);
@@ -89,7 +89,7 @@ const lacking = region(root, "Not available yet").textContent;
 assert.ok(lacking.includes("session budget") && !lacking.includes("presets"), lacking);
 
 // usage: only the newest request draws
-const picker = root.querySelector("select");
+const picker = root.querySelector('select[aria-label="Chat"]');
 assert.equal(picker.getAttribute("aria-label"), "Chat");
 const pick = (value) => { picker.value = value; picker.dispatchEvent({ type: "change" }); };
 pick("slow"); await tick();
@@ -147,7 +147,7 @@ for (const op of ["models", "chats", "diagnostics", "usage", "save_models"]) ass
 const sent = calls.filter((c) => c[0] === "save_models").pop()[1];
 assert.deepEqual(sent.expected, "sha256:x");
 assert.deepEqual(sent.settings, { provider_id: "local", base_url: "http://127.0.0.1:1/v1", model: "edited-model", fallbacks: ["n"],
-  max_output_tokens: 99, attempts: 2, director: 1, preparation: 1, authoring: 0, decision: 0, planning: 0, critique: 1, agendas: [], key_env: "OPENROUTER_API_KEY", max_tokens_field: "max_tokens" },
+  max_output_tokens: 99, attempts: 2, director: 1, vision: "auto", preparation: 1, authoring: 0, decision: 0, planning: 0, critique: 1, agendas: [], key_env: "OPENROUTER_API_KEY", max_tokens_field: "max_tokens" },
   "the key goes only as the name of its variable, and nothing else is added: an empty price is left out");
 assert.ok(!ops.some((op) => !["models", "chats", "diagnostics", "usage", "save_models", "check_models", "context"].includes(op)));
 assert.ok(root.querySelector("div.providers-live").textContent.startsWith("Saved."));

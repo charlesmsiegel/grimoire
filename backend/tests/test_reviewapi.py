@@ -138,9 +138,9 @@ def test_proving_scenario_a_v1_library_and_a_separate_card_are_previewed_approve
         # what the preview warned of stays readable after the write, from the receipt itself
         kept = receipts["report"]
         assert kept["run"] == 1 and kept["applied_at"] and kept["unreadable"] == []
-        for key in ("losses", "not_imported", "unresolved", "manifest_unresolved", "flags"):
+        for key in ("losses", "not_imported", "unresolved", "manifest_unresolved", "flags", "authored_play_pending"):
             assert kept[key] == proposal["report"][key], key
-        assert kept["unresolved"]["total"] and kept["not_imported"]["total"]  # the fixture leaves things behind
+        assert kept["unresolved"]["total"] and kept["authored_play_pending"]["total"]
 
         again = desk("v1.preview", scan=desk("v1.scan", source=str(v1), archive_id=ARCHIVE)["scan"])
         assert again["writes"] == 0 and again["files"] == []

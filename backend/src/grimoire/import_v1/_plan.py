@@ -10,10 +10,13 @@ Every target is decided against the library and the receipts of earlier runs of 
 Anything else at a target (a source, campaign, revision, actor, chat, picture or placement this
 archive did not write) is ``unresolved``, as is everything that depends on it. A run with nothing to
 ``write`` writes nothing at all, not even a receipt. A ``present`` target whose V1 content has
-changed since it was written is reported (``v1_changed``), never rewritten.
+changed since it was written is reported (``v1_changed``). A reviewed format-2 collection can fill
+an unchanged, receipt-owned missing slot when its exact dependency arrives.
 """
 
 from __future__ import annotations
+
+from grimoire.scene_responses.schemas import base_schema
 
 import hashlib
 import json
@@ -21,6 +24,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from functools import partial
 
 from grimoire.chats import (
     CAMPAIGN_CONTINUITY, CHAT_SCHEMA, NOT_WITNESSED, SCOPE_SCHEMA, ChatModelError, ChatRecord, Launch, NewBinding,
@@ -45,12 +49,14 @@ from grimoire.store import (
 )
 from grimoire.store.import_publication import ImportOperation, PreparedPreview, review_digest
 from grimoire.store.jsonfmt import thaw
+from grimoire.store.media import ImageBlob
 from grimoire.transcripts import TRANSCRIPT_SCHEMA
 from grimoire.recovered_history import HISTORY_PAGE_SCHEMA, RECOVERED_CHAT_SCHEMA
 from grimoire.store.layout import address_parts, manifest_parts
 from grimoire.store.replica import CanonicalRecord
 
-from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Selection, desired_state
+from ._art_collections import missing_member_change
+from ._map import MARKER, Campaign, Definition, Desired, ImportRefused, Selection, _display, image_id_of, map_verified
 from ._scene_identity import SceneClaims, identity_evidence
 from .authored_refs import updated_evidence
 from ._receipts import (
@@ -61,6 +67,8 @@ from ._receipts import (
 V1_SCENE_FORMAT = "grimoire-v0.2.1-scene"
 WRITE, PRESENT, KEPT, REMOVED = "write", "present", "kept", "removed"
 _USABLE = frozenset({WRITE, PRESENT, KEPT})
+_EDITABLE_ART = frozenset({"image-metadata", "outfit-library", "placement-metadata"})
+_REVIEWED_HEADS = _EDITABLE_ART | {"v1-overlay"}
 
 
 def receipt_source(archive_id: str) -> str:
@@ -82,6 +90,10 @@ def _digest(value: object) -> str:
     """A digest of what a target is meant to hold, independent of when it was written."""
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
     return "sha256:" + hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _placement_digest(subject, slot, placement):
+    return _digest({"subject": str(subject), "slot": slot, "placement": placement_to_payload(placement)})
 
 
 def _render(store: LibraryStore, envelope: object) -> bytes:
@@ -136,6 +148,8 @@ def _has_archive_evidence(store: LibraryStore, archive_id: str) -> bool:
                 return isinstance(origin, Mapping) and LegacyId.parse(origin.get("legacy_id")).archive_id == archive_id
             except ValueError:
                 return False
+        if kind == "chat":
+            actual = base_schema(actual)
         if kind == "transcript" and actual == HISTORY_PAGE_SCHEMA:
             try:
                 return LegacyId.parse(envelope.extra.get("v1_scene")).archive_id == archive_id
@@ -263,7 +277,11 @@ class ImportPlan:
     new_campaigns: set[str] = field(default_factory=set)
     new_actors: dict[str, set[str]] = field(default_factory=dict)
     images: list[tuple] = field(default_factory=list)
+    art_blobs: dict = field(default_factory=dict)
+    art_leaves: list = field(default_factory=list)
     places: list[tuple] = field(default_factory=list)
+    art_originals: list[dict] = field(default_factory=list)
+    verified_images: dict[ImageRef, tuple[str, int]] = field(default_factory=dict)
     puts: list[object] = field(default_factory=list)
     receipt: SourceRef | None = None
     digests: dict[str, str] = field(default_factory=dict)  # this run's writes: path -> desired digest
@@ -275,6 +293,10 @@ class ImportPlan:
     scene_claims: SceneClaims = field(init=False)
     direction_entities: dict[str, set] = field(default_factory=dict)
     direction_absences: dict[str, set] = field(default_factory=dict)
+    # None means the post previously had no exact stage.
+    stage_heads_before: dict[SourceRef, SourceRef | None] = field(default_factory=dict)
+    instruction_mapping: list[dict] = field(default_factory=list)
+    response_snapshots: dict = field(default_factory=dict)
     local_scene_state: dict[str, set[str] | None] = field(default_factory=dict)
     upgrading: set[ChatRef] = field(default_factory=set)
     transcripts: dict[object, int] = field(default_factory=dict)  # chat -> pages this run plans for it (036)
@@ -291,7 +313,8 @@ class ImportPlan:
 
     # -- deciding ---------------------------------------------------------------------------
     def _decide(self, path: str, kind: str, legacy_id: str | None, rendered: bytes | None,
-                envelope: object = None, desired: str | None = None) -> _Target:
+                envelope: object = None, desired: str | None = None,
+                changed: Callable[[str], tuple[str, str]] | None = None) -> _Target:
         prior = self.receipts.written.get(path)
         try:
             current = self.store.read_exact(path)
@@ -314,9 +337,14 @@ class ImportPlan:
         if desired is not None:
             if outcome == WRITE:
                 self.digests[path] = desired
-            elif prior is not None and self.receipts.desired.get(path, desired) != desired:
+            elif prior is not None and (previous := self.receipts.desired.get(path, desired)) != desired:
+                reason, detail = changed(previous) if outcome == PRESENT and changed else ("v1_changed", path)
+                if reason == WRITE:
+                    target.outcome = WRITE  # exact old bytes and prior desired placement both match
+                    self.digests[path] = desired
+                    return target
                 target.v1_changed = True
-                self._unresolve(legacy_id, "v1_changed", path)  # what V1 holds now is not what was imported
+                self._unresolve(legacy_id, reason, detail)
         return target
 
     def _rendered(self, path: str, kind: str, legacy_id: str | None, envelope: object) -> bytes | None:
@@ -342,9 +370,18 @@ class ImportPlan:
         if target.outcome == WRITE:
             self.puts.append(target.envelope)
 
-    def plan_records(self) -> None:
+    def plan_records(self, mapper, library: ImageLibrary) -> None:
         """Finish each dependency before using it in another record's identity or pin."""
         self.scene_claims = SceneClaims(self.receipts)
+        from ._scope_art import map_metadata
+        if self.desired.post_image_settings is not None:
+            from grimoire.play.picture_settings import SCHEMA, SOURCE
+            values = self.desired.post_image_settings
+            legacy = f"v1:{self.archive_id}:config.md"
+            settings = SourceManifest(SOURCE, self.owner, "Post image settings", extra={
+                "settings_schema": SCHEMA, **values, MARKER: {"archive_id": self.archive_id, "legacy_id": legacy}})
+            content = _render(self.store, settings)
+            self._put(self._decide(_path_of(settings), "post_image_settings", legacy, content, settings, etag(content)))
         independent = {s: info for s, info in self.desired.sources.items() if "campaign_id" not in info}
         for source, info in independent.items():
             empty = info.get("empty_plot_overlay")
@@ -353,9 +390,11 @@ class ImportPlan:
                 self.desired.definitions[empty.ref] = empty
         phase("Planning V1 sources", len(self.desired.sources), "total sources")
         self.plan_sources(independent)
+        worlds = (p for ref, p in self.desired.pictures.items() if ref.campaign_id is None)
+        map_metadata(mapper, self.plan_images(library, worlds))
         phase("Planning V1 definitions", len(self.desired.definitions), "total definitions")
         self.plan_definitions(independent)
-        overlay_sources = {ref.source for ref in self.desired.definitions if ref.kind == "v1-overlay"}
+        overlay_sources = {ref.source for ref in self.desired.definitions if ref.kind in _REVIEWED_HEADS}
         self.extend_sources({s: info for s, info in independent.items() if self.reviewed_scope or "world" not in info})
         if not self.reviewed_scope:
             self.extend_sources({s: info for s, info in independent.items() if s in overlay_sources and "world" in info},
@@ -367,17 +406,66 @@ class ImportPlan:
             taken = self.plan_campaign_scope(campaign)
             if taken is not None:
                 admitted[campaign.campaign_id] = campaign, taken
+        campaign_images = (p for ref, p in self.desired.pictures.items() if ref.campaign_id is not None)
+        map_metadata(mapper, self.plan_images(library, campaign_images))
         cast = {s: info for s, info in self.desired.sources.items() if "campaign_id" in info}
         for info in cast.values():
             if info["campaign_id"] not in admitted:
                 self._unresolve(info["legacy_id"], "campaign_not_imported", info["campaign_id"])
         self.plan_sources({s: info for s, info in cast.items() if info["campaign_id"] in admitted})
         self.plan_definitions(cast)
-        self.extend_sources(cast)
+        from ._instruction_sources import publish_files
+        publish_files(self, admitted)
         for campaign, taken in admitted.values():
             for actor in campaign.actors:
                 self._plan_actor(campaign, actor, taken)
             self._plan_chats(campaign)
+
+        stage_sources = self.plan_stages(mapper, admitted, cast)
+        self.extend_sources({**cast, **stage_sources})
+
+    def plan_stages(self, mapper, admitted, cast):
+        """Bind each stage to the actual imported chat after its original and pages are admitted."""
+        from grimoire.historical_stage import stage_archive_source
+        from ._stage_art import capture_stage
+        from ._history_publish import _historical
+        stage = {}
+        stage_sources = {}
+        for campaign, _ in admitted.values():
+            if not campaign.scenes:
+                continue
+            legacy_source = mapper.cast_source(campaign.campaign_id)
+            legacy_heads = self.source_components.get(legacy_source, {}).get("heads", {})
+            legacy_stage = any(key.startswith(("historical-stage/", "historical-stage-base/",
+                                               "historical-checkpoint/")) for key in legacy_heads)
+            source = legacy_source if legacy_stage else stage_archive_source(self.archive_id, campaign.campaign_id)
+            heads = self.source_components.get(source, {}).get("heads", {})
+            earlier = {key.split("/", 1)[1] for key in heads if key.startswith("historical-stage/")}
+            before = len(stage)
+            for scene in campaign.scenes:
+                if scene.ref not in self.scene_mapping:
+                    continue
+                target = self.targets[_path_of(scene.ref)]
+                if target.outcome not in _USABLE:
+                    continue
+                record = target.envelope if target.outcome == WRITE else self.store.read(scene.ref).record
+                current = _historical(record)
+                if current is not None and current.source == scene.history.source and record.owner == self.owner:
+                    capture_stage(mapper, campaign, scene, stage, earlier, source=source)
+            if len(stage) == before or source in cast:
+                continue
+            root = f"campaigns/{campaign.v1_id}"
+            if source == legacy_source:
+                title = _display(f"{campaign.title} cast", campaign.v1_id)
+            else:
+                root += "/scene-history"
+                title = _display(f"{campaign.title} historical stages", campaign.v1_id)
+            stage_sources[source] = {"title": title, "legacy_id": mapper.legacy(root), "links": []}
+        self.plan_sources(stage_sources)
+        self.desired.sources.update(stage_sources)
+        self.desired.definitions.update(stage)
+        self.plan_definitions({**cast, **stage_sources}, stage)
+        return stage_sources
 
     # -- sources and definitions ------------------------------------------------------------
     def _prior(self, key: str, field_name: str) -> dict[str, str]:
@@ -436,7 +524,7 @@ class ImportPlan:
         usable = {}
         external_versions = {}
         for ref in self.desired.definitions:
-            if ref.source in sources and self._usable(_path_of(ref)) and (not overlay_only or ref.kind == "v1-overlay"):
+            if ref.source in sources and self._usable(_path_of(ref)) and (not overlay_only or ref.kind in _REVIEWED_HEADS):
                 usable.setdefault(ref.source, []).append(ref)
         for source, info in sources.items():
             path = "/".join(manifest_parts(source))
@@ -465,11 +553,16 @@ class ImportPlan:
             heads, links = dict(base.heads), list(() if creating and not overlay_only else base.links)
             for ref in usable.get(source, ()):
                 key = f"{ref.kind}/{ref.entity_id}"
+                old_stage = self.stage_heads_before.get(ref)
                 if (ref.kind == "v1-overlay" and key in heads and heads[key] == prior["heads"].get(key)
-                        and self._usable(_path_of(ref))):
+                        or old_stage is not None and heads.get(key) == prior["heads"].get(key) == old_stage.revision):
                     heads[key] = prior["heads"][key] = ref.revision
                 elif key in prior["heads"] or key in heads:
-                    if heads.get(key) != ref.revision:
+                    if (ref.kind in _EDITABLE_ART and ref.revision != heads.get(key)
+                            and heads.get(key) == prior["heads"].get(key) and heads.get(key)
+                            and self._unchanged_metadata(ref.at(heads[key]))):
+                        heads[key] = prior["heads"][key] = ref.revision
+                    elif heads.get(key) != ref.revision:
                         self._unresolve(info["legacy_id"], "head_kept", key)
                 elif creating or self.targets[_path_of(ref)].outcome == WRITE:
                     heads[key] = prior["heads"][key] = ref.revision
@@ -541,13 +634,39 @@ class ImportPlan:
     def _source_usable(self, source: str) -> bool:
         return self._usable("/".join(manifest_parts(source)))
 
-    def plan_definitions(self, sources: Mapping[str, dict]) -> None:
+    def _unchanged_metadata(self, ref: SourceRef) -> bool:
+        current = self.store.check_definition(ref)
+        return isinstance(current, StoredDefinition) and self.receipts.written.get(_path_of(ref)) == current.etag
+
+    def _owned_stage_head(self, existing: StoredDefinition, desired: RecordEnvelope) -> bool:
+        """Only advance an unedited stage for this exact imported post."""
+        from grimoire.historical_stage import presentation_for_stage
+
+        old = existing.envelope
+        ref = existing.ref
+        if (old.owner != self.owner or old.extra.get("schema") != "grimoire.historical-stage.v1"
+                or self.receipts.written.get(_path_of(ref)) != existing.etag
+                or not isinstance(old.payload, Mapping)):
+            return False
+        if any(old.payload.get(field) != desired.payload[field] for field in ("chat", "source", "ordinal", "post_id")):
+            return False
+        source = self.store.check_source(ref.source)
+        key = f"{ref.kind}/{ref.entity_id}"
+        prior = self.source_components.get(ref.source, {}).get("heads", {})
+        return (not isinstance(source, str) and source.manifest.owner == self.owner
+                and source.manifest.heads.get(key) == prior.get(key) == ref.revision
+                and self.store.check_definition(presentation_for_stage(ref)) == "missing_entity")
+
+    def plan_definitions(self, sources: Mapping[str, dict], definitions=None) -> None:
+        from grimoire.historical_stage import presentation_for_stage
+
+        definitions = self.desired.definitions if definitions is None else definitions
         prior_by_entity = {}
         for path in self.receipts.written:
             prior_by_entity.setdefault(path.rpartition("/")[0], []).append(path)
         # Keep full-length ids from earlier receipts when the retained pin identifies this exact file.
         previous = self._prior("records", "ref")
-        for ref, item in tuple(self.desired.definitions.items()):
+        for ref, item in tuple(definitions.items()):
             if ref.source not in sources or item.legacy_id not in previous:
                 continue
             provenance = item.envelope_parts.get("payload", {}).get("v1_record")
@@ -561,7 +680,7 @@ class ImportPlan:
                 self.desired.definitions[item.ref] = item
         occupied = {}
         absent_verdict = {}
-        for ref, item in sorted(self.desired.definitions.items(), key=lambda pair: str(pair[0])):
+        for ref, item in sorted(definitions.items(), key=lambda pair: str(pair[0])):
             if ref.source not in sources:
                 continue
             if not self._source_usable(ref.source):
@@ -572,7 +691,7 @@ class ImportPlan:
             entity = path.rsplit("/", 1)[0] + "/"
             earlier = sorted(p for p in prior_by_entity.get(entity[:-1], ()) if p != path)
             authored = "v1_record" in item.envelope_parts.get("payload", {})
-            overlay = ref.kind == "v1-overlay"
+            overlay = ref.kind in _REVIEWED_HEADS
             if (authored or overlay) and not self.store.definition_fits(ref):
                 self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
                 self._unresolve(item.legacy_id, "destination_path_limit", path)
@@ -597,7 +716,9 @@ class ImportPlan:
                     self.targets.setdefault(old, _Target(old, "definition", item.legacy_id, REMOVED))
                 self._unresolve(item.legacy_id, "entity_removed", earlier[-1])
                 continue
-            if path not in self.receipts.written:
+            stage_head = None
+            stage_addition = False
+            if path not in self.receipts.written or ref.kind == "historical-stage":
                 # For an unused id, resolution depends only on admission of the source. Verify
                 # it once under the enclosing read pass; the transaction rechecks id uniqueness.
                 if authored:
@@ -608,7 +729,14 @@ class ImportPlan:
                     existing = self.store.check_definition(ref.unpinned())
                 owned_overlay = (ref.kind == "v1-overlay" and isinstance(existing, StoredDefinition)
                                  and self.receipts.written.get(_path_of(existing.ref)) == existing.etag)
-                if isinstance(existing, StoredDefinition) and existing.ref != ref and not owned_overlay:
+                known_metadata = (ref.kind in _EDITABLE_ART and earlier
+                                  and isinstance(existing, StoredDefinition)
+                                  and existing.envelope.extra.get("schema") == f"grimoire.{ref.kind}.v1")
+                if (ref.kind == "historical-stage" and isinstance(existing, StoredDefinition)
+                        and existing.ref != ref and self._owned_stage_head(existing, envelope)):
+                    stage_head = existing
+                if (isinstance(existing, StoredDefinition) and existing.ref != ref
+                        and not (known_metadata or owned_overlay or stage_head is not None)):
                     # another revision would leave the entity with two and no head: load() drops it
                     self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
                     self._unresolve(item.legacy_id, "entity_has_revision", str(existing.ref))
@@ -618,10 +746,24 @@ class ImportPlan:
                     self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
                     self._unresolve(item.legacy_id, "entity_unavailable", existing)
                     continue
+                stage_addition = ref.kind == "historical-stage" and existing in ("missing_entity", "missing_revision")
+                if stage_addition:
+                    presentation = presentation_for_stage(ref)
+                    if self.store.check_definition(presentation) != "missing_entity":
+                        self.targets[path] = _Target(path, "definition", item.legacy_id, "conflict")
+                        self._unresolve(item.legacy_id, "historical_presentation_kept", str(presentation))
+                        continue
             rendered = self._rendered(path, "definition", item.legacy_id, envelope)
             if rendered is None:
                 continue
-            self._put(self._decide(path, "definition", item.legacy_id, rendered, envelope, etag(rendered)))
+            target = self._decide(path, "definition", item.legacy_id, rendered, envelope, etag(rendered))
+            self._put(target)
+            if stage_head is not None and target.outcome in (WRITE, PRESENT):
+                self.stage_heads_before[ref] = stage_head.ref
+                old_path = _path_of(stage_head.ref)
+                self.targets.setdefault(old_path, _Target(old_path, "definition", item.legacy_id, PRESENT, stage_head.etag))
+            elif stage_addition and target.outcome == WRITE:
+                self.stage_heads_before[ref] = None
 
     def _any_present(self, paths: Iterable[str], legacy_id: str) -> bool:
         """Whether any of ``paths`` still holds a record (an unreadable one counts as present)."""
@@ -927,44 +1069,147 @@ class ImportPlan:
                     else self._usable(_path_of(ScopeRef(need.campaign_id))))
         if isinstance(need, ImageRef):
             target = self.targets.get(_path_of(need))
-            return target is not None and target.outcome in (WRITE, PRESENT) and not target.v1_changed
+            return need in self.verified_images and target.outcome in (WRITE, PRESENT) and not target.v1_changed
         if isinstance(need, (SourceRef, InstanceRef)):
             return self._usable(_path_of(need))
         return id(need) in self._placed  # an earlier placement this one adjusts
 
-    def plan_pictures(self, library: ImageLibrary) -> None:
-        for ref, picture in self.desired.pictures.items():
+    def _other_encoding(self, library, image, blob):
+        """A repair may coexist with an independently kept, edited or removed image."""
+        recorded = self.receipts.desired.get(_path_of(image))
+        desired = _digest({"sha256": blob, "provenance": self.desired.pictures[image].provenance})
+        if recorded is not None and recorded != desired:
+            return True
+        try:
+            held, _ = library.read_image(image)
+        except (ValueError, StoreError, OSError):
+            return False  # the ordinary planner handles missing, deleted or unreadable records
+        return held.blob.sha256 != blob
+
+    def _held_encoding(self, library, ref, expected, checked_blobs):
+        """Read the native image and verify its actual content-addressed bytes once per blob."""
+        try:
+            held, tag = library.read_image(ref)
+            blob = held.blob
+            if (blob.sha256, blob.size) != expected:
+                return None
+            if blob not in checked_blobs:
+                checked_blobs[blob] = len(self.store.read_blob(blob.sha256, blob.ext)) == blob.size
+            return tag if checked_blobs[blob] else None
+        except (ValueError, StoreError, OSError):
+            return None
+
+    def select_collection_images(self, library: ImageLibrary) -> None:
+        """Select a verified encoding for every new or recoverable format-2 member."""
+        reconsidered = {}
+        qualified_images = {}
+        encoding_refs = {}
+        for placing in self.desired.placings:
+            image, blob = placing.placement.image, placing.collection_blob_sha256
+            if not image or not blob:
+                continue
+            path = _path_of(PlacementRef(placing.subject, placing.slot))
+            previous = self.receipts.desired.get(path)
+            digest = partial(_placement_digest, placing.subject, placing.slot)
+            if previous == digest(placing.placement):
+                continue  # this ordinary binding already belongs to the owner
+            picture = self.desired.pictures[image]
+            # The exact file identity is independent of which collection encounters it first.
+            identity = json.dumps([image.scope, picture.legacy_id, blob], separators=(",", ":"))
+            original = ImageRef(image.scope, image_id_of(identity))
+            long_ref = ImageRef(image.scope, f"{image.image_id}-{blob}")
+            if _path_of(long_ref) in self.receipts.written or (
+                    previous is not None and previous == digest(replace(placing.placement, image=long_ref))):
+                original = long_ref  # retain existing bindings from before compact image IDs
+            qualified = replace(placing.placement, image=original)
+            already_qualified = previous == digest(qualified)
+            if already_qualified:
+                placing.placement = qualified
+            # A new position must be free. An existing hole must still have the bytes the
+            # receipt recorded and permit this exact semantic transition.
+            try:
+                current = self.store.read_exact(path)
+            except (ValueError, StoreError, OSError):
+                allowed = False
+            else:
+                written = self.receipts.written.get(path)
+                if current is None:
+                    allowed = written is None and previous is None
+                else:
+                    allowed = etag(current) == written and (
+                        already_qualified or missing_member_change(placing, previous, digest, path)[0] == WRITE)
+
+            candidate = None
+            if allowed:
+                if already_qualified or _path_of(original) in self.receipts.written:
+                    candidate = original
+                else:
+                    if image not in encoding_refs:
+                        encoding_refs[image] = original if self._other_encoding(library, image, blob) else image
+                    candidate = encoding_refs[image]
+            if candidate == image:
+                continue
+            reconsidered[image] = blob
+            placing.needs = tuple(need for need in placing.needs if need != image)
+            if candidate is not None:
+                self.desired.pictures.setdefault(original, replace(picture, ref=original))
+                qualified_images[image] = original
+                placing.placement = qualified
+                placing.needs += (original,)
+        if reconsidered:
+            used = {need for placing in self.desired.placings for need in placing.needs if isinstance(need, ImageRef)}
+            for ref in reconsidered.keys() - used:
+                del self.desired.pictures[ref]
+            for original in self.desired.originals.values():
+                ref = original.image
+                if ref in qualified_images and original.sha256 == reconsidered[ref]:
+                    original.image = qualified_images[ref]
+
+    def plan_images(self, library: ImageLibrary, pictures):
+        """Yield only images whose exact reviewed file is durable or admitted by the native batch."""
+        probe = None
+        checked_blobs = {}
+        for picture in pictures:
+            ref = picture.ref
             scope_ok = (self._source_usable(ref.scope) if ref.campaign_id is None
                         else self._usable(_path_of(ScopeRef(ref.campaign_id))))
             if not scope_ok:
                 self._unresolve(picture.legacy_id, "image_scope_not_imported", ref.scope)
                 continue
             path = _path_of(ref)
-            desired = _digest({"sha256": hashlib.sha256(picture.data).hexdigest(), "provenance": picture.provenance})
+            digest = picture.data.sha256
+            expected = digest, picture.data.size
+            desired = _digest({"sha256": digest, "provenance": picture.provenance})
             target = self._decide(path, "image", picture.legacy_id, None, None, desired)
-            if target.outcome == "conflict":  # an image object we did not write: the same picture is fine
+            if target.outcome == WRITE:
+                if probe is None:
+                    probe = self._batch_of()
                 try:
-                    image, found = library.read_image(ref)
-                except (StoreError, ValueError, OSError):
+                    if digest not in self.art_blobs:
+                        blob = ImageBlob(picture.data.read())
+                        self.art_blobs[digest] = self._capture_file(blob)
+                    captured = self.art_blobs[digest]
+                    probe.add_captured_image(ref.scope, ref.image_id, captured, picture.provenance)
+                except (ValueError, StoreError) as error:
+                    target.outcome = "conflict"
+                    self.digests.pop(path, None)
+                    self._unresolve(picture.legacy_id, "image_unavailable", f"{path}: {error}")
                     continue
-                if image.blob.sha256 == hashlib.sha256(picture.data).hexdigest():
+                self.images.append((ref.scope, ref.image_id, captured, picture.provenance))
+            else:
+                found = self._held_encoding(library, ref, expected, checked_blobs)
+                if found is None:
+                    if target.outcome in (PRESENT, KEPT) and not target.v1_changed:
+                        self._unresolve(picture.legacy_id, "image_unavailable", path)
+                    continue
+                if target.outcome == "conflict":
                     target.outcome, target.etag = PRESENT, found
                     self.unresolved.pop()
-                continue
-            if target.outcome == WRITE:
-                self.images.append((ref.scope, ref.image_id, picture.data, picture.provenance, target))
-        # each image and placement is validated as it would be committed, so none can fail later
-        staged, self.images = self.images, []
+            self.verified_images[ref] = expected
+            yield picture
+
+    def plan_placements(self) -> None:
         probe = self._batch_of()
-        for scope, image_id, data, provenance, target in staged:
-            try:
-                probe.add_image(scope, image_id, data, provenance)
-            except (ValueError, StoreError) as error:  # e.g. a damaged blob already in the library
-                target.outcome = "conflict"
-                self.digests.pop(target.path, None)
-                self._unresolve(target.legacy_id, "image_unavailable", f"{target.path}: {error}")
-                continue
-            self.images.append((scope, image_id, data, provenance))
         for placing in self.desired.placings:
             if not all(self._need_ok(need) for need in placing.needs):
                 self._unresolve(placing.legacy_id, "placement_needs_not_imported", f"{placing.subject} {placing.slot}")
@@ -975,22 +1220,23 @@ class ImportPlan:
                 # actor to another, whose art it must not hide or replace
                 self._unresolve(placing.legacy_id, "actor_changed_in_v2", f"{placing.subject} {placing.slot}")
                 continue
-            desired = _digest({"subject": str(placing.subject), "slot": placing.slot,
-                               "placement": placement_to_payload(placing.placement)})
-            target = self._decide(_path_of(PlacementRef(placing.subject, placing.slot)), "placement",
-                                  placing.legacy_id, None, None, desired)
+            path = _path_of(PlacementRef(placing.subject, placing.slot))
+            digest = partial(_placement_digest, placing.subject, placing.slot)
+            changed = (partial(missing_member_change, placing, digest=digest, path=path)
+                       if placing.collection_blob_sha256 is not None else None)
+            target = self._decide(path, "placement", placing.legacy_id, None, None, digest(placing.placement), changed)
             if target.outcome == "conflict":
                 target.outcome = KEPT  # someone else's art choice in this slot wins; nothing is written
                 self.unresolved.pop()
             if target.outcome == WRITE:
                 try:
-                    probe.place(placing.subject, placing.slot, placing.placement, None)
+                    probe.place(placing.subject, placing.slot, placing.placement, target.etag)
                 except (ValueError, StoreError) as error:  # e.g. an adjust whose inherited art changed meanwhile
                     target.outcome = "conflict"
                     self.digests.pop(target.path, None)
                     self._unresolve(placing.legacy_id, "invalid_placement", f"{target.path}: {error}")
                     continue
-                self.places.append((placing.subject, placing.slot, placing.placement))
+                self.places.append((placing.subject, placing.slot, placing.placement, target.etag))
             if target.outcome in (WRITE, PRESENT) and not target.v1_changed:
                 self._placed.add(id(placing))
         self._probe = probe
@@ -1002,13 +1248,64 @@ class ImportPlan:
             expected = (self.source_expected.get(_path_of(envelope)) if isinstance(envelope, SourceManifest)
                         else self.history_expected.get(_path_of(envelope.address)))
             batch.put(envelope, expected)  # type: ignore[arg-type]
-        for scope, image_id, data, provenance in self.images:
-            batch.add_image(scope, image_id, data, provenance)
-        for subject, slot, placement in self.places:
-            batch.place(subject, slot, placement, None)
+        for scope, image_id, captured, provenance in self.images:
+            batch.add_captured_image(scope, image_id, captured, provenance)
+        for leaf in self.art_leaves:
+            batch.put_captured_leaf(leaf)
+        for subject, slot, placement, expected in self.places:
+            batch.place(subject, slot, placement, expected)
         for envelope, expected in receipt:
             batch.put(envelope, expected)  # type: ignore[arg-type]
         return batch
+
+    def _capture_file(self, envelope):
+        return self.store.transaction().capture_immutable(
+            envelope, lambda data: self.desired.art_capture.save(data).read)
+
+    def plan_art_originals(self):
+        archived = receipt_source(self.archive_id)
+        available = set()
+        for original in self.desired.originals.values():
+            # Whole-library originals follow the scoped candidates. Reuse their custody only
+            # after the image (or the opaque pages) is actually available in that scope.
+            content = original.path, original.sha256
+            if original.scope == archived and content in available:
+                continue
+            if original.image is not None:
+                if self.verified_images.get(original.image) != (original.sha256, original.data.size):
+                    continue
+            elif original.scope.startswith("campaign:"):
+                if not self._usable(_path_of(ScopeRef(original.scope.split(":", 1)[1]))):
+                    continue
+            elif original.scope != receipt_source(self.archive_id) and not self._source_usable(original.scope):
+                continue
+            legacy = f"v1:{self.archive_id}:{original.path}"
+            targets = []
+            for page in original.records(self.owner):
+                path = _path_of(page.address)
+                rendered = self._rendered(path, "art_original", legacy, page)
+                if rendered is None:
+                    break
+                digest = etag(rendered)
+                target = self._decide(path, "art_original", legacy, rendered, desired=digest)
+                captured = self._capture_file(page) if target.outcome == WRITE else None
+                targets.append((target, captured))
+                if target.outcome != WRITE and not (target.outcome == PRESENT
+                        and target.etag == digest and path in self.receipts.written):
+                    break
+            else:
+                for _, captured in targets:
+                    if captured is not None:
+                        self.art_leaves.append(captured)
+                        self._probe.put_captured_leaf(captured)
+                self.art_originals.append(original.row())
+                available.add(content)
+                continue
+            for target, _ in targets:
+                if target.outcome == WRITE:
+                    self.targets.pop(target.path, None)
+                    self.digests.pop(target.path, None)
+            self._unresolve(legacy, "art_original_unavailable")
 
     def _mapping(self) -> dict:
         from ._portrayal_sidecars import review_files
@@ -1042,10 +1339,29 @@ class ImportPlan:
         placements = [{"legacy_id": p.legacy_id, "ref": str(PlacementRef(p.subject, p.slot)),
                        "mode": p.placement.mode} for p in desired.placings
                       if usable(_path_of(PlacementRef(p.subject, p.slot))) and id(p) in self._placed]
+        mapping = {"sources": sources, "definitions": definitions, "records": records,
+                   "campaigns": campaigns, "actors": actors, "scenes": scenes,
+                   "images": images, "placements": placements}
         sidecars = review_files(self)
-        return {**({"portrayal_sidecars": sidecars} if sidecars else {}),
-                "sources": sources, "definitions": definitions, "records": records, "campaigns": campaigns, "actors": actors, "scenes": scenes,
-                "images": images, "placements": placements}
+        if sidecars:
+            mapping["portrayal_sidecars"] = sidecars
+        if self.instruction_mapping:
+            mapping["instruction_sources"] = self.instruction_mapping
+        metadata = [{"ref": str(ref), "scope": picture.metadata_scope, "legacy_id": picture.legacy_id,
+                     "metadata": picture.metadata,
+                     **({"definition": str(picture.metadata_ref)} if picture.metadata_ref
+                        and usable(_path_of(picture.metadata_ref)) else {})}
+                    for ref, picture in desired.pictures.items()
+                    if picture.metadata and ref in self.verified_images]
+        if desired.post_image_settings is not None:
+            from grimoire.play.picture_settings import SOURCE
+            status = self.targets["/".join(manifest_parts(SOURCE))].outcome
+            mapping["post_image_settings"] = [{"scope": SOURCE, **desired.post_image_settings, "outcome": status}]
+        if self.art_originals:
+            mapping["art_originals"] = self.art_originals
+        if metadata:
+            mapping["picture_metadata"] = metadata
+        return mapping
 
     def _record_overlay_reviews(self) -> bool:
         """A reviewed replacement that could not become the head invalidates older play evidence."""
@@ -1091,6 +1407,8 @@ class ImportPlan:
             "flags": self.desired.flags, "manifest_unresolved": list(manifest.get("unresolved", ())),
             "losses": [pending_consumers(loss) for loss in manifest.get("losses", ())],
         }
+        from ._instruction_report import reconcile_losses
+        resolved_losses = reconcile_losses(self, self._review)
         if self.source_origin:
             self._review["source_origin"] = self.source_origin
         if self.source_components or "source_components" in self.receipts.report:
@@ -1129,6 +1447,8 @@ class ImportPlan:
                 coverage_changed = True
         if self.source_components:
             self._review["source_components"] = self.source_components
+        coverage_changed = coverage_changed or any((r.get("path"), r.get("what")) in resolved_losses
+                               for r in self.receipts.report.get("losses", ()))
         if self.reviewed_scope:
             scope = self.reviewed_scope
             self._review.update(reviewed_scope=scope, source_components=self.source_components,
@@ -1164,18 +1484,26 @@ class ImportPlan:
                                       "run": self.receipts.run + 1, "applied_at": self.at}
         if history:
             self._review["scope_history"] = history
-        if not writes and not coverage_changed:
+        # A pin identifies original source bytes. A later review can locate the same file
+        # at a qualified image, even when every native record is already present.
+        originals = {row["pin"]: row for row in self.receipts.mapping.get("art_originals", ())}
+        originals_changed = any(originals.get(row["pin"]) != row for row in self.art_originals)
+        if not writes and not coverage_changed and not originals_changed:
             self._preview = {}
             return
-        rendered = (self._probe or self._batch_of()).preview()  # type: ignore[attr-defined]
+        rendered = (self._probe or self._batch_of()).preview(lazy=True)
         written = dict(self.receipts.written)
-        written.update({path: etag(rendered[path]) for path in writes})
+        written.update({path: rendered.etags[path] for path in writes})
         desired = {**self.receipts.desired, **{path: self.digests[path] for path in writes if path in self.digests}}
         mapping = {key: list(rows) for key, rows in self.receipts.mapping.items()}
         for key, rows in self._review["mapping"].items():
             if key == "portrayal_sidecars":
                 prior_sidecars.update((file_key(row), row) for row in rows)
                 mapping[key] = list(prior_sidecars.values())
+                continue
+            if key == "art_originals":
+                originals.update((row["pin"], row) for row in rows)
+                mapping[key] = list(originals.values())
                 continue
             have = {json.dumps(row, sort_keys=True) for row in mapping.setdefault(key, [])}
             mapping[key].extend(row for row in rows if json.dumps(row, sort_keys=True) not in have)
@@ -1197,16 +1525,16 @@ class ImportPlan:
                 raise unavailable()
         self._batch = self._batch_of([(manifest_envelope, self.receipts.manifest_etag),
                                       *((record, None) for record in records)])
-        self._preview = self._batch.preview(keep_transaction=True)
+        self._preview = self._batch.preview(lazy=True, keep_transaction=True)
 
     # -- the public face -------------------------------------------------------------------------
     def review(self) -> dict:
         """What this import maps, writes and leaves out, JSON-ready: the plan a human reviews."""
         return json.loads(json.dumps(self._review))
 
-    def preview(self) -> dict[str, bytes]:
-        """The exact bytes of every target the apply writes, keyed by path: what a human approves."""
-        return dict(self._preview)
+    def preview(self) -> Mapping[str, bytes]:
+        """Open the exact review contents one path at a time, including before private preparation."""
+        return self._preview
 
     def prepare_review(self, progress: Callable[[int], None]) -> PreparedPreview:
         """Move the rendered preview to private storage while retaining the plan's destination checks."""
@@ -1221,7 +1549,11 @@ class ImportPlan:
         self._preview = prepared
         self._probe = None
         self.images.clear()
+        self.art_blobs.clear()
+        self.art_leaves.clear()
         self.desired.pictures.clear()
+        self.desired.originals.clear()
+        self.desired.art_capture.release()
         return prepared
 
     def apply(self, approvals: Mapping[str, str] | None = None, *,
@@ -1299,6 +1631,13 @@ class ImportPlan:
             for source, keys in self.direction_absences.items():
                 if keys.intersection(store.source_entities(source)):
                     raise StaleWrite([(source, "a historical direction changed since the plan")])
+            if self.stage_heads_before:
+                from grimoire.historical_stage import presentation_for_stage
+                with store.read_pass():
+                    for ref in self.stage_heads_before:
+                        presentation = presentation_for_stage(ref)
+                        if store.check_definition(presentation) != "missing_entity":
+                            raise StaleWrite([(_path_of(ref), "historical presentation changed since the plan")])
             current_scene_state = {}
             for chat in self.upgrading:
                 if local_state(store, chat, current_scene_state):
@@ -1309,6 +1648,13 @@ class ImportPlan:
                 beyond += [str(ref) for ref in found.records if ref.seq > count]
                 if beyond:
                     raise StaleWrite([(path, "transcript page changed since the plan") for path in sorted(beyond)])
+            if self.verified_images:
+                library = ImageLibrary(store, self.handle, owner=self.owner)
+                checked_blobs = {}
+                for ref, expected in self.verified_images.items():
+                    if self.targets[_path_of(ref)].outcome != WRITE and (
+                            self._held_encoding(library, ref, expected, checked_blobs) is None):
+                        raise StaleWrite([(_path_of(ref), "reviewed image bytes are no longer available")])
             phase("Committing V1 transaction", len(self._preview), "staged paths")
             etags = prepared.etags if prepared is not None else {p: etag(b) for p, b in self._preview.items()}
             digest = review_digest(etags)
@@ -1357,14 +1703,18 @@ def plan_import(store: LibraryStore, source, manifest: Mapping, *, handle: objec
         def guard():
             return catalog.check_origin(manifest["archive_id"], src, key)
         guard()
-        return plan_verified(store, manifest, verified.read, chosen, handle=handle, owner=owner, clock=clock,
-                             source_origin=origin(src, key), guard=guard)
+        selected_manifest = {**manifest, "artwork_whole_library": selection is None}
+        return plan_verified(store, selected_manifest, verified.read, chosen, handle=handle, owner=owner, clock=clock,
+                             source_origin=origin(src, key), guard=guard, instruction_origin=(src, key))
 
 
 def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, reviewed_scope=None,
-                  source_origin=None, guard=None, scope_evidence=None, expected_receipts=None):
+                  source_origin=None, guard=None, scope_evidence=None, expected_receipts=None, instruction_origin=None):
     phase("Mapping verified V1 records")
-    desired = desired_state(manifest, chosen, read, owner)
+    mapper = map_verified(manifest, chosen, read, owner)
+    desired = mapper.out
+    from ._instruction_closure import extend
+    extend(desired, manifest, read, *(instruction_origin or (None, None)))
     at = (clock or _now)()
     archive = manifest["archive_id"]
     with store.read_pass(), _no_unstorable():
@@ -1382,10 +1732,13 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
         plan = ImportPlan(store, handle, owner, at, archive, manifest["source_fingerprint"], chosen, desired,
                           receipts, reviewed_scope, source_origin, guard, scope_evidence or {})
         plan.source_components = thaw(receipts.report.get("source_components", {}))
-        plan.plan_records()
-        phase("Planning V1 images", len(desired.pictures), "total images")
-        plan.plan_pictures(ImageLibrary(store, handle, owner=owner))
+        library = ImageLibrary(store, handle, owner=owner)
+        plan.select_collection_images(library)
+        plan.plan_records(mapper, library)
+        phase("Planning V1 images and placements", len(desired.placings), "total placements")
+        plan.plan_placements()
         phase("Staging V1 paths for review")
+        plan.plan_art_originals()
         plan.finish(manifest)
         phase("V1 paths staged for review", len(plan._preview), "paths")
     return plan

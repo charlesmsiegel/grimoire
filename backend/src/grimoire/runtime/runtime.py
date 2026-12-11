@@ -282,11 +282,13 @@ class GenerationRuntime:
         self._approvals = approvals
         self._max_output_tokens = max_output_tokens
         self._temperature = temperature
+        self.reads_post_images = lambda route: False
         # Per meter: two meters on one plan share call ids, and a finished turn's outcomes go with it.
         self._decided: weakref.WeakKeyDictionary[TurnMeter, dict[CallId, DecisionOutcome]] = \
             weakref.WeakKeyDictionary()
 
-    def _request(self, messages: tuple[tuple[str, str], ...], max_output_tokens: int | None = None) -> ModelRequest:
+    def _request(self, messages: tuple[ChatMessage | tuple[str, str], ...],
+                 max_output_tokens: int | None = None) -> ModelRequest:
         return ModelRequest.from_generation_messages(messages, max_output_tokens or self._max_output_tokens,
                                                      temperature=self._temperature)
 
@@ -309,6 +311,33 @@ class GenerationRuntime:
             raise GenerationError("critique_mismatch", "The approved voice check changed.")
         request = self._request(messages, min(320, self._max_output_tokens))
         return self._adapter.execute(meter, call, request, self._routes[:1], self._handle, approvals=self._approvals)
+
+    def prepare_frozen(self, build, pictures=None):
+        """Resolve and freeze each configured serving attempt, including its protocol-specific tail."""
+        prepared = {}
+        modes = {}
+        retained = None
+        for route in self._routes:
+            endpoint = self._adapter._registry.get(route.provider_id)
+            messages, mode = build(route.model, endpoint.assistant_prefill)
+            request = self._request(messages)
+            if pictures is not None:
+                from dataclasses import replace
+                from grimoire.providers.request import compose_images
+                if retained is not None:
+                    request = replace(request, messages=tuple(replace(m, images=tuple(
+                        r for r in m.images if (r.chat, r.post, r.image, r.audience) in retained)) for m in request.messages))
+                request = compose_images(request, pictures.budget(route))
+                if retained is None:
+                    retained = {(r.chat, r.post, r.image, r.audience) for m in request.messages for r in m.images}
+            prepared[route] = request
+            modes[route] = mode
+        return prepared, modes
+
+    def send_frozen(self, meter, call, prepared, dispatch, pictures=None, *, cancel=None):
+        """Use the same per-attempt authorization, credentials, billing and fallback as fresh calls."""
+        return self._adapter.execute(meter, call, prepared[self._routes[0]], self._routes, self._handle,
+                                     approvals=self._approvals, request_variants=prepared, before_dispatch=dispatch, post_images=pictures, cancel=cancel)
 
     def decide(self, meter: TurnMeter, call: PlannedCall, brief: NpcBrief, *, controls: Iterable[ControlAssignment],
                token: FenceToken | None = None, cancel: CancelToken | None = None) -> DecisionOutcome:
@@ -425,7 +454,7 @@ class GenerationRuntime:
                  director: DirectorBrief | None = None, token: FenceToken | None = None,
                  cancel: CancelToken | None = None, scene_voices: Iterable[ResolvedVoice] = (),
                  hears: Callable[[InstanceRef | None, InstanceRef | None], bool] | None = None,
-                 modes: Mapping[InstanceRef, ContributionMode] | None = None) -> TurnOutcome:
+                 modes: Mapping[InstanceRef, ContributionMode] | None = None, picture_reader=None) -> TurnOutcome:
         """Issue every planned call in order; see the module docstring and docs/GENERATION.md.
 
         Refused before any call: a ``decision`` call ``decide`` has not run on ``meter``
@@ -506,8 +535,14 @@ class GenerationRuntime:
                 # No on_delta: nothing is shown before acceptance, and a consumer would block retries.
                 try:
                     request = self._request(messages)
+                    options = {}
+                    if picture_reader and any(line.pictures for line in brief.heard):
+                        reader = picture_reader(listener)
+                        request = reader.prepare(request, brief.heard, self._routes[0])
+                        if any(message.images for message in request.messages):
+                            options["post_images"] = reader
                     result = self._adapter.execute(meter, call, request, self._routes,
-                                                   self._handle, approvals=self._approvals, cancel=cancel)
+                                                   self._handle, approvals=self._approvals, cancel=cancel, **options)
                 except Exception as error:  # an approvals callback or adapter bug: keep the lines so far
                     outcomes.append(CallOutcome(call.call_id, "failed", type(error).__name__))
                     return ended("halted")

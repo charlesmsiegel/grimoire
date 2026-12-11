@@ -259,6 +259,7 @@ class Catalog:
             description["scope_digest"] = digest(encoded([description, sorted(observed.items())]))
             plan = plan_verified(self.store, projected, snap.read, scope.selection, handle=handle, owner=owner,
                                  clock=self.clock, reviewed_scope=description, source_origin=origin(src, b["source_key"]),
+                                 instruction_origin=(src, b["source_key"]),
                                  expected_receipts=(receipts.manifest_etag, receipts.head_etag),
                                  scope_evidence=scope.coverage(observed),
                                  guard=lambda: self._approve(archive_id, generation))

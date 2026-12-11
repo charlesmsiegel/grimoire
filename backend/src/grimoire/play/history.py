@@ -27,7 +27,7 @@ def chat_history(store: LibraryStore, chat: ChatRef, record, snapshot
     pages (a link, a look-alike folder) makes this chat's own pages unreadable too, but a chat with no pages
     is only told about it (``transcripts``): it has no history to lose.
     """
-    pages, problems, recovered = _history_pages(store, chat)
+    pages, problems, recovered = _history_pages(store, chat, "prompt")
     if not pages:
         return (ImportedHistory(frozenset(), (), (), 0) if recovered and not problems else None), problems
     names = _imported_names(snapshot, record)
@@ -38,7 +38,7 @@ def chat_transcript(store: LibraryStore, chat: ChatRef, record, snapshot
                     ) -> tuple[tuple[tuple[str, str], ...] | None, list[tuple[str, str]]]:
     """The whole imported history as the table saw it (``imported_table``), unwindowed and unclipped, for a
     reader that shows it (044); ``None`` exactly when ``chat_history`` gives none, with the same problems."""
-    pages, problems = history_pages(store, chat)
+    pages, problems, _ = _history_pages(store, chat, "display")
     if not pages:
         return None, problems
     names = _imported_names(snapshot, record)
@@ -52,10 +52,10 @@ def history_pages(store: LibraryStore, chat: ChatRef) -> tuple[list, list[tuple[
     return pages, problems
 
 
-def _history_pages(store, chat):
+def _history_pages(store, chat, phase="stored"):
     try:
         with store.read_pass():
-            projected = story_pages(store, chat)
+            projected = story_pages(store, chat, phase)
         if projected is not None:
             return projected, [], True
     except (StoreError, ValueError) as error:

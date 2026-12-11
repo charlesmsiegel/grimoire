@@ -11,6 +11,7 @@ import { authoredPanel } from "./authored.js";
 import { dossiersPanel } from "./dossiers.js";
 import { effectDetails, weighed } from "./shown.js";
 import { itemHref, itemId, served as inboxServed } from "../inbox/feed.js";
+import { scopeEditor } from "../chat/scoped-instructions.js";
 import { coverBand } from "../art/covers.js";
 
 const AUDIENCES = [{ value: "table", label: "Table view" }, { value: "director", label: "Director view" }];
@@ -81,6 +82,7 @@ export async function showHub(root, ctx, campaign, asked, audience) {
     chats.length ? el("span", { class: "g-muted" }, count(chats.length, "chat") + " in this campaign") : null,
     el("nav", { class: "g-chips", "aria-label": "This campaign's chats" }, chips));
   root.append(el("div", { class: "g-stack campaign-top" }, cover, nav));
+  if (audience === "director" && ctx.has("instructions.scope_read")) root.append(scopeEditor(ctx, {campaign, level:"campaign_default"}, "Campaign default prompt"));
   if (!listing.complete) root.append(ui.notice("Only the most recent chats are listed."));
   const authored = found && ctx.has("campaign.authored_records");
   if (authored && audience === "director") root.append(authoredPanel(ctx, campaign));

@@ -18,8 +18,10 @@ CHUNK_BYTES = 48 * 1024
 
 
 def is_attachment_kind(source: str, kind: str) -> bool:
-    return (source.startswith("import:") and
-            (kind in {"scene-file", "scene-file-chunk"} or (source.endswith(":history") and kind == "v1-direction")))
+    stage_attachment = kind in {"historical-stage", "historical-stage-base", "historical-checkpoint", "stage-presentation"}
+    return (stage_attachment and source.startswith(("view:", "cast:")) or source.startswith("import:") and
+            (kind in {"scene-file", "scene-file-chunk", "instruction-file", "response-state"} or (source.endswith(":history") and kind == "v1-direction")
+             or (":i-" in source and kind == "direction")))
 
 
 class OriginalUnavailable(ValueError):
@@ -37,6 +39,11 @@ def original_records(ref: ChatRef, source: HistorySource, data: bytes, owner: st
     if type(data) is not bytes or len(data) != source.size or hashlib.sha256(data).hexdigest() != source.sha256:
         raise ValueError("original bytes differ from the reviewed V1 scene")
     index = source.original_ref(ref)
+    return file_records(index, {"chat": str(ref), "source": asdict(source)}, ORIGINAL_SCHEMA, data, owner)
+
+
+def file_records(index: SourceRef, metadata: dict, schema: str, data: bytes, owner: str) -> tuple[RecordEnvelope, ...]:
+    """Bounded immutable chunks and their owner-authenticated index for either kind of V1 source file."""
     pages: list[RecordEnvelope] = []
     descriptors = []
     for offset in range(0, max(1, len(data)), CHUNK_BYTES):
@@ -47,8 +54,8 @@ def original_records(ref: ChatRef, source: HistorySource, data: bytes, owner: st
         descriptors.append({"ref": str(chunk.address), "etag": etag(render(record_document(chunk, None))),
                             "size": len(part), "sha256": hashlib.sha256(part).hexdigest()})
         pages.append(chunk)
-    root = RecordEnvelope(index, {"chat": str(ref), "source": asdict(source), "chunks": descriptors}, owner=owner,
-                          extra={"schema": ORIGINAL_SCHEMA})
+    root = RecordEnvelope(index, {**metadata, "chunks": descriptors}, owner=owner,
+                          extra={"schema": schema})
     render(record_document(root, None))
     return (*pages, root)
 
@@ -80,8 +87,11 @@ def descriptors(index: SourceRef, payload: Mapping, ref: ChatRef, source: Histor
         raise OriginalUnavailable("invalid original source metadata") from error
     if claimed != source:
         raise OriginalUnavailable("the source attachment differs from the historical record")
-    descriptors = payload["chunks"]
-    if not isinstance(descriptors, tuple) or not descriptors or len(descriptors) > max(1, source.size):
+    return chunk_descriptors(index, payload["chunks"], source.size)
+
+
+def chunk_descriptors(index: SourceRef, descriptors: object, size: int) -> tuple:
+    if not isinstance(descriptors, tuple) or not descriptors or len(descriptors) > max(1, size):
         raise OriginalUnavailable("the original has no valid list of chunks")
     length = 0
     for seq, item in enumerate(descriptors, 1):
@@ -89,10 +99,10 @@ def descriptors(index: SourceRef, payload: Mapping, ref: ChatRef, source: Histor
                 or item["ref"] != str(_chunk_ref(index, seq)) or not is_etag(item["etag"])
                 or type(item["sha256"]) is not str or not is_etag("sha256:" + item["sha256"])
                 or type(item["size"]) is not int or not 0 <= item["size"] <= CHUNK_BYTES
-                or (not item["size"] and (source.size or len(descriptors) != 1))):
+                or (not item["size"] and (size or len(descriptors) != 1))):
             raise OriginalUnavailable("invalid or out-of-order source chunk")
         length += item["size"]
-    if length != source.size:
+    if length != size:
         raise OriginalUnavailable("the source chunks have the wrong total size")
     return descriptors
 
