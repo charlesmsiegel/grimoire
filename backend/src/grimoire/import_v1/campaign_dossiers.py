@@ -30,7 +30,10 @@ def _roster(store, owner, campaign, evidence, bases=("characters/",)):
     for row in receipts.mapping.get("actors", ()):
         if row.get("legacy_id") != ledger or not row.get("v1_ref", "").startswith(bases):
             continue
-        ref = InstanceRef.parse(row["ref"])
+        try:
+            ref = InstanceRef.parse(row["ref"])
+        except (KeyError, TypeError, ValueError):
+            continue  # One unusable row must not hide the rest of the roster.
         if ref.campaign_id == campaign:
             rows[ref] = None if ref in rows else row
     ambiguous = paired_instances(store.campaign_instances(campaign))

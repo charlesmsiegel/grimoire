@@ -507,7 +507,8 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
               context_chars: int = CONTEXT_CHARS, voice_chars: int = DEFAULT_MAX_CHARS,
               context: ContextPack | None = None, snapshot: EffectiveSnapshot | None = None,
               intention: Choice | None = None, guidance: SpeakerGuidance | None = None,
-              standing: Instructions | None = None, carried_state: str = "") -> NpcBrief:
+              standing: Instructions | None = None, carried_state: str = "",
+              carried_state_source: str = "") -> NpcBrief:
     """Build one NPC's sealed brief from its own view; ``secrets`` has no default on purpose.
 
     ``view`` must carry the actor's own ``ActorKnowledge`` (``no_knowledge``/``foreign_knowledge``
@@ -620,9 +621,10 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
             raise GenerationError("foreign_guidance", "Portrayal guidance belongs to another speaker or revision")
         if any(leaks(text, hidden, own) for text in (*guidance.sections, guidance.correction)):
             raise GenerationError("guidance_leak", "The portrayal guidance discloses a hidden fact")
-    if carried_state and leaks(carried_state, hidden, own) is None:
+    if carried_state and not any(leaks(text, hidden, own) for text in (carried_state, carried_state_source)):
         # The actor's own standing state rides with its portrayal sections; one that states a fact hidden
-        # from this actor is left out instead of failing the turn.
+        # from this actor is left out instead of failing the turn. ``carried_state_source`` is the same
+        # state before clipping, so a cut through a secret's spelling cannot carry part of it past the screen.
         guidance = (SpeakerGuidance(actor, voice.actor_revision, (carried_state,)) if guidance is None
                     else replace(guidance, sections=(*guidance.sections, carried_state)))
     cast = frozenset(ref.instance_id for ref in intention.scene) if intention is not None else None
@@ -679,7 +681,7 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
                    lore: LorePack | None = None, snapshot: EffectiveSnapshot | None = None,
                    direction: str | None = None, directory: Sequence[str] = (),
                    private_dossiers: Sequence[str] = (), standing: Instructions | None = None,
-                   states: Sequence[str] = (), fit_states=None) -> DirectorBrief:
+                   states: Sequence[tuple[str, str]] = (), fit_states=None) -> DirectorBrief:
     """The scene-level reply's sealed brief: authored scenario text, lore and table-visible lines only.
 
     The player characters are derived here from ``controls``, never passed in: every ``present``
@@ -761,7 +763,9 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
     if any(leaks(line, tuple(hidden), (scenario, *common, *table)) for line in directory):
         raise GenerationError("directory_leak", "The off-scene directory contains a hidden fact.")
     # On-stage characters' standing state: an entry that states a hidden fact is dropped, never fatal.
-    kept = [entry for entry in states if leaks(entry, tuple(hidden), (scenario, *common, *table)) is None]
+    # Each state is ``(entry, unclipped source)``: both are screened, only the entry is sent.
+    kept = [entry for entry, source in states
+            if not any(leaks(text, tuple(hidden), (scenario, *common, *table)) for text in (entry, source))]
     if kept and fit_states is not None and (block := fit_states(kept)):
         directory = (*directory, block)
     return DirectorBrief(campaign_id, frozenset(players), "\n\n".join(parts), heard, tuple(hidden),

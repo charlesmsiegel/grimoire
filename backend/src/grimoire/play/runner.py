@@ -979,7 +979,8 @@ class SceneRunner:
         from grimoire.import_v1.portrayal_sidecars import speaker_sections
         kwargs["guidance"] = speaker_sections(self.store, self.handle, self.owner, scene, snap, actor, voice,
                                               render(heard), built.pack, self.portrayal_policy)
-        kwargs["carried_state"] = self._carried_state(scene, actor, built.pack, kwargs["guidance"])
+        kwargs["carried_state"], kwargs["carried_state_source"] = self._carried_state(
+            scene, actor, built.pack, kwargs["guidance"])
         brief = npc_brief(view, voice, **kwargs)
         agenda = self._agendas.get(actor)
         choice = None
@@ -1003,9 +1004,9 @@ class SceneRunner:
         from grimoire.context.model import estimate_tokens
         from grimoire.import_v1.play_state import speaker_state
 
-        text = speaker_state(self.store, self.owner, scene, actor)
+        text, source = speaker_state(self.store, self.owner, scene, actor)
         used = pack.tokens + sum(estimate_tokens(section) for section in (guidance.sections if guidance else ()))
-        return text if text and estimate_tokens(text) <= pack.budget.max_tokens - used else ""
+        return (text, source) if text and estimate_tokens(text) <= pack.budget.max_tokens - used else ("", "")
 
     def _dossier(self, actor, as_of, knowledge):
         """053: the NPC's consolidated ``PLAY_COLLECTION`` memory, or ``None`` without a memory library."""

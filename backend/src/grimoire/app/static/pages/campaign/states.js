@@ -15,6 +15,7 @@ export function statesPanel(ctx, campaign) {
   async function open(actor) {
     const turn = ++request;
     const selection = { ...args, actor };
+    editor.replaceChildren();  // the previous character's Save must not outlive the selection
     let view;
     try {
       view = await ctx.api("chronicle.campaign_state", selection);
@@ -30,7 +31,8 @@ export function statesPanel(ctx, campaign) {
     use.checked = view.use_in_play;
     const status = el("span", { role: "status" });
     const save = ctx.ui.button("Save state", () => ctx.act(async () => {
-      save.disabled = true;
+      const inputs = [current.text, knows.text, suspects.text, use, save];
+      for (const input of inputs) input.disabled = true;
       try {
         view = await ctx.api("chronicle.save_campaign_state", { ...selection, expected: view.etag,
           current_state: current.text.value, knows: knows.text.value, suspects: suspects.text.value,
@@ -39,7 +41,7 @@ export function statesPanel(ctx, campaign) {
         knows.text.value = view.knows;
         suspects.text.value = view.suspects;
         status.textContent = "Saved";
-      } finally { save.disabled = false; }
+      } finally { for (const input of inputs) input.disabled = false; }
     }));
     const note = view.kind === "pcs"
       ? "A player character's state is kept for you and is never sent to a model."

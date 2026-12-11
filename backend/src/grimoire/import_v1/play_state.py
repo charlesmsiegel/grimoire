@@ -218,22 +218,40 @@ def _play_sections(store, owner, scene, actor, evidence):
     return (name, sections) if sections.use_in_play and not sections.blank else None
 
 
+def _source(sections):
+    """Everything the stored state says, unclipped, for the hidden-fact screen."""
+    return "\n".join((sections.current_state, sections.knows, sections.suspects))
+
+
+def _marked_suspicion(sections):
+    """V1 keeps a ``## Suspects`` line inside the other sections when the body did not open with a header."""
+    return any(_header(line) == "suspects" for text in (sections.current_state, sections.knows)
+               for line in text.splitlines())
+
+
 def speaker_state(store, owner, scene, actor):
+    """``(rendered section, unclipped source)`` for this speaker's own call, or two empty strings."""
     with store.read_pass():
         found = _play_sections(store, owner, scene, actor, FieldEvidence(store))
-    return render_speaker(found[1]) if found else ""
+    return (render_speaker(found[1]), _source(found[1])) if found else ("", "")
 
 
 def director_states(store, owner, scene):
-    """Entries for the on-stage director-controlled NPCs. Suspicions only when nobody else is on stage."""
+    """``(entry, unclipped source)`` for each on-stage director-controlled NPC.
+
+    Suspicions are included only when nobody else is on stage. Beside a player, a state whose other sections
+    carry a ``## Suspects`` line of their own is withheld whole: its suspicion cannot be told apart.
+    """
     suspicions = all(scene.controller(actor) == DIRECTOR for actor in scene.on_stage)
     entries = []
     with store.read_pass():
         evidence = FieldEvidence(store)
         for actor in scene.on_stage:
             found = _play_sections(store, owner, scene, actor, evidence)
-            if found and (entry := render_director(scene.names.get(actor) or found[0], found[1], suspicions=suspicions)):
-                entries.append(entry)
+            if not found or (not suspicions and _marked_suspicion(found[1])):
+                continue
+            if entry := render_director(scene.names.get(actor) or found[0], found[1], suspicions=suspicions):
+                entries.append((entry, _source(found[1])))
     return tuple(entries)
 
 

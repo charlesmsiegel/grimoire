@@ -40,6 +40,10 @@ def library(tmp_path, **extra):
     return root
 
 
+def entries(store, owner, scene):
+    return tuple(entry for entry, _ in director_states(store, owner, scene))
+
+
 def prompts(device):
     return ["\n".join(m["content"] for m in json.loads(send.body)["messages"])
             for send in device.table.harness.transport.sends]
@@ -106,10 +110,10 @@ def test_switching_a_state_off_or_breaking_it_leaves_the_sibling(tmp_path):
     with Device(root, [say("Four."), say("Night.")]) as device:
         store, owner = device.api.store, device.api.owner
         scene = device.api.runner.open(V1_CHAT)
-        assert speaker_state(store, owner, scene, MARA) == ""
-        assert speaker_state(store, owner, scene, WINIFRED) == ""  # a player's actor, and a PC file
-        assert "quay lamps" in speaker_state(store, owner, scene, SERAPHINE)
-        assert director_states(store, owner, scene) == ("Seraphine: Seraphine trims the quay lamps.",)
+        assert speaker_state(store, owner, scene, MARA) == ("", "")
+        assert speaker_state(store, owner, scene, WINIFRED) == ("", "")  # a player's actor, and a PC file
+        assert "quay lamps" in speaker_state(store, owner, scene, SERAPHINE)[0]
+        assert entries(store, owner, scene) == ("Seraphine: Seraphine trims the quay lamps.",)
         # Damage Seraphine's stored original: her section disappears, nothing else fails.
         sera = AppApi(device.api).call("chronicle.campaign_state", {**ARGS, "actor": str(SERAPHINE)})
         assert sera["original"]
@@ -121,8 +125,8 @@ def test_switching_a_state_off_or_breaking_it_leaves_the_sibling(tmp_path):
         root.joinpath(*definition_parts(chunk)).write_bytes(b"corrupt")
         listed = {r["actor"]: r["status"] for r in AppApi(device.api).call("chronicle.campaign_states", ARGS)["characters"]}
         assert listed[str(SERAPHINE)].startswith("unavailable") and listed[str(MARA)] == "ok"
-        assert speaker_state(store, owner, scene, SERAPHINE) == ""
-        assert director_states(store, owner, scene) == ()
+        assert speaker_state(store, owner, scene, SERAPHINE) == ("", "")
+        assert entries(store, owner, scene) == ()
 
 
 def test_a_tight_pack_drops_the_whole_speaker_block(tmp_path):
@@ -133,7 +137,8 @@ def test_a_tight_pack_drops_the_whole_speaker_block(tmp_path):
         device.api.runner.budget = Budget(24)
         device("post", chat=chat, text="Who is watching?")
         device("generate", chat=chat)
-        assert all("carried from earlier scenes" not in p for p in prompts(device))
+        sent = prompts(device)
+        assert len(sent) == 2 and all("carried from earlier scenes" not in p for p in sent)
 
 
 def test_rendering_and_fitting_rules():
@@ -159,7 +164,9 @@ def test_director_brief_drops_an_entry_that_states_a_hidden_fact():
 
     controls = (ControlAssignment("c", "mara", DIRECTOR),)
     secrets = (SecretFact("vault", ("the vault code is nine",)),)
-    states = ("Mara: waits.", "Sera: knows the vault code is nine.")
+    long = "x" * 40
+    states = (("Mara: waits.", "waits."), ("Sera: knows the vault code is nine.", "knows the vault code is nine."),
+              ("Odo: the vault code is…", "the vault code is nine, " + long))  # clipped inside the secret's spelling
     brief = director_brief("A quiet quay.", campaign_id="c", present=["mara"], controls=controls, names={"mara": "Mara"},
                            secrets=secrets, states=states, fit_states=lambda kept: "Character state:\n" + "\n".join(kept))
     assert brief.directory == ("Character state:\nMara: waits.",)
@@ -187,18 +194,48 @@ def test_current_control_decides_who_reads_a_state(tmp_path):
 
         # Nobody but the director on stage: V1's full disclosure, and an imported PC file still reaches no call.
         alone = replace(scene, controls=controls(winifred=DIRECTOR, mara=DIRECTOR, seraphine=DIRECTOR))
-        entries = director_states(store, owner, alone)
-        assert entries[0] == ("Mara: Mara keeps the south gate.\n  Knows: The tide ledger is forged.\n"
+        found = entries(store, owner, alone)
+        assert found[0] == ("Mara: Mara keeps the south gate.\n  Knows: The tide ledger is forged.\n"
                               "  Suspects: A rival wants the harbour seal.")
-        assert len(entries) == 2 and speaker_state(store, owner, alone, WINIFRED) == ""
+        assert len(found) == 2 and speaker_state(store, owner, alone, WINIFRED) == ("", "")
         # The same Mara handed to a player: her state leaves both calls and suspicions leave the director's.
         handed = replace(scene, controls=controls(winifred=DIRECTOR, mara=human, seraphine=DIRECTOR))
-        assert speaker_state(store, owner, handed, MARA) == ""
-        assert director_states(store, owner, handed) == ("Seraphine: Seraphine trims the quay lamps.",)
+        assert speaker_state(store, owner, handed, MARA) == ("", "")
+        assert entries(store, owner, handed) == ("Seraphine: Seraphine trims the quay lamps.",)
         # Unresolved control counts as a player being present and never as director control.
         unresolved = replace(scene, controls=controls(winifred=DIRECTOR, seraphine=DIRECTOR))
-        assert speaker_state(store, owner, unresolved, MARA) == ""
-        assert director_states(store, owner, unresolved) == ("Seraphine: Seraphine trims the quay lamps.",)
+        assert speaker_state(store, owner, unresolved, MARA) == ("", "")
+        assert entries(store, owner, unresolved) == ("Seraphine: Seraphine trims the quay lamps.",)
         # Off stage: nothing.
         away = replace(scene, cast=tuple(a for a in scene.cast if a != MARA), stage=None)
-        assert speaker_state(store, owner, away, MARA) == ""
+        assert speaker_state(store, owner, away, MARA) == ("", "")
+
+
+def test_the_unclipped_state_is_what_the_hidden_fact_screen_reads():
+    from grimoire.generation.brief import leaks
+    from grimoire.voice.fragment import SecretFact
+
+    secret = (SecretFact("vault", ("the vault code is nine",)),)
+    sections = Sections("y" * 1480 + " the vault code is nine")
+    shown = render_speaker(sections)
+    assert leaks(shown, secret, ()) is None  # the cut removed the end of the spelling from what would be sent
+    assert leaks(sections.current_state, secret, ()) == "vault"  # which is why the source is screened too
+
+
+def test_a_suspicion_written_inside_unstructured_prose_is_withheld_beside_a_player(tmp_path):
+    from dataclasses import replace
+
+    from grimoire.core import DIRECTOR
+    from grimoire.core.model import ControlAssignment
+
+    root = library(tmp_path, **{CAMPAIGN + "/characters/mara/state.md":
+                                "Mara waits.\n\n## Suspects\nThe harbour master took the seal.\n"})
+    with Device(root) as device:
+        store, owner = device.api.store, device.api.owner
+        device("continue", chat=str(V1_CHAT))
+        scene = device.api.runner.open(V1_CHAT)
+        assert "harbour master" in speaker_state(store, owner, scene, MARA)[0]  # her own call still has all of it
+        assert entries(store, owner, scene) == ("Seraphine: Seraphine trims the quay lamps.",)
+        alone = replace(scene, controls=tuple(ControlAssignment(CAMPAIGN_ID, name, DIRECTOR)
+                                              for name in ("winifred", "mara", "seraphine")))
+        assert "harbour master" in entries(store, owner, alone)[0]
