@@ -18,7 +18,7 @@ from grimoire.textapi.errors import ApiRefused
 from ._map import MARKER
 
 FIELD_FILES = {"tagline": "tagline.md", "voice_anchor": "voice_anchor.md", "voice_drift": "voice_drift.md",
-               "dossier": "dossier.md"}
+               "dossier": "dossier.md", "state": "state.md"}
 CHUNK_BYTES = 96 * 1024
 SCHEMA = "grimoire.portrayal-field/1"
 ORIGINAL_SCHEMA = "grimoire.portrayal-original/1"
@@ -74,6 +74,12 @@ class Setting:
 
     @classmethod
     def read(cls, field, raw, authored):
+        if field == "state":  # Structured edits belong to play_state; this is only the original's body.
+            try:
+                text = (raw or b"").decode("utf-8")
+            except UnicodeDecodeError:
+                return cls(malformed=True)
+            return cls(parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))[1].strip())
         if isinstance(authored, str):  # Native tagline.
             return cls(authored)
         if isinstance(authored, Mapping):
@@ -315,7 +321,7 @@ def stage_drift(store, tx, owner, ref, campaign, *, note, fingerprint):
 
 
 def guidance(store, handle, owner, ref, field, campaign=None, *, edit=None, evidence=None, history=False, instance=None):
-    if field not in FIELD_FILES or (field == "dossier" and instance is None):
+    if field not in FIELD_FILES or field == "state" or (field == "dossier" and instance is None):
         raise ApiRefused("invalid_field", "Choose a supported portrayal field.")
     if field == "voice_drift" and (not campaign or edit is not None):
         raise ApiRefused("review_required", "Review voice drift from the campaign scene.")

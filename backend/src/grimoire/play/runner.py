@@ -979,6 +979,8 @@ class SceneRunner:
         from grimoire.import_v1.portrayal_sidecars import speaker_sections
         kwargs["guidance"] = speaker_sections(self.store, self.handle, self.owner, scene, snap, actor, voice,
                                               render(heard), built.pack, self.portrayal_policy)
+        kwargs["carried_state"], kwargs["carried_state_source"] = self._carried_state(
+            scene, actor, built.pack, kwargs["guidance"])
         brief = npc_brief(view, voice, **kwargs)
         agenda = self._agendas.get(actor)
         choice = None
@@ -993,9 +995,27 @@ class SceneRunner:
             brief = npc_brief(view, voice, **kwargs, intention=choice)
         if brief.standing:
             from grimoire.generation.brief import npc_messages
-            npc_messages(brief)  # preflight the complete audible prompt before reserving provider work
+            try:
+                npc_messages(brief)  # preflight the complete audible prompt before reserving provider work
+            except GenerationError as error:
+                # The carried state is optional: leave it out before letting it cost the turn.
+                if error.reason != "budget_too_small" or not kwargs["carried_state"]:
+                    raise
+                kwargs["carried_state"] = kwargs["carried_state_source"] = ""
+                brief = npc_brief(view, voice, **kwargs, intention=choice)
+                npc_messages(brief)
         return dict(brief=brief, pack=built.pack, choice=choice, view=view, voice=voice,
                     kwargs=kwargs, knowledge=knowledge, agenda=agenda)
+
+    def _carried_state(self, scene, actor, pack, guidance):
+        """This speaker's own imported standing state, when the pack still has room for all of it."""
+        from grimoire.context.model import estimate_tokens
+        from grimoire.import_v1.play_state import speaker_state
+
+        text, source = speaker_state(self.store, self.owner, scene, actor)
+        used = pack.tokens + sum(estimate_tokens(section) for section in (
+            (*guidance.sections, guidance.correction) if guidance else ()) if section)
+        return (text, source) if text and estimate_tokens(text) <= pack.budget.max_tokens - used else ("", "")
 
     def _dossier(self, actor, as_of, knowledge):
         """053: the NPC's consolidated ``PLAY_COLLECTION`` memory, or ``None`` without a memory library."""
@@ -1139,14 +1159,29 @@ class SceneRunner:
         here = [a.instance_id for a in scene.on_stage]  # 041: a cast member off stage is not in the scene's present
         from grimoire.import_v1.portrayal_directory import cast_directory
         directory, private_dossiers = cast_directory(self, context)
-        brief = director_brief(scenario, campaign_id=chat.campaign_id, present=here,
-                               controls=scene.controls, names=names, heard=table, secrets=self.secrets, lore=lore,
-                               snapshot=context.captured.snapshot, direction=direction,
-                               directory=directory, private_dossiers=private_dossiers,
-                               standing=fresh_instructions(self, scene, turns, opener=opener is not None))
+        from grimoire.context.model import estimate_tokens
+        from grimoire.import_v1.play_state import director_states, fit_director
+        room = self.budget.max_tokens - lore.tokens - sum(estimate_tokens(section) for section in directory)
+        def build(states):
+            return director_brief(scenario, campaign_id=chat.campaign_id, present=here,
+                                  controls=scene.controls, names=names, heard=table, secrets=self.secrets, lore=lore,
+                                  snapshot=context.captured.snapshot, direction=direction,
+                                  directory=directory, private_dossiers=private_dossiers, states=states,
+                                  fit_states=lambda entries: fit_director(entries, room, estimate_tokens)[0],
+                                  standing=fresh_instructions(self, scene, turns, opener=opener is not None))
+
+        states = director_states(self.store, self.owner, scene)
+        brief = build(states)
         if brief.standing:
             from grimoire.generation.brief import director_messages
-            director_messages(brief)
+            try:
+                director_messages(brief)
+            except GenerationError as error:
+                # Character state is optional: leave it out before letting it cost the turn.
+                if error.reason != "budget_too_small" or len(brief.directory) == len(directory):
+                    raise
+                brief = build(())
+                director_messages(brief)
         return brief, tuple(f"{ref}#{name}" for ref, name in brief.unscreened)
 
     def _finished(self, record: TurnRecord, running: Take, plan, meter: TurnMeter, outcome, failure: str | None,

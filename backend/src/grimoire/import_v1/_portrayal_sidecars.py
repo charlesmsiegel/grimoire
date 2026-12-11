@@ -18,6 +18,9 @@ def map_sidecars(mapper):
     appearances = {(c.v1_id, a.extras["v1"]["ref"]) for c in campaigns.values() for a in c.actors}
     for path, entry in mapper.entries.items():
         parts = path.split("/")
+        if parts[-1] == FIELD_FILES["state"]:
+            _map_state(mapper, parts, entry, campaigns, campaign_rows, names, appearances)
+            continue
         if len(parts) not in (3, 5) or entry["kind"] != "file" or parts[-3] != "characters":
             continue
         field = next((k for k, name in FIELD_FILES.items() if name == parts[-1]), None)
@@ -51,6 +54,27 @@ def map_sidecars(mapper):
         mapper.guarded(_capture, mapper, coord, entry, attachment, campaign, names.get(folder), parent, pending)
 
 
+def _map_state(mapper, parts, entry, campaigns, campaign_rows, names, appearances):
+    """A campaign actor's play state sits beside a character's versions and under ``play/`` for a PC."""
+    if entry["kind"] != "file" or parts[0] != "campaigns" or parts[1] not in campaigns:
+        return
+    if len(parts) == 5 and parts[2] == "characters":
+        actor_dir = "/".join(parts[:4])
+    elif len(parts) == 6 and parts[2] == "pcs" and parts[4] == "play":
+        actor_dir = "/".join(parts[:4])
+    else:
+        return
+    if not safe_id(parts[3]):
+        return
+    campaign, row = campaigns[parts[1]], campaign_rows[parts[1]]
+    record = "/".join(parts[2:4])
+    attachment = ("unverified campaign" if row["semantics"] != "resolved" else
+                  "deleted actor" if record in row.get("deleted", ()) else
+                  "" if (campaign.v1_id, record) in appearances else "unattached actor")
+    coord = Coordinate(mapper.archive, mapper.cast_source(campaign.campaign_id), "/".join(parts[:-1]), "state")
+    mapper.guarded(_capture, mapper, coord, entry, attachment, campaign, names.get(actor_dir), None, False)
+
+
 def _capture(mapper, coord, entry, attachment, campaign, name, parent, pending):
     legacy = mapper.legacy(coord.path)
     if mapper.skipped(legacy):
@@ -76,7 +100,7 @@ def _capture(mapper, coord, entry, attachment, campaign, name, parent, pending):
     for row in capture(coord, raw, mapper.owner):
         item = {"name": None, "schema": row.extra["schema"], "payload": row.payload}
         if row.address.kind == "guidance":
-            item.update(sidecar_status=status, coordinate=coord, original_setting=setting,
+            item.update(sidecar_status=status, coordinate=coord, original_setting=setting, original_bytes=raw,
                         attachment=attachment, parent_anchor=parent, parent_pending=pending)
             item["family_name"] = name
         mapper.out.definitions[row.address] = Definition(row.address, legacy, item)
@@ -108,6 +132,11 @@ def review_files(plan):
             return "retained", item["attachment"]
         if current(coord)[1]:
             return "retained", "native edit kept"
+        if coord.field == "state":
+            from .play_state import read_original
+            if coord.folder.split("/")[2] == "pcs":
+                return "inactive", "player character"
+            return ("inactive", "blank") if read_original(item["original_bytes"]).blank else ("active", "authored text")
         if setting.disabled and not setting.text:
             return "disabled", "campaign opt-out" if coord.folder.startswith("campaigns/") else "anchor disabled"
         if not setting.text:

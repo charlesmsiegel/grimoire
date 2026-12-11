@@ -27,7 +27,7 @@ export CHROMIUM
 test -x "$CHROMIUM"
 python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_v1_portrayal_previous_client.py backend/tests/test_v1_portrayal_release.py \
-  backend/tests/test_v1_portrayal_browser.py backend/tests/test_v1_portrayal_wire.py
+  backend/tests/test_v1_portrayal_browser.py backend/tests/test_v1_portrayal_wire.py   backend/tests/test_v1_play_state_release.py backend/tests/test_v1_play_state_browser.py
 python - "$scratch/comparisons.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET

@@ -12,7 +12,7 @@ from ._map import MARKER
 from .portrayal_sidecars import Coordinate, FieldEvidence, _state
 
 
-def _roster(store, owner, campaign, evidence):
+def _roster(store, owner, campaign, evidence, bases=("characters/",)):
     scope = store.read(ScopeRef(campaign)).record
     marker = scope.payload.get(MARKER)
     if scope.owner != owner or not isinstance(marker, Mapping):
@@ -28,16 +28,20 @@ def _roster(store, owner, campaign, evidence):
     ledger = str(LegacyId(legacy.archive_id, folder + "/appearances.json"))
     rows = {}
     for row in receipts.mapping.get("actors", ()):
-        if row.get("legacy_id") != ledger or not row.get("v1_ref", "").startswith("characters/"):
+        if (not isinstance(row, Mapping) or row.get("legacy_id") != ledger
+                or not str(row.get("v1_ref") or "").startswith(bases)):
             continue
-        ref = InstanceRef.parse(row["ref"])
+        try:
+            ref = InstanceRef.parse(row["ref"])
+        except (KeyError, TypeError, ValueError):
+            continue  # One unusable row must not hide the rest of the roster.
         if ref.campaign_id == campaign:
             rows[ref] = None if ref in rows else row
     ambiguous = paired_instances(store.campaign_instances(campaign))
     return legacy.archive_id, folder, {key: row for key, row in rows.items() if row and key not in ambiguous}
 
 
-def _character(store, owner, campaign, actor, row, archive, folder, evidence):
+def _character(store, owner, campaign, actor, row, archive, folder, evidence, field="dossier"):
     stored = store.read(actor)
     env = stored.envelope
     current = instance_from_payload(actor, env.extra["schema"], env.payload)
@@ -45,7 +49,8 @@ def _character(store, owner, campaign, actor, row, archive, folder, evidence):
     if env.owner != owner or appearance.get("legacy_id") != row["legacy_id"]:
         raise ValueError("The campaign character's appearance is unavailable.")
     subject = row["v1_ref"]
-    if subject != appearance.get("ref") or not subject.startswith("characters/") or subject.count("/") != 1:
+    bases = ("characters/", "pcs/") if field == "state" else ("characters/",)
+    if subject != appearance.get("ref") or not subject.startswith(bases) or subject.count("/") != 1:
         raise ValueError("The campaign character's identity changed.")
     pin = SourceRef.parse(row["derives_from"])
     if not pin.pinned:
@@ -59,7 +64,8 @@ def _character(store, owner, campaign, actor, row, archive, folder, evidence):
         if (current.source != pin.unpinned() or env.base != str(pin) or env.base_etag != definition.etag
                 or receipt.written.get(path) != stored.etag):
             raise ValueError("The campaign character's identity changed.")
-    coord = Coordinate(archive, f"cast:{archive}:{campaign}", folder + "/" + subject, "dossier")
+    play = "/play" if field == "state" and subject.startswith("pcs/") else ""  # V1 keeps a PC's beside its versions
+    coord = Coordinate(archive, f"cast:{archive}:{campaign}", folder + "/" + subject + play, field)
     name = current.local_name or definition.envelope.name or subject.split("/")[1]
     return coord, name
 
