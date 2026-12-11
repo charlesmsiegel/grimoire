@@ -242,3 +242,35 @@ def test_a_suspicion_written_inside_unstructured_prose_is_withheld_beside_a_play
         alone = replace(scene, controls=tuple(ControlAssignment(CAMPAIGN_ID, name, DIRECTOR)
                                               for name in ("winifred", "mara", "seraphine")))
         assert "harbour master" in entries(store, owner, alone)[0]
+
+
+def test_state_is_left_out_before_a_full_prompt_budget_refuses_the_turn(tmp_path):
+    from grimoire.textapi import ApiRefused
+
+    root = library(tmp_path, **{CAMPAIGN + "/default_prompt.md": "Listen for the bell."})
+    with Device(root, [say("Three.")]) as device:
+        chat = str(V1_CHAT)
+        device("continue", chat=chat)
+        runner = device.api.runner
+        offered = []
+        original = runner._carried_state
+
+        def spy(*args):
+            offered.append(original(*args))
+            return offered[-1]
+
+        runner._carried_state = spy
+        sent = []
+        for tokens in range(60, 2000, 5):  # the smallest budget the standing prompt fits at all
+            runner.budget = Budget(tokens)
+            offered.clear()
+            try:
+                device("generate", chat=chat, speakers=[str(MARA)])
+            except ApiRefused as refused:
+                assert refused.reason == "budget_too_small"
+                continue
+            sent = prompts(device)
+            break
+        assert len(sent) == 1 and "Listen for the bell." in sent[0]
+        # The pack had room, the complete prompt did not: the state was dropped and the turn went ahead.
+        assert offered and offered[-1][0] and "carried from earlier scenes" not in sent[0]
