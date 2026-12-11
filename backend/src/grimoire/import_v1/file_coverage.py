@@ -182,6 +182,8 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                 raise ValueError("The authored revision does not match this file")
         elif "chat" in use:
             _check_history(store, key, digest, use, archive, owner)
+        elif use.get("legacy_id") != str(LegacyId(archive, key)):
+            raise ValueError("The recorded use names another file")
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 

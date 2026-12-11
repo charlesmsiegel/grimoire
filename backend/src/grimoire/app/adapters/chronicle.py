@@ -133,8 +133,8 @@ def _campaign_state(ctx, args, *, save=False):
         raise ApiRefused("invalid_field", "Choose a campaign character.") from error
     edit = None
     if save:
-        fields = {key: args.get(key) for key in ("current_state", "knows", "suspects")}
-        fields["use_in_play"] = args.get("use_in_play", True)
+        # Every field is stated on each save: an omitted switch must never turn a disabled state back on.
+        fields = {key: args.get(key) for key in ("current_state", "knows", "suspects", "use_in_play")}
         if ("expected" not in args or not isinstance(fields["use_in_play"], bool)
                 or not all(isinstance(fields[key], str) and len(fields[key]) <= 20000
                            for key in ("current_state", "knows", "suspects"))):
