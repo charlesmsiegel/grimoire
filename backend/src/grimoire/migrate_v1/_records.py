@@ -132,6 +132,8 @@ def read_worlds(ctx: Context, lib: Library) -> list[dict]:
 
 
 def read_flat_records(ctx: Context, lib: Library) -> None:
+    for entry in ctx.snap.files("campaign_knowledge"):
+        ctx.read(entry)
     for entry in ctx.snap.files("flat_record"):
         c = entry.layout.coords
         text = ctx.read_text(entry)

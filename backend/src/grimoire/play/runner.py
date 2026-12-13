@@ -64,7 +64,7 @@ from grimoire.play.adjudicate import (
     FramedAction, check_decided, confirm_action, decide_action, framed_of, outcome_lines, outcome_of,
 )
 from grimoire.play.forks import choose_branch
-from grimoire.play.history import chat_history
+from grimoire.play.history import chat_history, generation_guard
 from grimoire.play.labels import label_action
 from grimoire.play.mixed import keep_lines
 from grimoire.play.obstacles import pass_attempt
@@ -859,7 +859,8 @@ class SceneRunner:
                     with observe_npc_prompts(meter, observe_prompt if ticket is not None else None):
                         outcome = self.runtime.run_turn(meter, briefs, controls=scene.controls,
                                                         director=director_view[0] if director_view else None,
-                                                        token=token, scene_voices=silent, hears=_hearing(scene, rooms), **picture_options)
+                                                        token=token, scene_voices=silent, hears=_hearing(scene, rooms),
+                                                        **picture_options, **generation_guard(self.store, scene))
             except Exception as error:
                 # Preserve every attempted decision/narration call after running was published.
                 outcome = None
@@ -1054,7 +1055,8 @@ class SceneRunner:
                 continue
             actor = next(actor for actor in assemblies if actor.instance_id == call.actor_id)
             built = assemblies[actor]
-            outcome = self.runtime.decide(meter, call, built["brief"], controls=scene.controls, token=token)
+            outcome = self.runtime.decide(meter, call, built["brief"], controls=scene.controls, token=token,
+                                          **generation_guard(self.store, scene))
             outcomes[call.call_id] = outcome  # retain status before any post-call operation can fail
             if outcome.pick is not None:
                 basis = built["choice"]

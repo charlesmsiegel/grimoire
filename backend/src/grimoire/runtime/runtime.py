@@ -334,13 +334,15 @@ class GenerationRuntime:
             modes[route] = mode
         return prepared, modes
 
-    def send_frozen(self, meter, call, prepared, dispatch, pictures=None, *, cancel=None):
+    def send_frozen(self, meter, call, prepared, dispatch, pictures=None, *, cancel=None, send_guard=None):
         """Use the same per-attempt authorization, credentials, billing and fallback as fresh calls."""
+        guard = {"send_guard": send_guard} if send_guard is not None else {}
         return self._adapter.execute(meter, call, prepared[self._routes[0]], self._routes, self._handle,
-                                     approvals=self._approvals, request_variants=prepared, before_dispatch=dispatch, post_images=pictures, cancel=cancel)
+                                     approvals=self._approvals, request_variants=prepared, before_dispatch=dispatch,
+                                     post_images=pictures, cancel=cancel, **guard)
 
     def decide(self, meter: TurnMeter, call: PlannedCall, brief: NpcBrief, *, controls: Iterable[ControlAssignment],
-               token: FenceToken | None = None, cancel: CancelToken | None = None) -> DecisionOutcome:
+               token: FenceToken | None = None, cancel: CancelToken | None = None, send_guard=None) -> DecisionOutcome:
         """Issue one planned ``decision`` call (045): the NPC picks among its brief's possible approaches.
 
         Refused before the call: a call that is not a planned ``decision`` about ``brief``'s actor
@@ -400,12 +402,13 @@ class GenerationRuntime:
         unwatch = cancel_when_stale(token, cancel)
         try:
             try:
+                guard = {"send_guard": send_guard} if send_guard is not None else {}
                 result = self._adapter.execute(meter, call, self._request(messages, DECISION_MAX_OUTPUT_TOKENS),
-                                               self._routes, self._handle, approvals=self._approvals, cancel=cancel)
+                                               self._routes, self._handle, approvals=self._approvals, cancel=cancel, **guard)
             except Exception as error:
                 if meter.status(call.call_id) is None:
                     raise  # refused before anything was sent: nothing is billed, and nothing is decided
-                return ended(meter.status(call.call_id), reason=type(error).__name__)  # type: ignore[arg-type]
+                return ended(meter.status(call.call_id), reason=getattr(error, "reason", type(error).__name__))  # type: ignore[arg-type]
             if result.status != "accepted":
                 return ended(result.status, reason=_reason(result) or result.status)
             pick = read_pick(result.reply, options)
@@ -417,7 +420,7 @@ class GenerationRuntime:
 
     def _plan(self, meter: TurnMeter, call: PlannedCall, brief: NpcBrief, cancel: CancelToken,
               voices: tuple[ResolvedVoice, ...], outcomes: list[CallOutcome],
-              suggestions: dict[InstanceRef, str]) -> CallStatusLabel | Literal["error"]:
+              suggestions: dict[InstanceRef, str], send_guard=None) -> CallStatusLabel | Literal["error"]:
         """Issue one optional ``planning`` call (068) and record its outcome; never halts the turn.
 
         The call sees only the NPC's own brief (no line of this turn). An NPC whose brief carries a
@@ -433,10 +436,11 @@ class GenerationRuntime:
             return "not_issued"
         request = self._request(planning_messages(brief), min(self._max_output_tokens, PLANNING_MAX_OUTPUT_TOKENS))
         try:
+            guard = {"send_guard": send_guard} if send_guard is not None else {}
             result = self._adapter.execute(meter, call, request, self._routes, self._handle,
-                                           approvals=self._approvals, cancel=cancel)
+                                           approvals=self._approvals, cancel=cancel, **guard)
         except Exception as error:  # a bug, not a provider answer: halt as a reply's call does
-            outcomes.append(CallOutcome(call.call_id, "failed", type(error).__name__))
+            outcomes.append(CallOutcome(call.call_id, "failed", getattr(error, "reason", type(error).__name__)))
             return "error"
         if result.status != "accepted":
             outcomes.append(CallOutcome(call.call_id, result.status, _reason(result)))
@@ -454,7 +458,8 @@ class GenerationRuntime:
                  director: DirectorBrief | None = None, token: FenceToken | None = None,
                  cancel: CancelToken | None = None, scene_voices: Iterable[ResolvedVoice] = (),
                  hears: Callable[[InstanceRef | None, InstanceRef | None], bool] | None = None,
-                 modes: Mapping[InstanceRef, ContributionMode] | None = None, picture_reader=None) -> TurnOutcome:
+                 modes: Mapping[InstanceRef, ContributionMode] | None = None, picture_reader=None,
+                 send_guard=None) -> TurnOutcome:
         """Issue every planned call in order; see the module docstring and docs/GENERATION.md.
 
         Refused before any call: a ``decision`` call ``decide`` has not run on ``meter``
@@ -517,7 +522,7 @@ class GenerationRuntime:
                 if cancel.cancelled:
                     return ended("cancelled")
                 if call.stage is InferenceStage.PLANNING:
-                    status = self._plan(meter, call, brief, cancel, voices, outcomes, suggestions)  # type: ignore[arg-type]
+                    status = self._plan(meter, call, brief, cancel, voices, outcomes, suggestions, send_guard)  # type: ignore[arg-type]
                     if status == "cancelled":
                         return ended("cancelled")
                     if status == "error":
@@ -535,7 +540,7 @@ class GenerationRuntime:
                 # No on_delta: nothing is shown before acceptance, and a consumer would block retries.
                 try:
                     request = self._request(messages)
-                    options = {}
+                    options = {"send_guard": send_guard} if send_guard is not None else {}
                     if picture_reader and any(line.pictures for line in brief.heard):
                         reader = picture_reader(listener)
                         request = reader.prepare(request, brief.heard, self._routes[0])
@@ -544,7 +549,7 @@ class GenerationRuntime:
                     result = self._adapter.execute(meter, call, request, self._routes,
                                                    self._handle, approvals=self._approvals, cancel=cancel, **options)
                 except Exception as error:  # an approvals callback or adapter bug: keep the lines so far
-                    outcomes.append(CallOutcome(call.call_id, "failed", type(error).__name__))
+                    outcomes.append(CallOutcome(call.call_id, "failed", getattr(error, "reason", type(error).__name__)))
                     return ended("halted")
                 if result.status != "accepted":
                     outcomes.append(CallOutcome(call.call_id, result.status, _reason(result)))

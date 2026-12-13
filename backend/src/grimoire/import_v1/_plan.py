@@ -205,6 +205,8 @@ def _report_of(fields: Mapping) -> dict:
         report["applied_at"] = fields["applied_at"]
     if isinstance(fields.get("file_coverage"), Mapping):
         report["file_coverage"] = thaw(fields["file_coverage"])
+    if isinstance(fields.get("knowledge_sources"), (list, tuple)):
+        report["knowledge_sources"] = thaw(fields["knowledge_sources"])
     unreadable = []
     run_mapping = fields.get("run_mapping", {})
     if isinstance(run_mapping, Mapping) and "portrayal_sidecars" in run_mapping:
@@ -299,6 +301,8 @@ class ImportPlan:
     # None means the post previously had no exact stage.
     stage_heads_before: dict[SourceRef, SourceRef | None] = field(default_factory=dict)
     instruction_mapping: list[dict] = field(default_factory=list)
+    knowledge_sources: list[dict] = field(default_factory=list)
+    visibility_only: set[ChatRef] = field(default_factory=set)
     response_snapshots: dict = field(default_factory=dict)
     local_scene_state: dict[str, set[str] | None] = field(default_factory=dict)
     upgrading: set[ChatRef] = field(default_factory=set)
@@ -424,11 +428,13 @@ class ImportPlan:
         self.plan_sources({s: info for s, info in cast.items() if info["campaign_id"] in admitted})
         self.plan_definitions(cast)
         from ._instruction_sources import publish_files
+        from ._knowledge_publish import protect_campaign
         publish_files(self, admitted)
         for campaign, taken in admitted.values():
             for actor in campaign.actors:
                 self._plan_actor(campaign, actor, taken)
             self._plan_chats(campaign)
+            protect_campaign(self, mapper, campaign)
 
         stage_sources = self.plan_stages(mapper, admitted, cast)
         self.extend_sources({**cast, **stage_sources})
@@ -1416,6 +1422,7 @@ class ImportPlan:
             "archive_id": self.archive_id, "source_fingerprint": self.fingerprint, "provider_calls": 0,
             "selection": self.selection.describe(), "writes": writes, "outcomes": outcomes,
             "mapping": self._mapping(), "unresolved": self.desired.unresolved + self.unresolved,
+            "knowledge_sources": self.knowledge_sources,
             "not_imported": self.desired.not_imported, "skipped": sorted(self.desired.skipped),
             "flags": self.desired.flags, "manifest_unresolved": list(manifest.get("unresolved", ())),
             "losses": [pending_consumers(loss) for loss in manifest.get("losses", ())],
@@ -1532,6 +1539,10 @@ class ImportPlan:
                 originals.update((row["pin"], row) for row in rows)
                 mapping[key] = list(originals.values())
                 continue
+            if key == "instruction_sources":
+                # The ledger inspector opens the last reviewed edition, including a return to earlier bytes.
+                reviewed = {row["ref"] for row in rows if row["family"] == "history_knowledge"}
+                mapping[key] = [row for row in mapping.get(key, []) if row["ref"] not in reviewed]
             have = {json.dumps(row, sort_keys=True) for row in mapping.setdefault(key, [])}
             mapping[key].extend(row for row in rows if json.dumps(row, sort_keys=True) not in have)
         run = self.receipts.run + 1

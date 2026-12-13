@@ -135,8 +135,10 @@ def imagine(runner, chat: ChatRef, by, speaker: InstanceRef, text: object,  # ty
                 if scene.future_revision is not None:
                     with runner.store.lock:
                         runner._check_reviewed_cast(chat, scene.future_revision)
+                from .history import generation_guard
+
                 outcome = runner.runtime.run_turn(meter, briefs, controls=scene.controls, scene_voices=silent,
-                                                  hears=_hearing(scene, rooms))
+                                                  hears=_hearing(scene, rooms), **generation_guard(runner.store, scene))
         except Exception as error:  # the attempts are on the meter: the answer reports them, as a take would
             outcome, failure = None, getattr(error, "reason", "generation_failed")
         else:

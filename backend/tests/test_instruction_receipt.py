@@ -4,6 +4,7 @@ import pytest
 
 from grimoire.import_v1 import read_receipts
 from import_fixtures import ARCHIVE, Env
+from test_v1_history_knowledge_release import KNOWLEDGE_FILE, document, statement
 from v1_fixture import CAMPAIGN, SID, write
 
 
@@ -20,6 +21,7 @@ def test_verified_steering_and_standing_losses_match_their_exact_native_readers(
     write(env.v1, steering, json.dumps({"v": 1, "entries": [{"text": "Check the window."}]}))
     write(env.v1, orphan, json.dumps({"v": 1, "entries": [{"text": "Elsewhere."}]}))
     write(env.v1, authors, json.dumps(notes))
+    write(env.v1, KNOWLEDGE_FILE, document(statement()))
     env.rescan()
     assert {authors, steering, orphan} <= {row["path"] for row in env.manifest["losses"]}
     plan = env.plan()

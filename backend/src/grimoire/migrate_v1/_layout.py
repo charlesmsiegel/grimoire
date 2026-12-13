@@ -45,7 +45,7 @@ CAMPAIGN_LEDGERS = {"sync.md": "ledger_sync", "deleted.json": "ledger_deleted",
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
     "calendar.json", "climate.json", "changes.json", "journal.json", "relationship_history.json",
     "chronicle.json", "timeline.md", "sheet_baselines.json", "proposals.json", "plot.json",
-    "commitments.json", "relationships.json", "knowledge.json", "facts.json", "events.json",
+    "commitments.json", "relationships.json", "facts.json", "events.json",
     "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json", "clock.json",
     "weather.json", "tracker.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
     "commits.json", "provenance.json", "played.json", "attempts.json", "replay.json",
@@ -139,6 +139,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(f"{scope['scope']}_meta", **scope)
         if campaign and name in CAMPAIGN_LEDGERS:
             return _interpreted(CAMPAIGN_LEDGERS[name], **scope)
+        if campaign and name.casefold() == "knowledge.json":
+            return _interpreted("campaign_knowledge", **scope)
         if campaign and name in CAMPAIGN_UNSUPPORTED_FILES:
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:

@@ -5,16 +5,22 @@ import pytest
 from grimoire.textapi import ApiRefused
 from grimoire.testing.providers import Status
 from import_fixtures import Env
-from scene_fixtures import say, secure
+from scene_fixtures import SERAPHINE_CARD, SERAPHINE_DIR, say, secure
 from test_recovered_scene_import import CHAT, SCENE, IDENTITY
 from textapi_fixtures import Device
-from v1_fixture import CAMPAIGN, frontmatter, write
+from v1_fixture import CAMPAIGN, frontmatter, sha, write
 
 
 def replay_scene(tmp_path, steps, *, first="Look.", content="Look.", stored="A light.", variant_id="one",
                  split=False, review=False, parent_rewrite=False, new_rewrite=False,
-                 between_parts="", after_reply=""):
+                 between_parts="", after_reply="", knowledge=None, seraphine_voice=False):
     env = Env(tmp_path)
+    if seraphine_voice:
+        for folder in (SERAPHINE_DIR, f"{CAMPAIGN}/characters/seraphine"):
+            write(env.v1, f"{folder}/default.json", SERAPHINE_CARD)
+        appearances = json.loads((env.v1 / CAMPAIGN / "appearances.json").read_text(encoding="utf-8"))
+        appearances["characters/seraphine"]["base"] = sha(SERAPHINE_CARD)
+        write(env.v1, f"{CAMPAIGN}/appearances.json", json.dumps(appearances))
     rid, pid = "a"*32, "b"*32
     marker = json.dumps({"post_id":pid, "response_id":rid})
     body = "**You:** " + first + "\n\n**Mara:** <!-- grimoire-response " + marker + " -->\n" + stored + "\n"
@@ -43,6 +49,8 @@ def replay_scene(tmp_path, steps, *, first="Look.", content="Look.", stored="A l
     if review:
         write(env.v1, SCENE[:-3]+".review.json",json.dumps({"generation":"1"*32,"review":{},"mark":{}}))
     write(env.v1, f"{CAMPAIGN}/responses.json", json.dumps({"scenes":{IDENTITY:{"rounds":{},"responses":{rid:record}}}}))
+    if knowledge is not None:
+        write(env.v1, f"{CAMPAIGN}/knowledge.json", knowledge)
     env.rescan()
     p = env.plan()
     env.v1.rename(tmp_path / "offline")

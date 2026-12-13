@@ -87,6 +87,7 @@ def _turn_name(path: str) -> tuple[str, int, str | None] | None:
 
 def open_conflicts(store: LibraryStore, folder: str, paths: Iterable[str] = (), *,
                    ended: Callable[[str], bool] = lambda peer: False,
+                   additional_paths: Iterable[str] = (),
                    require_kept: bool = False) -> tuple[dict[str, tuple[bytes, ...]], bool]:
     """The files under ``folder`` that a pair's last sync found in conflict on this device and that no
     ``resolve`` or later sync has ended (019's keep-both, as this device's kept-version records hold it),
@@ -108,10 +109,14 @@ def open_conflicts(store: LibraryStore, folder: str, paths: Iterable[str] = (), 
     ``folder`` is a folder of one campaign (``campaigns/<id>/turns``), or one file directly in a campaign's
     folder (``campaigns/<id>/scope.json``, 035's session zero), which is then the only path looked at.
 
+    ``additional_paths`` includes exact dependencies outside that folder.
+
     ``require_kept``: a standing version the peer did not delete must have its bytes here, readable, or the
     records are not complete (``False``): a caller that reads what the peer's version says (035's session zero)
     would otherwise take a lost or damaged kept file for a version that says nothing. 028's turns need only to
     know the conflict stands, which the path's entry says without its bytes."""
+    dependencies = frozenset(additional_paths)
+    paths = (*paths, *dependencies)
     try:
         device = device_of(store)
     except NoDeviceIdentity:
@@ -138,12 +143,12 @@ def open_conflicts(store: LibraryStore, folder: str, paths: Iterable[str] = (), 
         except (StoreError, OSError, ValueError, SyncInterrupted):  # an unreadable ``.sync`` file
             view = None
         if view is None or view.state == "ignored" or (view.state == "missing" and view.data is None):
-            if complete and (_synced(store, peer, devices, folder, view) or _kept_here(store, paths)):
+            if complete and (_synced(store, peer, devices, folder, view, dependencies) or _kept_here(store, paths)):
                 complete = False
             continue
         for path, entry in (view.entries.items() if view.state == "valid" else ()):
             standing = (({entry.open} - {None}) | entry.delivered) - entry.dismissed
-            if not standing or not (path == folder or path.startswith(folder + "/")):
+            if not standing or not (path == folder or path.startswith(folder + "/") or path in dependencies):
                 continue
             kept = list(found.get(path, ()))
             for tag in sorted(standing - {NO_VERSION}):  # type: ignore[type-var]  # the peer deleted it: none kept
@@ -155,7 +160,8 @@ def open_conflicts(store: LibraryStore, folder: str, paths: Iterable[str] = (), 
     return found, complete
 
 
-def _synced(store: LibraryStore, peer: str, devices: tuple[str, str], folder: str, view: KeepsView | None) -> bool:
+def _synced(store: LibraryStore, peer: str, devices: tuple[str, str], folder: str, view: KeepsView | None,
+            dependencies: frozenset[str]) -> bool:
     """Whether the pair with ``peer`` may have synced ``folder``'s campaign, for a kept-version record that
     cannot be honoured: its archive names a file of the campaign or cannot be honoured, or the record names one.
     A pair folder with neither (a stray or newer record of a pair that never synced it) holds no chat."""
@@ -167,7 +173,7 @@ def _synced(store: LibraryStore, peer: str, devices: tuple[str, str], folder: st
         return True
     if archive.state == "ignored":  # what it names is read best effort: it may hold anything
         return True
-    return any(path.startswith(campaign) for path in (*named, *archive.entries))
+    return any(path.startswith(campaign) or path in dependencies for path in (*named, *archive.entries))
 
 
 def _kept_here(store: LibraryStore, paths: Iterable[str]) -> bool:

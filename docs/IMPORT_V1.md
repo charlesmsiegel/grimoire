@@ -212,6 +212,12 @@ Open **Saved responses** in an imported chat to compare alternatives, revise a p
 
 **Standing instructions** edits the world and campaign defaults, scene focus and author notes at their owning scopes. The owner may explicitly generate or adapt an opener, or request an offscreen turn in a director-controlled scene. Reroll and Keep writing require verified frozen inputs and current provider authority. Guidance consumed at dispatch remains available in the end-of-scene review, including after failure or cancellation. It cannot serve as an event citation. Tracker, summary and proposal evidence requires the relevant native state reader before it can affect play.
 
+### Imported visibility statements
+
+In the Campaign hub's Director view, open **Imported visibility statements** to inspect the reviewed V1 `knowledge.json` and download its exact bytes. A protected scene uses that reviewed edition to withhold source passages and pictures from named actors. Everyone-except-author statements exempt the original author when V2 can verify the selected response and its cast identity. The historical owner view keeps the original text and pictures.
+
+Group statements and positive knowledge or suspicion still need their V1 audience and fingerprint consumers. V2 records them as pending and narrows ordinary historical recall where they could apply. A missing or incomplete approved ledger withholds actor recall until the evidence is repaired. An earlier V2 import can gain these protections through a new reviewed preview, keeping its saved response choices and played turns. Paired devices verify the same source dependencies. Frozen replies and cross-campaign copies require equivalent visibility guarantees before replay or transfer.
+
 ### Downloading original artwork
 
 Open **Art**, choose the source or campaign, then **Original files**. A download returns the verified original encoding. An unreadable or damaged picture with recoverable bytes appears as an inert download and has no renderable image slot. A campaign-only review keeps selected originals and scoped descriptions. An explicit **Whole library** review can additionally retain raw global picture sidecars, including source attributions, conflicts and extension data, under the import archive. These files and their integrity checks travel through the regular paired library sync.

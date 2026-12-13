@@ -71,6 +71,34 @@ def test_cast_review_checks_each_local_controller_and_exact_preview_before_play(
         assert not desk.table.runner.scenes.turns(V1_CHAT).records()
 
 
+def test_adding_visibility_preserves_an_approved_repaired_cast(tmp_path):
+    from grimoire.chats.schemas import knowledge_protected
+    from grimoire.import_v1 import plan_import
+    from import_fixtures import reviewed_manifest
+    from test_v1_history_knowledge_release import KNOWLEDGE_FILE, document, statement
+    from v1_fixture import write
+
+    folder = imported(tmp_path)
+    with Device(folder) as desk:
+        chat = str(V1_CHAT)
+        control(desk, WINIFRED, OWNER)
+        control(desk, MARA, DIRECTOR)
+        reviewed = choices(desk)
+        preview = desk("history.cast_preview", chat=chat, bindings=reviewed)
+        desk("history.cast_apply", chat=chat, **preview)
+        assert desk.api.quick.continue_chat(V1_CHAT, desk.table.owner).opening is None
+        before = desk.api.store.read(V1_CHAT).record.payload["future"]
+        source, home = tmp_path / "v1", tmp_path / "home"
+        write(source, KNOWLEDGE_FILE, document(statement()))
+        manifest = reviewed_manifest(source, folder, home)
+        plan_import(desk.api.store, source, manifest, handle=desk.table.owner, owner=OWNER,
+                    selection=WITHOUT_SERAPHINE, home=home, environ={}).apply()
+        record = desk.api.store.read(V1_CHAT).record
+        assert knowledge_protected(record.schema) and record.payload["future"] == before
+        assert desk("history.cast_options", chat=chat)["reviewed"] == reviewed
+        assert desk.api.quick.continue_chat(V1_CHAT, desk.table.owner).opening is None
+
+
 def test_paired_cast_is_portable_and_only_equivalent_local_control_plays(tmp_path):
     folder = imported(tmp_path)
     phone = phone_library(tmp_path / "phone")

@@ -9,6 +9,11 @@ export function portrayalFile(row) {
   return [row.legacy_id, row.applicability || row.status, row.reason || "Applicability was not recorded", row.ref].join(" · ");
 }
 
+export function knowledgeFile(row) {
+  return [row.path, row.state.replaceAll("_", " "), ...(row.alternates || []),
+    ...Object.entries(row.entries).map(([id, reason]) => id + " (" + reason.replaceAll("_", " ") + ")")].join(" · ");
+}
+
 export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, present, step, out, receiptReport, lastImport, providerImport }) {
   const archive = ui.field("Archive name", { placeholder: "my-v1-library" });
   const source = ui.field("Grimoire 0.2.1 library folder", { placeholder: "/path/to/frozen-v1-copy",
@@ -165,6 +170,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
         summary: facts([["Archive", found.archive_id], ["Outcomes", r.outcome_counts], ["Model calls", r.provider_calls]]),
         notes: present(...dependencies,
           rows("Portrayal guidance", r.mapping?.portrayal_sidecars, portrayalFile),
+          rows("Imported visibility files", r.knowledge_sources, knowledgeFile),
           r.file_coverage_total && proposal.proposal
             ? fileEvidence({ archive_id: found.archive_id, proposal: proposal.proposal }) : null,
           rows("Mapped authored records", r.authored_records, row => row.legacy_id + " → " + row.ref),

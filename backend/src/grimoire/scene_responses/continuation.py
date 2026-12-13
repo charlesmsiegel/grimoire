@@ -183,6 +183,14 @@ def generate(api, args, mode):
         _, history, here = _required(api, args)
         if args.get("expected",here.etag) != here.etag:
             refusal("changed", "The scene changed after this request was prepared.")
+        from grimoire.chats.schemas import knowledge_protected
+        from grimoire.import_v1.history_knowledge import POLICY, dispatch_guard, guard_basis
+
+        visibility = guard_basis(api.store, chat)
+        if (knowledge_protected(here.record.schema) or here.record.extra.get(POLICY) is not None
+                or visibility is not None and visibility[1] is False):
+            refusal("history_visibility_unverified", "This saved request cannot be checked against the imported visibility policy.")
+        visibility_guard = dispatch_guard(api.store, chat, visibility)
         if api.runtime is None:
             refusal("no_runtime", "No local generation runtime is configured.")
         rid, parent = args.get("group"), args.get("variant")
@@ -262,7 +270,8 @@ def generate(api, args, mode):
     result, refusal_reason = None, None
     refusals = (ApiRefused, ChoiceRefused, SceneRefused, InstructionRefused, OriginalUnavailable)
     try:
-        result = api.runtime.send_frozen(meter,plan.calls[0],prepared,dispatch,pictures,cancel=token)
+        result = api.runtime.send_frozen(meter, plan.calls[0], prepared, dispatch, pictures,
+                                         cancel=token, send_guard=visibility_guard)
     except refusals as error:
         refusal_reason = getattr(error, "reason", "source_unavailable")
     finally:

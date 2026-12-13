@@ -4,10 +4,15 @@ from __future__ import annotations
 from grimoire.scene_responses.schemas import base_schema
 
 from collections.abc import Mapping
+from collections import Counter
+from hashlib import sha256
 from types import MappingProxyType
 
 from grimoire.chats import CHAT_SCHEMA, chat_from_payload
 from grimoire.core.identity import LegacyId, TranscriptRef
+from grimoire.import_v1.history_knowledge import (
+    denial_address, original_posts, response_author_evidence, restrict_witnesses, scoped_policy,
+)
 from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, page_set_gap, recovered_chat_from_payload, verified_page
 from grimoire.scene.transcript import WitnessedPage
 from grimoire.store import RecordNotFound
@@ -73,8 +78,9 @@ def story_pages(store, chat, phase="stored"):
     if history is None:
         return None
     audience = _original_cast(store, stored, history)
+    restriction = _restriction(store, stored, history, audience) if phase == "prompt" else None
     if stored.extra.get("response_state") or stored.extra.get("response_files"):
-        return _selected_pages(store, stored, history, audience, phase)
+        return _selected_pages(store, stored, history, audience, phase, restriction)
     physical = store.chat_transcript(chat)
     if physical.problems or page_set_gap(history, physical.records) is not None:
         raise ValueError("historical page_gap or unreadable directory")
@@ -100,6 +106,8 @@ def story_pages(store, chat, phase="stored"):
                 span.start <= row.ordinal and (span.end is None or row.ordinal < span.end) for span in intervals))
             if not present:
                 continue  # the dedicated human history view can still show this line in its original context
+            if restriction is not None:
+                present = restriction(row.ordinal, row.original_id, None, "", present)
             posts.append(Post(f"p{row.ordinal + 1:06d}", Speaker(role, None, row.label), (Variant(row.text),), 0,
                               source={"v1_index": row.ordinal, "v1_post_id": row.original_id},
                               extras={"v1_narrator": True} if role == "narrator" else {}))
@@ -110,13 +118,50 @@ def story_pages(store, chat, phase="stored"):
     return result
 
 
-def _selected_pages(store, stored, history, audience, phase):
+def _restriction(store, stored, history, audience):
+    ledger = scoped_policy(store, stored, history)
+    if ledger is None:
+        return None
+    if not ledger.intact:
+        return lambda *_: frozenset()
+    if not ledger.entries:
+        return None
+    from grimoire.history_original import OriginalUnavailable, read_original
+    try:
+        originals = original_posts(read_original(store, history.ref, history.source, stored.owner))
+        counts = Counter(denial_address(p) for p in originals)
+        fingerprints = {denial_address(p): ("", sha256(p.content.encode("utf-8")).hexdigest()[:16]) for p in originals
+                        if p.post_id and not p.response.get("response_id") and counts[denial_address(p)] == 1}
+        responses = {(p.response.get("response_id"), p.response.get("response_part") or "") for p in originals
+                     if isinstance(p.response.get("response_id"), str)
+                     and isinstance(p.response.get("response_part") or "", str)}
+        actor_refs = {ref: store.read(ref).envelope.payload["v1"]["ref"].replace("/", ":", 1) for ref in audience}
+    except (OriginalUnavailable, RecordNotFound, ValueError, KeyError, TypeError):
+        return lambda *_: frozenset()
+
+    def restrict(ordinal, pid, rid, part, witnesses, author=None):
+        old = originals[ordinal] if type(ordinal) is int and 0 <= ordinal < len(originals) else None
+        unkeyed = old is not None and bool(old.response.get("legacy_unkeyed"))
+        if isinstance(rid, str) and (rid, part) in responses:
+            key = f"r-{rid}"
+        elif old is not None and old.post_id and old.post_id == pid:
+            key, part = denial_address(old)
+        else:
+            key = ""
+        return restrict_witnesses(ledger, key, part, unkeyed, witnesses, actor_refs,
+                                  author=author, fingerprints=fingerprints)
+
+    return restrict
+
+
+def _selected_pages(store, stored, history, audience, phase, restriction=None):
     from grimoire.scene_responses.library import load_choices
     from grimoire.transcripts import MAX_POSTS_PER_PAGE
 
     current = store.read(history.ref)
     from grimoire.scene_responses.evidence import source_part
     groups, rows = load_choices(store, history, current, stored.owner)
+    author_evidence = restriction is not None and groups and response_author_evidence(store, history.ref, stored, history)
     if phase in ("display","prompt") and stored.extra.get("response_rules"):
         from grimoire.scene_responses.regex import Rules
         rows = Rules(store, history, stored, stored.owner).project(rows, phase)
@@ -146,6 +191,12 @@ def _selected_pages(store, stored, history, audience, phase):
         posts.append(Post(f"p{index + 1:06d}", Speaker(row["role"], None, row["label"]),
                           (Variant(row["content"]),), 0,
                           source=source))
+        if restriction is not None:
+            author = groups[part["response_id"]]["record"].get("actor_ref") if part is not None and author_evidence else None
+            if not isinstance(author, str) or author.replace(":", "/", 1) not in native:
+                author = None
+            present = restriction(row["ordinal"], row.get("post_id"), row.get("response_id"),
+                                   row.get("response_part") or "", present, author=author)
         witnesses.append(present)
         if len(posts) == MAX_POSTS_PER_PAGE:
             flush()

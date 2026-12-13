@@ -94,7 +94,7 @@ class LabelRuntime:
         self._max_output_tokens = max_output_tokens
 
     def label(self, meter: TurnMeter, call: PlannedCall, messages: Sequence[tuple[str, str]], *,
-              cancel: CancelToken | None = None) -> LabelReply:
+              cancel: CancelToken | None = None, send_guard=None) -> LabelReply:
         """Issue one planned ``labelling`` call and decode its reply; nothing is parsed into labels here."""
         if not isinstance(meter, TurnMeter) or not isinstance(call, PlannedCall):
             raise ValueError("label needs the meter and one of its planned calls")
@@ -103,7 +103,7 @@ class LabelRuntime:
         request = ModelRequest(tuple(ChatMessage(role, content) for role, content in messages),
                                max_output_tokens=self._max_output_tokens, temperature=0.0)
         result = self._adapter.execute(meter, call, request, self._routes, self._handle,
-                                       approvals=self._approvals, cancel=cancel)
+                                       approvals=self._approvals, cancel=cancel, send_guard=send_guard)
         if result.status != "accepted":
             reason = (result.refusal_reason if result.status == "refused"
                       else result.finish_reason if result.status == "incomplete"

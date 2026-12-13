@@ -1,0 +1,317 @@
+"""Reviewed V1 decisions about access to historical scene text."""
+from __future__ import annotations
+
+import base64
+import re
+from collections.abc import Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
+from grimoire.chats.schemas import KNOWLEDGE_BINDING as POLICY
+from grimoire.chats.schemas import knowledge_protected
+from grimoire.core.identity import LegacyId, SourceRef
+from grimoire.history_original import OriginalUnavailable
+from grimoire.migrate_v1._text import safe_id
+from grimoire.scene_material import SourceFile, read_file
+from grimoire.store import StoredDefinition, StoreError
+from grimoire.store.jsonfmt import parse_strict, thaw
+from grimoire.store.layout import address_parts, manifest_parts
+
+_ENTRY = re.compile(r"k-[0-9a-f]{8}\Z")
+_SCENE = re.compile(r"[0-9a-f]{32}\Z")
+_KEY = re.compile(r"[rp]-[0-9A-Za-z_-]{1,128}\Z")
+_POST_DIGEST = re.compile(r"[0-9a-f]{16}\Z")
+_SCENE_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+
+
+@dataclass(frozen=True)
+class Entries:
+    entries: dict
+    intact: bool
+    invalid: dict[str, str] = field(default_factory=dict)
+
+
+def _matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _subject(raw):
+    if not isinstance(raw, dict) or not _matches(_SCENE, raw.get("scene")):
+        raise ValueError("Invalid V1 knowledge scene.")
+    kind, scene = raw.get("kind"), raw["scene"]
+    if kind == "scene":
+        digest = raw.get("digest")
+        if not _matches(_SCENE_DIGEST, digest):
+            raise ValueError("Invalid V1 whole scene fingerprint.")
+        return {"kind": kind, "scene": scene, "digest": digest}
+    posts = raw.get("posts")
+    if kind != "posts" or not isinstance(posts, list) or not posts:
+        raise ValueError("V1 knowledge needs a scene or posts subject.")
+    ranked = {}
+    for post in posts:
+        if not isinstance(post, dict) or not _matches(_KEY, post.get("key")) or not _matches(_POST_DIGEST, post.get("digest")):
+            raise ValueError("Invalid V1 post fingerprint.")
+        part, variant = post.get("part", ""), post.get("variant", "")
+        if not isinstance(part, str) or not isinstance(variant, str) or (post["key"], part) in ranked:
+            raise ValueError("Invalid or repeated V1 post selector.")
+        ranked[post["key"], part] = {"key": post["key"], "part": part, "variant": variant, "digest": post["digest"]}
+    return {"kind": kind, "scene": scene, "posts": list(ranked.values())}
+
+
+def _entry(raw):
+    if not isinstance(raw, dict) or not isinstance(raw.get("audience"), str):
+        raise TypeError("Invalid V1 knowledge audience.")
+    audience = raw["audience"]
+    audience_name = ""
+    if audience != "*":
+        kind, _, actor = audience.partition(":")
+        label = raw.get("audience_name")
+        if kind not in ("characters", "groups") or not safe_id(actor) or not isinstance(label, str) or not label.strip():
+            raise ValueError("Invalid named V1 knowledge audience.")
+        audience_name = label.strip()
+    status, source, note = raw.get("status"), raw.get("source", "manual"), raw.get("note", "")
+    if status not in ("knows", "suspects", "unaware") or source not in ("manual", "accepted") or not isinstance(note, str):
+        raise ValueError("Invalid V1 knowledge status or provenance.")
+    return {"audience": audience, "audience_name": audience_name, "status": status, "subject": _subject(raw.get("subject")),
+            "note": note, "source": source, **{key: raw[key] for key in ("created", "updated")
+                                               if isinstance(raw.get(key), str) and raw[key]}}
+
+
+def read_entries(raw: bytes | None) -> Entries:
+    """Keep readable statements and separately state whether the tagged reader could trust them as complete."""
+    if raw is None:
+        return Entries({}, True)
+    try:
+        doc = thaw(parse_strict(raw))
+    except (UnicodeError, ValueError, RecursionError):
+        return Entries({}, False, {"document": "unreadable_document"})
+    if not isinstance(doc, dict) or doc.get("version", 1) != 1 or not isinstance(doc.get("entries"), dict):
+        return Entries({}, False, {"document": "unsupported_document"})
+    entries = {}
+    invalid = {}
+    for key, row in doc["entries"].items():
+        if not _matches(_ENTRY, key):
+            invalid[key] = "invalid_entry_id"
+            continue
+        try:
+            entries[key] = _entry(row)
+        except (TypeError, ValueError):
+            invalid[key] = "unreadable_entry"
+    return Entries(entries, not invalid, invalid)
+
+
+def original_posts(raw):
+    from grimoire.migrate_v1 import decode_v1_text, parse_frontmatter
+    from grimoire.migrate_v1._scenes import parse_posts
+
+    _, body = parse_frontmatter(decode_v1_text(raw))
+    return parse_posts(body, [])[0]
+
+
+def denial_address(post):
+    response = post.response.get("response_id")
+    part = post.response.get("response_part") or ""
+    key = f"r-{response}" if isinstance(response, str) and response else f"p-{post.post_id}" if post.post_id else ""
+    return key, part if isinstance(part, str) else ""
+
+
+def policy_for(store, record, history):
+    """A compatible protected chat cannot fall back to presence when its ledger becomes unavailable."""
+    binding = record.extra.get(POLICY)
+    try:
+        if binding is None and not knowledge_protected(record.schema):
+            return None if _conflict_free(store, record.address) else Entries({}, False)
+        if (not knowledge_protected(record.schema) or not isinstance(binding, Mapping)
+                or binding.get("archive") != history.source.archive_id
+                or binding.get("campaign") != history.source.campaign or binding.get("pending") is not None):
+            return Entries({}, False)
+        pin = SourceRef.parse(binding["file"])
+        source, definition = _reviewed_file(store, pin, record.owner, history.source.archive_id,
+                                            history.ref.scope, f"campaigns/{history.source.campaign}/knowledge.json")
+        if not _conflict_free(store, record.address, pin, definition):
+            return Entries({}, False)
+        return read_entries(read_file(store, source.pin, record.owner))
+    except (KeyError, ValueError, TypeError, OSError, StoreError, OriginalUnavailable):
+        return Entries({}, False)
+
+
+def _reviewed_file(store, pin, owner, archive, scope, path):
+    from ._plan import read_receipts
+
+    definition = store.check_definition(pin)
+    if not isinstance(definition, StoredDefinition) or definition.envelope.owner != owner:
+        raise OriginalUnavailable("The imported visibility file is unavailable.")
+    source = SourceFile(**definition.envelope.payload["source"])
+    if (source.pin, source.archive, source.scope, source.path, source.family) != (
+        pin, archive, str(scope), path, "history_knowledge"
+    ):
+        raise OriginalUnavailable("The imported visibility file has a different owner scope.")
+    receipt = read_receipts(store, source.archive)
+    if not any(row.get("family") == source.family and row.get("ref") == str(pin)
+               and row.get("scope") == source.scope and row.get("path") == source.path
+               for row in receipt.mapping.get("instruction_sources", ())):
+        raise OriginalUnavailable("No review receipt covers this visibility file.")
+    return source, definition
+
+
+def campaign_ledger(store, owner, scope):
+    """Owner inspection of the latest reviewed campaign file, without opening V1."""
+    from ._map import MARKER
+    from ._plan import read_receipts
+
+    with store.read_pass():
+        campaign = store.read(scope).record
+        marker = campaign.payload.get(MARKER)
+        if campaign.owner != owner or not isinstance(marker, Mapping):
+            return None
+        origin = LegacyId.parse(marker["legacy_id"])
+        if origin.archive_id != marker["archive_id"] or not origin.path.endswith("/campaign.md"):
+            raise ValueError("Campaign origin could not be verified.")
+        path = origin.path.removesuffix("campaign.md") + "knowledge.json"
+        receipt = read_receipts(store, origin.archive_id)
+        versions = [row for row in receipt.mapping.get("instruction_sources", ())
+                    if row.get("scope") == str(scope) and row.get("path", "").casefold() == path.casefold()
+                    and row.get("family") == "history_knowledge"]
+        if not versions:
+            return None
+        latest = versions[-1]
+        current, ledger = _inspect_edition(store, owner, origin.archive_id, scope, latest)
+        alternatives = []
+        for alternate in latest.get("ambiguous_paths", ()):
+            if alternate == current["path"]:
+                continue
+            row = next((item for item in reversed(versions) if item["path"] == alternate), None)
+            if row is not None:
+                other, _ = _inspect_edition(store, owner, origin.archive_id, scope, row)
+                alternatives.append(other)
+        rows = []
+        for key, row in sorted(ledger.entries.items()):
+            reason = latest.get("pending_entries", {}).get(key)
+            if not ledger.intact or current["path"] != path or latest.get("ambiguous_paths"):
+                reason = "source_unverified"
+            rows.append({"id": key, **row, "applicability": "pending" if reason else "withholding", "reason": reason})
+        return {**current, "intact": ledger.intact, "rows": rows, "invalid": ledger.invalid, "alternatives": alternatives}
+
+
+def _inspect_edition(store, owner, archive, scope, row):
+    item = {"path": row["path"], "sha256": row["sha256"], "original": None}
+    try:
+        source, _ = _reviewed_file(store, SourceRef.parse(row["ref"]), owner, archive, scope, row["path"])
+        data = read_file(store, source.pin, owner)
+        if source.sha256 != row["sha256"]:
+            raise OriginalUnavailable("The reviewed source differs from its receipt.")
+    except (KeyError, TypeError, ValueError, OSError, StoreError):
+        return item, Entries({}, False)
+    item["original"] = base64.b64encode(data).decode("ascii")
+    return item, read_entries(data)
+
+
+def response_author_evidence(store, chat, record, history):
+    from grimoire.scene_responses.library import pinned_files
+
+    try:
+        files = pinned_files(store, history, record, record.owner)
+        pin = files[f"campaigns/{history.source.campaign}/responses.json"][0]
+        definition = store.check_definition(pin)
+        return isinstance(definition, StoredDefinition) and _conflict_free(store, chat, pin, definition)
+    except (KeyError, ValueError, OSError, StoreError):
+        return False
+
+
+def _conflict_free(store, chat, pin=None, definition=None):
+    from grimoire.peersync.pairing import pairing_ended
+    from grimoire.scene_material import file_descriptors
+    from grimoire.sync.turns import open_conflicts
+
+    anchor = "/".join(address_parts(chat))
+    paths = () if pin is None else (
+        "/".join(manifest_parts(pin.source)), "/".join(address_parts(pin)),
+        *("/".join(address_parts(SourceRef.parse(item["ref"]))) for item in file_descriptors(pin, definition.envelope)),
+    )
+    conflicts, complete = open_conflicts(store, anchor, (anchor,), additional_paths=paths,
+                                         ended=lambda peer: pairing_ended(store, peer))
+    return complete and not conflicts
+
+
+def guard_basis(store, chat):
+    from grimoire.play.historical_pages import history_record
+    from grimoire.store import RecordNotFound
+
+    with store.read_pass():
+        try:
+            stored = store.read(chat)
+        except RecordNotFound:
+            return None
+        try:
+            history = history_record(stored.record, chat)
+        except ValueError:
+            return stored.etag, False
+        if history is None:
+            return None
+        policy = policy_for(store, stored.record, history)
+        return stored.etag, policy.intact if policy is not None else None
+
+
+def dispatch_guard(store, chat, basis, *, projected=None):
+    if basis is None:
+        return None
+
+    @contextmanager
+    def check():
+        from grimoire.play.historical_pages import story_pages
+        from grimoire.textapi.errors import ApiRefused
+
+        # Hold the same lock that import and sync use through the request write.
+        with store.read_pass():
+            current = guard_basis(store, chat)
+            try:
+                fresh = tuple(story_pages(store, chat, "prompt") or ()) if current == basis and projected is not None else None
+            except (StoreError, ValueError, OSError):
+                fresh = None
+            if current != basis or fresh != projected:
+                raise ApiRefused("knowledge_changed", "Imported history visibility changed. Reopen the scene before generation.")
+            yield
+
+    return check
+
+
+def scene_entries(ledger, scene):
+    if not ledger.intact or not _matches(_SCENE, scene):
+        return Entries({}, ledger.intact and not ledger.entries)
+    return Entries({key: row for key, row in ledger.entries.items() if row["subject"]["scene"] == scene}, True)
+
+
+def scoped_policy(store, record, history):
+    ledger = policy_for(store, record, history)
+    return None if ledger is None else scene_entries(ledger, history.source.scene_id)
+
+
+def restrict_witnesses(ledger, key, part, unkeyed, witnesses, actor_refs, *, author=None, fingerprints=None):
+    """Restrict existing witnesses. A pending grant or suspicion cannot add a witness."""
+    if not ledger.intact:
+        return frozenset()
+    if not ledger.entries:
+        return witnesses
+    allowed = set(witnesses)
+    for row in ledger.entries.values():
+        subject = row["subject"]
+        posts = subject["kind"] == "posts"
+        if posts and (not key or unkeyed):
+            return frozenset()
+        if row["status"] == "knows" or posts and not any(
+            (p["key"], p["part"]) == (key, part) for p in subject["posts"]
+        ):
+            continue
+        if posts and row["status"] == "suspects" and fingerprints and any(
+            (p["key"], p["part"]) in fingerprints
+            and fingerprints[p["key"], p["part"]] != (p["variant"], p["digest"]) for p in subject["posts"]
+        ):
+            continue
+        audience = row["audience"]
+        if audience.startswith("groups:"):
+            return frozenset()
+        for actor in witnesses:
+            ref = actor_refs.get(actor)
+            if ref is None or audience == ref or (audience == "*" and ref != author):
+                allowed.discard(actor)
+    return frozenset(allowed)

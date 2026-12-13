@@ -8,9 +8,11 @@ cannot all be read. See docs/SCENES.md, "Who heard what".
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 from grimoire.archaeologystore import read_transcript
 from grimoire.core.identity import ChatRef, InstanceRef
+from grimoire.import_v1.history_knowledge import dispatch_guard, guard_basis
 from grimoire.scene import ImportedHistory, imported_history
 from grimoire.scene.transcript import imported_table
 from grimoire.store import LibraryStore, StoreError
@@ -27,11 +29,18 @@ def chat_history(store: LibraryStore, chat: ChatRef, record, snapshot
     pages (a link, a look-alike folder) makes this chat's own pages unreadable too, but a chat with no pages
     is only told about it (``transcripts``): it has no history to lose.
     """
-    pages, problems, recovered = _history_pages(store, chat, "prompt")
+    with store.read_pass():
+        pages, problems, recovered = _history_pages(store, chat, "prompt")
+        basis = guard_basis(store, chat) if recovered and not problems else None
+    visibility = (basis, tuple(pages) if basis[1] is True else None) if basis is not None else None
+    if basis is not None and basis[1] is False:
+        problems.append(("imported_visibility_unavailable", "Repair the reviewed V1 visibility file to use its history in play."))
     if not pages:
-        return (ImportedHistory(frozenset(), (), (), 0) if recovered and not problems else None), problems
+        return (ImportedHistory(frozenset(), (), (), 0, visibility_basis=visibility)
+                if basis is not None else None), problems
     names = _imported_names(snapshot, record)
-    return imported_history(pages, imported_cast(record), names, player=_imported_player(record, names)), problems
+    history = imported_history(pages, imported_cast(record), names, player=_imported_player(record, names))
+    return replace(history, visibility_basis=visibility), problems
 
 
 def chat_transcript(store: LibraryStore, chat: ChatRef, record, snapshot
@@ -43,6 +52,14 @@ def chat_transcript(store: LibraryStore, chat: ChatRef, record, snapshot
         return None, problems
     names = _imported_names(snapshot, record)
     return imported_table(pages, names, player=_imported_player(record, names)), problems
+
+
+def generation_guard(store, scene):
+    visibility = scene.imported.visibility_basis if scene.imported is not None else None
+    if visibility is None:
+        return {}
+    basis, projected = visibility
+    return {"send_guard": dispatch_guard(store, scene.chat, basis, projected=projected)}
 
 
 def history_pages(store: LibraryStore, chat: ChatRef) -> tuple[list, list[tuple[str, str]]]:

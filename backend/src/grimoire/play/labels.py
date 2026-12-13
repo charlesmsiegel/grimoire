@@ -24,6 +24,7 @@ from grimoire.labelling import LabelRefused, facts, label_messages, parse_attemp
 from grimoire.obstacles import Attempt, ObstacleError, check_attempt
 from grimoire.play.accept import next_sequence
 from grimoire.play.adjudicate import frame_of, outcome_lines
+from grimoire.play.history import generation_guard
 from grimoire.play.obstacles import attempt_labels, check_moment, fixed_attempt, open_obstacle, refuse_live_link
 from grimoire.play.obstacles import offered as obstacle_offer
 from grimoire.play.boundaries import HELD, UNREADABLE, check_presented
@@ -138,9 +139,9 @@ def label_action(runner, chat: ChatRef, by, obstacle: str | None = None) -> Labe
     meter = TurnMeter(TurnUsageLedger(plan))
     try:
         with span("provider", calls=1):
-            reply = runner.labeller.label(meter, call, messages)
+            reply = runner.labeller.label(meter, call, messages, **generation_guard(runner.store, scene))
     except Exception as error:  # an approvals callback or adapter bug: the usage so far is still recorded
-        status, reason, decoded = "failed", type(error).__name__, None
+        status, reason, decoded = "failed", getattr(error, "reason", type(error).__name__), None
     else:
         status, reason, decoded = reply.status, reply.reason, reply.decoded
     record_calls(meter)  # 048: one sample per booked attempt, when the call is traced

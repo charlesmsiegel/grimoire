@@ -67,6 +67,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
     sidecars = {row["legacy_id"]: row for row in mapping.get("portrayal_sidecars", ())}
     actors = {(LegacyId.parse(row["legacy_id"]).path, row["v1_ref"]): row["ref"]
               for row in mapping.get("actors", ()) if "v1_ref" in row}
+    knowledge = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == "history_knowledge"}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -91,7 +92,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
         journal = parts[0] == "campaigns" and len(parts) == 3 and parts[1] in selected_campaigns and parts[2] == "journal.json"
         state = _play_state(parts, selected_campaigns)
         group_state = entry["family"] == "campaign_group_state" and parts[1] in selected_campaigns
-        if not (is_scene or is_authored or journal or state or group_state):
+        is_knowledge = entry["family"] == "campaign_knowledge" and parts[1] in selected_campaigns
+        if not (is_scene or is_authored or journal or state or group_state or is_knowledge):
             continue
         legacy = entry.get("legacy_id")
         if not legacy:
@@ -136,6 +138,15 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
             if legacy not in sidecars and before and before["sha256"] == row["sha256"]:
                 continue
             row["uses"] = _group_uses(legacy, sidecars, bool(before))
+        elif is_knowledge:
+            source = knowledge.get(path)
+            if not source and before and before["sha256"] == row["sha256"]:
+                continue
+            use = {"operation": "inspect_knowledge", "status": "pending", "reason": "knowledge_source_unavailable"}
+            if source:
+                use = {"operation": "inspect_knowledge", "status": "planned", "scope": source["scope"],
+                       "ref": source["ref"], "legacy_id": legacy}
+            row["uses"].append(use)
         else:
             row["uses"].append({"operation": "read_journal", "status": "pending", "reason": "journal_consumer_pending"})
         reviewed[path] = row
@@ -207,6 +218,14 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
             _check_history(store, key, digest, use, archive, owner)
         elif use.get("legacy_id") != str(LegacyId(archive, key)):
             raise ValueError("The recorded use names another file")
+        elif use["operation"] == "inspect_knowledge":
+            from grimoire.core.identity import ScopeRef
+            from .history_knowledge import campaign_ledger
+
+            shown = campaign_ledger(store, owner, ScopeRef.parse(use["scope"]))
+            if not shown or not any((file["path"], file["sha256"]) == (key, digest) and file["original"] is not None
+                                    for file in (shown, *shown["alternatives"])):
+                raise ValueError("The imported visibility file does not match this source.")
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 

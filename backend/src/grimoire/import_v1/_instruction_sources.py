@@ -20,6 +20,8 @@ _RESPONSE = re.compile(r"[a-f0-9]{32}")
 def _campaign_file(rest, scenes, identities):
     if len(rest) == 1 and rest[0] in _CAMPAIGN_FILES:
         return _CAMPAIGN_FILES[rest[0]]
+    if len(rest) == 1 and rest[0].casefold() == "knowledge.json":
+        return "history_knowledge"
     if len(rest) == 2 and rest[0] == "scenes":
         for suffix, family in ((".alts.json", "alternates"), (".steering.json", "steering"), (".review.json", "review_witness")):
             if rest[1].endswith(suffix) and rest[1].removesuffix(suffix) in scenes:
@@ -60,6 +62,9 @@ def map_files(mapper):
             continue
         legacy = mapper.legacy(path)
         if mapper.skipped(legacy):
+            continue
+        if scope in partial and family == "history_knowledge":
+            mapper.unresolved(legacy, "whole_file_excluded_by_selection")
             continue
         if scope in partial and family == "response_snapshot":
             if "/".join(rest[1:]) not in snapshot_members.get(scope, ()):

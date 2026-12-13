@@ -122,6 +122,19 @@ def _campaign_states(ctx, args):
         raise ApiRefused("states_unavailable", "The imported campaign roster is unavailable.") from error
 
 
+def _v1_knowledge(ctx, args):
+    from grimoire.history_original import OriginalUnavailable
+    from grimoire.import_v1.history_knowledge import campaign_ledger
+    from grimoire.store import StoreError
+
+    _director(args, "Imported visibility statements")
+    campaign = _campaign(args)
+    try:
+        return {"ledger": campaign_ledger(ctx.store, ctx.owner, campaign)}
+    except (KeyError, TypeError, ValueError, OSError, StoreError, OriginalUnavailable) as error:
+        raise ApiRefused("knowledge_unavailable", "The reviewed V1 visibility file is unavailable.") from error
+
+
 def _campaign_state(ctx, args, *, save=False):
     from grimoire.import_v1.play_state import view
 
@@ -502,7 +515,7 @@ ADAPTER = Adapter("chronicle", owner="115",
                        "campaign_states": _campaign_states, "campaign_state": _campaign_state,
                        "save_campaign_state": _save_campaign_state,
                        "group_states": _group_states, "group_state": _group_state,
-                       "save_group_state": _save_group_state},
+                       "save_group_state": _save_group_state, "v1_knowledge": _v1_knowledge},
                   refusals={CalendarError: "calendar_refused"})
 
 __all__ = ["ADAPTER", "FEATURES", "PROVIDERS"]
