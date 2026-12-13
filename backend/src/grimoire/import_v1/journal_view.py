@@ -175,10 +175,11 @@ def view(store, owner, scope, *, offset=0, expected=None, archive_edition=None):
         if current is None:
             return {"available": False}
         conflict = held(store, index.source)
-        choices = [_edition_key(record) for record in current["editions"]]
+        archived = [record for record in current["editions"] if not conflict or record != current["current"]]
+        choices = [_edition_key(record) for record in archived]
         result = {"available": True, "editions": choices, "removed": current["current"] is None, "conflicted": conflict}
         if archive_edition is not None:
-            matches = [record for record in current["editions"] if _edition_key(record) == archive_edition]
+            matches = [record for record in archived if _edition_key(record) == archive_edition]
             if len(matches) != 1:
                 raise JournalUnavailable("Choose this campaign's approved archived journal edition.")
             selected, = matches

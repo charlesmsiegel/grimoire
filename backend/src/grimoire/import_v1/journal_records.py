@@ -97,11 +97,16 @@ def _row(value, position, slot):
     if isinstance(undone, dict) and not undone.repeated:
         reversal = {"by": _text(undone.get("by")), "ts": _text(undone.get("ts"))}
     target = plan.get("target") if isinstance(plan, dict) else None
-    problems = sorted(key for key in (*_FIELDS, "ref", "undone") if key in value.repeated)
-    problems.extend(key for key in _FIELDS if key in value and shown[key] != value[key] and key not in problems)
+    problems = value.repeated.intersection((*_FIELDS, "ref", "undone"))
+    problems.update(key for key in _FIELDS if key in value and shown[key] != value[key])
+    if "ref" in value and (not isinstance(ref, dict) or ref.repeated
+                           or any(key in ref and record[key] != ref[key] for key in ("kind", "id"))):
+        problems.add("ref")
+    if "undone" in value and (reversal is None or not reversal["by"] or reversal["by"] != undone.get("by")):
+        problems.add("undone")
     return {**shown, "slot": slot, "position": position, "ref": record, "undone": reversal,
-            "offer": _offer(value, target), "problems": problems,
-            "link_evidence": not value.repeated.intersection(("id", "undone", "reverted", "source"))}
+            "offer": _offer(value, target), "problems": sorted(problems),
+            "link_evidence": not problems.intersection(("id", "undone", "reverted", "source"))}
 
 
 def read(raw):

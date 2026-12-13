@@ -266,6 +266,11 @@ def test_reversal_census_includes_placeholders_and_honors_reciprocal_order():
     rows, current = parse([original, reversal, oversized])
     assert rows[-1]["slot"] == 3 and rows[-1]["id"] == "j2" and rows[-1]["problems"] == ["unrepresentable"]
     assert _reversal_links(rows, current, []) == ({}, {})
+    rows, current = parse([{"id": "old?", "undone": {"by": "later\ud800"}, "ref": {"kind": 1}},
+                           {"id": "later?", "source": "undo", "reverted": "old\ud800"}])
+    assert rows[0]["undone"]["by"] == "later?" and rows[1]["reverted"] == "old?"
+    assert rows[0]["problems"] == ["ref", "undone"] and rows[1]["problems"] == ["reverted"]
+    assert _reversal_links(rows, current, []) == ({}, {})
 
 
 def test_scoped_journals_remain_distinct_under_the_same_display_name_and_case_alias(tmp_path, tagged):  # noqa: F811

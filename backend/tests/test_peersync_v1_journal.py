@@ -97,12 +97,18 @@ def test_a_kept_competitor_after_preview_holds_journal_even_with_unchanged_local
         journal_source(source, rows=3, value="New proposal awaiting approval.")
         proposed = _plan(primary, source, desktop)
         assert proposed.preview()
+        unheld = view(desktop.store, OWNER, SCOPE)["selected"]
         path = "/".join(manifest_parts(INDEX.source))
         current = desktop.store.read_exact(path)
         report = exchange(desktop, phone)
         assert any(conflict.path == path for conflict in report.conflicts)
         assert desktop.store.read_exact(path) == current
-        assert view(desktop.store, OWNER, SCOPE)["conflicted"] is True
+        held = view(desktop.store, OWNER, SCOPE)
+        assert held["conflicted"] and "rows" not in held and unheld not in held["editions"]
+        with pytest.raises(ValueError, match="approved archived journal"):
+            view(desktop.store, OWNER, SCOPE, archive_edition=unheld)
+        earlier, = held["editions"]
+        assert view(desktop.store, OWNER, SCOPE, archive_edition=earlier)["rows"]
         with pytest.raises(StaleWrite, match="held revision"):
             proposed.apply()
 
