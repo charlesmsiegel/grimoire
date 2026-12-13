@@ -194,11 +194,11 @@ def test_unsupported_state_is_counted_as_a_loss(library, home):
     write(library / CAMPAIGN / "scenes" / f"{SID}.alts.json", json.dumps({"anchor": 1, "runs": [{}, {}]}))
     write(library / CAMPAIGN / "responses.json", json.dumps(
         {"scenes": {"x": {"responses": {"r": {"variants": [{}, {}, {}]}}}}}))
-    write(library / CAMPAIGN / "knowledge.json", "{}")
+    write(library / CAMPAIGN / "facts.json", "{}")
     losses = {x["path"]: (x["what"], x["detail"]) for x in run(library, home)["losses"]}
     assert losses[f"{CAMPAIGN}/scenes/{SID}.alts.json"] == ("scene_alts", "2 reroll runs")
     assert losses[f"{CAMPAIGN}/responses.json"] == ("campaign_state", "3 response variants")
-    assert losses[f"{CAMPAIGN}/knowledge.json"] == ("campaign_state", "")
+    assert losses[f"{CAMPAIGN}/facts.json"] == ("campaign_state", "")
 
 
 # ---- roots -------------------------------------------------------------------------------------
