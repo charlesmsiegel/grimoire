@@ -1,6 +1,7 @@
 """Publish a verified scene, preserving local edits and immutable legacy transcript pages."""
 from __future__ import annotations
 
+from grimoire.chats.schemas import carry_protection
 from grimoire.scene_responses.schemas import base_schema, protected_schema
 
 import hashlib
@@ -280,8 +281,15 @@ def _identity_change(plan, scene, stored, target, prior, existing, desired):
         plan._unresolve(scene.legacy_id, reason, str(scene.ref))
         return True
     history = replace(prior, status=status)
-    schema = RECOVERED_CHAT_SCHEMA if base_schema(stored.schema) == stored.schema else protected_schema(RECOVERED_CHAT_SCHEMA)
-    record = replace(stored, schema=schema, payload=recovered_chat_to_payload(history))
+    schema = carry_protection(stored.schema, RECOVERED_CHAT_SCHEMA)
+    extra = stored.extra
+    from grimoire.chats.schemas import KNOWLEDGE_BINDING
+
+    binding = extra.get(KNOWLEDGE_BINDING)
+    if isinstance(binding, Mapping) and base_schema(binding.get("identity_schema")) == CHAT_SCHEMA:
+        compatible = carry_protection(binding["identity_schema"], RECOVERED_CHAT_SCHEMA)
+        extra = {**extra, KNOWLEDGE_BINDING: {**binding, "identity_schema": compatible}}
+    record = replace(stored, schema=schema, extra=extra, payload=recovered_chat_to_payload(history))
     record = _with_response_files(plan, scene, record)
     plan.history_expected[target.path] = target.etag
     target.outcome, target.envelope = "write", record
@@ -307,6 +315,8 @@ def _with_response_files(plan, scene, record):
         if item["scope"] not in (own, campaign.world):
             continue
         family, path = item["family"], item["path"]
+        if family == "history_knowledge":
+            continue
         if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):
             continue
         if family == "rewrites" and path.rsplit("/", 1)[-1] != f"{scene.history.source.scene_id}.json":

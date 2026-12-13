@@ -67,7 +67,7 @@ _ALLOCATION_ATTEMPTS = 16
 def _display_chat(view, ref, stored):
     from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA
 
-    if stored.record.schema == RECOVERED_CHAT_SCHEMA:
+    if base_schema(stored.record.schema) == RECOVERED_CHAT_SCHEMA:
         from grimoire.history_cast import projection
 
         return projection(view, ref, stored)[0]

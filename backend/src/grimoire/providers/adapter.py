@@ -16,6 +16,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -176,7 +177,8 @@ class ProviderAdapter:
                 post_images=None, approvals: Approvals | None = None,
                 on_delta: Callable[[str], None] | None = None,
                 cancel: CancelToken | None = None,
-                redo_after_delivery: bool = False, request_variants=None, before_dispatch=None) -> CallResult:
+                redo_after_delivery: bool = False, request_variants=None, before_dispatch=None,
+                send_guard=None) -> CallResult:
         """Run one planned call; see the module docstring and ``docs/PROVIDERS.md``."""
         if not isinstance(meter, TurnMeter):
             raise ValueError("execute needs the turn's TurnMeter")
@@ -207,7 +209,7 @@ class ProviderAdapter:
         remaining = meter._begin(call, digest, redo_after_delivery, len(routes))
         try:
             result = self._run(meter, call, request, routes, handle, approvals, on_delta,
-                               cancel, remaining, post_images, request_variants, before_dispatch)
+                               cancel, remaining, post_images, request_variants, before_dispatch, send_guard)
             status = result.status
             return result
         finally:
@@ -220,7 +222,8 @@ class ProviderAdapter:
     def _run(self, meter: TurnMeter, call: PlannedCall, request: ModelRequest,
              routes: tuple[RouteChoice, ...], handle: WorkerHandle,
              approvals: Approvals | None, on_delta: Callable[[str], None] | None,
-             cancel: CancelToken, remaining: int, post_images=None, request_variants=None, before_dispatch=None) -> CallResult:
+             cancel: CancelToken, remaining: int, post_images=None, request_variants=None, before_dispatch=None,
+             send_guard=None) -> CallResult:
         reports: list[AttemptReport] = []
 
         def result(status: ResultStatus, **kw) -> CallResult:
@@ -280,7 +283,7 @@ class ProviderAdapter:
                     return result("cancelled")
                 before_dispatch(choice, body)
             attempt = self._attempt(meter, call, number, label, endpoint, url, body, key,
-                                    on_delta, cancel)
+                                    on_delta, cancel, send_guard=send_guard)
             reports.append(attempt.report)
             state = attempt.state
             if attempt.booking != "precise":
@@ -307,7 +310,7 @@ class ProviderAdapter:
 
     def _attempt(self, meter: TurnMeter, call: PlannedCall, number: int, label: str,
                  endpoint: ProviderEndpoint, url: str, body: bytes, key: Secret | None,
-                 on_delta: Callable[[str], None] | None, cancel: CancelToken) -> _Attempt:
+                 on_delta: Callable[[str], None] | None, cancel: CancelToken, *, send_guard=None) -> _Attempt:
         """One attempt. Whatever ends it (including an exception), it is booked."""
         attempt = _Attempt(state=StreamState(protocol=endpoint.protocol))
         state = attempt.state
@@ -330,11 +333,12 @@ class ProviderAdapter:
             if clock() - start >= timeouts.total:  # connecting used up the whole attempt
                 attempt.error = ProviderError("timeout")
                 return attempt
-            sent = True  # everything after connect() may have reached the provider
-            attempt.outcome = "failed"
             try:
-                response = connection.send(body, _headers(endpoint), key,
-                                           key_scheme=_key_scheme(endpoint))
+                with send_guard() if send_guard is not None else nullcontext():
+                    sent = True
+                    attempt.outcome = "failed"
+                    response = connection.send(body, _headers(endpoint), key,
+                                               key_scheme=_key_scheme(endpoint))
             except TransportError as error:
                 attempt.error = ProviderError(
                     self._deadline_kind(start, timeouts.total, error.kind))

@@ -79,6 +79,7 @@ class ImportedHistory:
     table: tuple[HeardLine, ...]
     posts: int
     by_actor: Mapping[InstanceRef, tuple[HeardLine, ...]] = field(default_factory=lambda: MappingProxyType({}))
+    visibility_basis: tuple[str, bool | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)

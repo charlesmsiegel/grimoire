@@ -7,7 +7,7 @@ from collections.abc import Mapping
 
 from grimoire import history_directions as directions
 from grimoire.chats import CHAT_SCHEMA, chat_from_payload
-from grimoire.chats.schemas import base_schema
+from grimoire.chats.schemas import KNOWLEDGE_BINDING, base_schema, knowledge_protected
 from grimoire.core.identity import ChatRef, ScopeRef, SourceRef, TranscriptRef
 from grimoire.history_original import ORIGINAL_SCHEMA, OriginalUnavailable, decode_part, descriptors
 from grimoire.recovered_history import (
@@ -126,6 +126,47 @@ def _history(data, ref):
     if schema == CHAT_SCHEMA:
         chat_from_payload(ref, env.schema, env.payload)
     return recovered_chat_from_payload(ref, RECOVERED_CHAT_SCHEMA, payload), env
+
+
+def _knowledge_dependencies(files, history, envelope, dependencies):
+    from grimoire.scene_material import SourceFile, file_descriptors
+
+    scene = _path(history.ref)
+    binding = envelope.extra.get(KNOWLEDGE_BINDING)
+    if (not knowledge_protected(envelope.schema) or not isinstance(binding, Mapping)
+            or binding.get("archive") != history.source.archive_id or binding.get("campaign") != history.source.campaign):
+        raise _Missing(scene, "imported visibility metadata differs from its scene")
+    if binding.get("file") is None and isinstance(binding.get("pending"), str):
+        return
+    pin = SourceRef.parse(binding["file"])
+    path = _path(pin)
+    dependencies.add(path)
+    record = _document(files, path, parse_record, "V1 visibility file is unavailable")
+    source = SourceFile(**record.payload["source"])
+    if (record.owner != envelope.owner or source.pin != pin or record.address != pin
+            or source.archive != history.source.archive_id or source.scope != str(history.ref.scope)
+            or source.family != "history_knowledge" or source.path != f"campaigns/{history.source.campaign}/knowledge.json"):
+        raise _Missing(path, "V1 visibility file owner, scope or identity differs")
+    manifest_path = "/".join(manifest_parts(pin.source))
+    dependencies.add(manifest_path)
+    manifest = _document(files, manifest_path, parse_source, "V1 visibility archive is unavailable")
+    if manifest.source != pin.source or manifest.owner != envelope.owner:
+        raise _Missing(manifest_path, "V1 visibility archive ownership differs")
+    chunks = file_descriptors(pin, record)
+    dependencies.update(_path(SourceRef.parse(item["ref"])) for item in chunks)
+    _verify_bytes(files, pin, chunks, record.owner, source.size, source.sha256)
+
+
+def _require_current_knowledge_schema(current, candidate, path):
+    if path not in current:
+        return
+    try:
+        schema = parse_strict(current[path]).get("schema")
+    except ValueError:
+        return
+    if knowledge_protected(schema):
+        if not knowledge_protected(parse_strict(candidate).get("schema")):
+            raise _Missing(path, "a protected V1 visibility scene cannot be replaced with unprotected metadata")
 
 
 def _responses(files, chat, env, verified, dependencies):
@@ -378,6 +419,8 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
         if kind != "chat":
             continue
         try:
+            if ref in chats:
+                _require_current_knowledge_schema(current, files[path], path)
             entry = _history(files[path], ref)
             if entry is None:
                 continue
@@ -387,6 +430,15 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
             if ref in chats:
                 dependent_paths[directions.source_for(history.source.archive_id)].update(chats[ref])
             pin = history.source.original_ref(ref)
+            if (knowledge_protected(envelope.schema) or envelope.extra.get(KNOWLEDGE_BINDING) is not None) and (
+                    ref in chats or pin.source in archives or pin.source in response_archives or ref.campaign_id in scopes):
+                dependencies = {path}
+                try:
+                    _knowledge_dependencies(files, history, envelope, dependencies)
+                except (ValueError, TypeError, KeyError) as error:
+                    failure = error if isinstance(error, _Missing) else _Missing(path, "invalid V1 visibility dependency")
+                    block((*dependencies, failure.path), failure)
+                    raise failure from error if failure is not error else None
             if (envelope.extra.get("response_files") or envelope.extra.get("response_state")) and (
                     ref in chats or pin.source in archives or pin.source in response_archives or ref.campaign_id in scopes):
                 dependencies = {path}

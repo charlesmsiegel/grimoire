@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 
+from grimoire.chats.schemas import base_schema
 from grimoire.scene_instructions.composition import normalized_note
-from grimoire.scene_responses.schemas import PLAYABLE_CHOICES, RECOVERED_CHOICES
 from grimoire.store.layout import address_parts
 
 FAMILIES = {"steering": "scene_steering", "authors_notes": "campaign_state"}
@@ -21,7 +21,7 @@ def _pinned_scenes(plan):
             if target is None or target.outcome not in ("write", "present", "kept"):
                 continue
             record = target.envelope if target.outcome == "write" else plan.store.read(scene.ref).record
-            if record.schema not in (PLAYABLE_CHOICES, RECOVERED_CHOICES):
+            if record.schema == base_schema(record.schema):
                 continue
             for pin in record.extra.get("response_files", ()):
                 by_pin.setdefault(pin, []).append(scene.history)

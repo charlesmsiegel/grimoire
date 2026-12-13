@@ -141,7 +141,20 @@ class SceneClaims:
 def history_base(record, history, label):
     """Canonical identity-bearing contents; the owner may edit the title or explicitly approve a future."""
     payload = recovered_chat_to_payload(replace(history, label=label, future=None))
-    return etag(render(scope_record_document(replace(record, payload=payload), None)))
+    return etag(render(scope_record_document(replace(_identity_record(record), payload=payload), None)))
+
+
+def _identity_record(record):
+    from grimoire.chats.schemas import KNOWLEDGE_BINDING, base_schema, knowledge_protected
+
+    if not knowledge_protected(record.schema):
+        return record
+    binding = record.extra.get(KNOWLEDGE_BINDING, {})
+    schema = binding.get("identity_schema") if isinstance(binding, Mapping) else None
+    if knowledge_protected(schema) or base_schema(schema) != base_schema(record.schema):
+        return record
+    return replace(record, schema=schema, extra={key: value for key, value in record.extra.items()
+                                                if key != KNOWLEDGE_BINDING})
 
 
 def identity_evidence(plan, inventory):
@@ -167,12 +180,14 @@ def identity_evidence(plan, inventory):
             if scene.ref in plan.readmissions:
                 base = plan.readmissions[scene.ref]
             elif target is not None and target.outcome == "write":
+                if scene.ref in plan.visibility_only and prior:
+                    continue
                 if readmitted:
                     record = target.envelope
                     actual = recovered_chat_from_payload(scene.ref, record.schema, record.payload)
                     base = history_base(record, actual, "")
                 else:
-                    base = etag(render(scope_record_document(target.envelope, None)))
+                    base = etag(render(scope_record_document(_identity_record(target.envelope), None)))
             elif not unique and str(scene.ref) not in result:
                 # A collision still forbids play when an old receipt lacks the proof and local
                 # edits prevent replacing the chat.

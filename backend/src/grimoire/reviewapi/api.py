@@ -990,6 +990,7 @@ def _receipt_report_view(report: Mapping) -> dict:
     view.update(_authored_report(report.get("authored_records", []), report.get("not_imported", [])))
     if "portrayal_sidecars" in report:
         view["portrayal_sidecars"] = bounded(report["portrayal_sidecars"], MAX_ROWS)
+    view["knowledge_sources"] = bounded(list(report.get("knowledge_sources", ())), MAX_ROWS)
     for key in ("losses", "unresolved", "manifest_unresolved", "flags", "skipped"):
         view[key] = bounded(list(report.get(key, [])), MAX_ROWS)
     return view
@@ -1005,6 +1006,7 @@ def _v1_review_view(review: Mapping) -> dict:
             "selection": review.get("selection"), "outcome_counts": tally,
             "outcomes": bounded([{"path": path, "outcome": outcome} for path, outcome in outcomes.items()], MAX_ROWS),
             "mapping": {key: bounded(list(rows), MAX_ROWS) for key, rows in review.get("mapping", {}).items()},
+            "knowledge_sources": bounded(list(review.get("knowledge_sources", ())), MAX_ROWS),
             "unresolved": bounded(list(review.get("unresolved", [])), MAX_ROWS),
             **_authored_report(list(review.get("mapping", {}).get("records", [])), list(review.get("not_imported", []))),
             "skipped": review.get("skipped", []), "flags": bounded(list(review.get("flags", [])), MAX_ROWS),

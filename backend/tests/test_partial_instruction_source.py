@@ -53,3 +53,31 @@ def test_a_narrower_rerun_keeps_prior_full_custody_active(tmp_path):
     assert current.etag == before.etag
     assert original in current.record.extra["response_files"]
     env.store.close()
+
+
+def test_knowledge_with_a_declined_scene_needs_reviewed_whole_file_custody(tmp_path):
+    from contextlib import closing
+
+    from grimoire.chats.schemas import KNOWLEDGE_BINDING
+    from test_recovered_scene_import import CHAT
+    from test_v1_history_knowledge_release import KNOWLEDGE_FILE, document, statement
+
+    env = Env(tmp_path)
+    with closing(env.store):
+        excluded = f"{CAMPAIGN}/scenes/002--another.md"
+        write(env.v1, excluded, frontmatter([("identity", "f" * 32)], "**You:** Elsewhere.\n"))
+        write(env.v1, KNOWLEDGE_FILE, document(statement(), statement(scene="f" * 32)))
+        env.rescan()
+        selection = replace(Selection.proposed(env.manifest), skip=frozenset({f"v1:{ARCHIVE}:{excluded}"}))
+
+        narrow = env.plan(selection)
+        assert not any(row["family"] == "history_knowledge" for row in narrow.review()["mapping"].get("instruction_sources", ()))
+        narrow.apply()
+        entry = env.store.read(CHAT).record.extra[KNOWLEDGE_BINDING]
+        assert entry["file"] is None and entry["pending"] == "knowledge_source_unavailable"
+
+        env.plan(Selection.proposed(env.manifest)).apply()
+        before = env.store.read(CHAT)
+        assert before.record.extra[KNOWLEDGE_BINDING]["pending"] is None
+        env.plan(selection).apply()
+        assert env.store.read(CHAT).etag == before.etag

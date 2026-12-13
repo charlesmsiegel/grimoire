@@ -37,6 +37,8 @@ from grimoire.chatstore import ChatChange, ChatCommit, ChatLibrary, InvalidBindi
 from grimoire.core.identity import ChatRef, InstanceRef, ScopeRef, SourceRef, TranscriptRef
 from grimoire.core.index import name_key
 from grimoire.effective import chat_snapshot
+from grimoire.import_v1.history_knowledge import guard_basis, scoped_policy
+from grimoire.play.historical_pages import history_record
 from grimoire.play.history import history_pages, imported_cast, imported_voices
 from grimoire.scenestore import SceneLibrary
 from grimoire.store import InvalidEnvelope, LibraryStore, RecordNotFound, ScopeRecord, StaleWrite, StoreError
@@ -235,6 +237,9 @@ class SceneTransfer:
         pages, page_problems = history_pages(self.store, origin)
         turns = self._scenes.turns(origin)
         history_problems = [problem for problem in page_problems if problem[0] == "imported_history_unreadable"]
+        envelope = self.store.read(origin).record
+        if not history_problems and _visibility_blocks_copy(self.store, envelope, origin):
+            history_problems.append(("history_visibility", "This copy cannot retain the imported visibility policy."))
         history_problems += [("turns", f"{path}:{code}") for path, code in turns.problems]
         if turns.fork is not None:
             history_problems.append(("fork", turns.fork.describe()))
@@ -445,10 +450,18 @@ class SceneTransfer:
         turns = self._scenes.turns(origin)
         played = tuple(sorted((stored.record.turn_id, stored.etag) for stored in (*turns.turns, *turns.set_aside)))
         problems = (tuple(str(problem) for problem in found.problems), turns.problems, turns.conflicted)
-        return chat, pages, played, problems
+        return chat, pages, played, problems, guard_basis(self.store, origin)
 
 
 # -- helpers -------------------------------------------------------------------------------------
+
+def _visibility_blocks_copy(store, record, chat):
+    history = history_record(record, chat)
+    if history is None:
+        return False
+    policy = scoped_policy(store, record, history)
+    return policy is not None and (not policy.intact or bool(policy.entries))
+
 
 def _select(items: Iterable[HistoryItem], carried: frozenset[InstanceRef], left: Iterable[Left]
             ) -> tuple[tuple[HistoryItem, ...], tuple[Omitted, ...]]:

@@ -7,7 +7,7 @@ import json
 from grimoire.scene_responses.library import load_choices, scene_posts, source_files
 from grimoire.scene_responses.projections import visible_candidate
 from grimoire.scene_responses.rewrites import originals
-from grimoire.scene_responses.schemas import PLAYABLE_CHOICES, RECOVERED_CHOICES
+from grimoire.chats.schemas import base_schema
 from grimoire.scene_responses.selection import ChoiceRefused, invalidation, put_state, read_state, revised_variant
 from grimoire.scene_material import read_file
 from grimoire.import_v1._history_publish import local_state
@@ -112,7 +112,7 @@ def _edit(api, args, operation):
         with api.store.lock:
             chat, current, groups, posts = _read(api, args)
             _, history, _ = recovered._required(api, args)
-            if current.record.schema not in (PLAYABLE_CHOICES, RECOVERED_CHOICES):
+            if current.record.schema == base_schema(current.record.schema):
                 raise ApiRefused("response_upgrade_required", "Review the source-backed upgrade before editing these replies.")
             if args.get("expected") != current.etag:
                 raise ApiRefused("changed", "The scene changed. Reopen its response choices.")
