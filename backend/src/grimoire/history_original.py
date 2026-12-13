@@ -19,7 +19,8 @@ CHUNK_BYTES = 48 * 1024
 
 def is_attachment_kind(source: str, kind: str) -> bool:
     stage_attachment = kind in {"historical-stage", "historical-stage-base", "historical-checkpoint", "stage-presentation"}
-    return (stage_attachment and source.startswith(("view:", "cast:")) or source.startswith("import:") and
+    return (kind == "layer" and source.startswith(("v1-tracker:", "v1-tracker-edit:"))
+            or stage_attachment and source.startswith(("view:", "cast:")) or source.startswith("import:") and
             (kind in {"scene-file", "scene-file-chunk", "instruction-file", "response-state"} or (source.endswith(":history") and kind == "v1-direction")
              or (":i-" in source and kind == "direction")))
 

@@ -300,6 +300,8 @@ def test_imported_stage_matches_tagged_reader(tmp_path, released, mode):
     from v1_fixture import BLUE, CAMPAIGN, RED, SID, write
 
     env = Env(tmp_path)
+    if mode == "private":
+        write(env.v1, "worlds/saltmarch/tracker.json", '{"change":{"true_mood":{"aware":"self"}}}')
     write(tmp_path, "casual.png", BLUE)
     write(tmp_path, "armor.png", RED)
     python, sources = released
@@ -376,6 +378,19 @@ def test_imported_stage_matches_tagged_reader(tmp_path, released, mode):
         assert seen == expected.keys()
 
     check(env.store.root)
+    if mode == "private":
+        from grimoire.app.appapi import AppApi
+
+        with Device(env.store.root, runtime=False) as device:
+            before = device("history.page", chat=str(chat), page=1)
+            app = AppApi(device.api)
+            args = {"archive_id": ARCHIVE, "level": "world", "target": "world:saltmarch"}
+            fields = app.call("tracker.fields", args)
+            proposal = app.call("tracker.layer_plan", {**args, "expected": fields["expected"], "layer": {
+                "change": {"true_mood": {"aware": "present"}, "visible_mood": {"type": "text"}}}})["proposal"]
+            app.call("imports.proposal_apply", {"proposal": proposal["proposal"], "digest": proposal["digest"]})
+            assert device("history.page", chat=str(chat), page=1) == before
+            assert "private-synthetic" not in json.dumps(before)
     if mode == "multipart":
         phone = phone_library(tmp_path / "phone")
         pair_devices(env.store.root, phone)

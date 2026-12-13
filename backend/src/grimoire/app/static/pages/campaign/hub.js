@@ -20,6 +20,7 @@ import { quickReplyEditor } from "../chat/quick-reply-editor.js";
 import { effectDetails, weighed } from "./shown.js";
 import { itemHref, itemId, served as inboxServed } from "../inbox/feed.js";
 import { scopeEditor } from "../chat/scoped-instructions.js";
+import { trackerPanel } from "../tracker-fields.js";
 import { coverBand } from "../art/covers.js";
 
 const AUDIENCES = [{ value: "table", label: "Table view" }, { value: "director", label: "Director view" }];
@@ -102,6 +103,10 @@ export async function showHub(root, ctx, campaign, asked, audience) {
   if (found && audience === "director" && ctx.has("campaign.imported_relationships")) root.append(relationshipsPanel(ctx, campaign));
   if (found && audience === "director" && ctx.has("campaign.imported_facts")) root.append(factsPanel(ctx, campaign));
   if (found && audience === "director" && ctx.has("quick_replies.read")) root.append(quickReplyEditor(ctx, "campaign:" + campaign));
+  if (found && audience === "director" && ctx.has("tracker.scopes")) {
+    root.append(trackerPanel(ctx, "campaign", "campaign:" + campaign));
+    if (chat) root.append(trackerPanel(ctx, "scene", chat));
+  }
   if (!chat) {
     if (authored && audience !== "director") root.append(ui.buttonLink("Director view", "campaign", [campaign], { audience: "director" }));
     root.append(ui.empty(listing.complete ? "This campaign has no chats in this library."

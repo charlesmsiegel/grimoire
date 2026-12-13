@@ -496,6 +496,7 @@ class Scope:
         result["greeting_collection_keys"] = projected.get("greeting_collection_keys", {})
         result["mechanics_sheets"] = projected.get("mechanics_sheets", [])
         result["mechanics_packs"] = projected.get("mechanics_packs", [])
+        result["tracker_settings"] = projected.get("tracker_settings", {})
         result["warnings"] = [r for r in projected["findings"] if r["severity"] != "info"]
         result.update(definitions=claimants, instances=ii["instances"],
                       links=[r for r in ii["proposed_links"] if {r["subject"], r["object"]} <= candidates],
@@ -527,6 +528,10 @@ class Scope:
         m["worlds"] = [r for r in m["worlds"] if r["id"] in self.parents | self.full_worlds]
         m["campaigns"] = [{**r, "inheritance": [], "appearances": r["appearances"] if r["id"] in self.parent_of else []}
                           for r in m["campaigns"] if r["id"] in self.campaigns]
+        if "tracker_settings" in m:
+            settings = m["tracker_settings"]
+            m["tracker_settings"] = {**settings, "campaigns": {cid: row for cid, row in settings["campaigns"].items()
+                                                              if cid in self.campaigns}}
         m["reviewed_full_worlds"] = sorted(self.full_worlds)
         m["mechanics_sheets"] = [r for r in m.get("mechanics_sheets", ()) if owned(r["path"])]
         m["mechanics_packs"] = [r for r in m.get("mechanics_packs", ()) if r["id"] in self.packs]

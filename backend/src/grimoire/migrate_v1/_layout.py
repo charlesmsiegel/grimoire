@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ._mechanics import member_role, sheet_coordinates
+from ._text import HEX32
 
 DIRECTORY = "directory"
 INTERPRETED = "interpreted"
@@ -42,6 +43,7 @@ WORLD_UNSUPPORTED_FILES = frozenset({"tags.md", "calendar.json", "plotmap.json"}
 CAMPAIGN_LEDGERS = {"sync.md": "ledger_sync", "deleted.json": "ledger_deleted",
                     "detached.json": "ledger_detached", "appearances.json": "ledger_appearances"}
 CHANGE_JOURNAL = "change_journal"
+TRACKER_FIELD_LAYER = "tracker_field_layer"
 RELATIONSHIP_FILES = {"relationships.json": "relationship_standing",
                       "relationship_history.json": "relationship_history"}
 CAMPAIGN_FACTS = "campaign_facts"
@@ -51,7 +53,7 @@ CAMPAIGN_UNSUPPORTED_FILES = frozenset({
     "sheet_baselines.json", "proposals.json", "plot.json",
     "commitments.json", "events.json",
     "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json", "clock.json",
-    "weather.json", "tracker.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
+    "weather.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
     "commits.json", "provenance.json", "played.json", "attempts.json", "replay.json",
     "authors_notes.json", "membership_review_tokens.json", "revision.txt",
     "activity.txt", "plotmap.json"})
@@ -161,6 +163,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(CAMPAIGN_FACTS, **scope)
         if name.casefold() == "quick_replies.json":
             return _interpreted("quick_replies", **scope)
+        if name.casefold() == "tracker.json":
+            return Layout(HASHED, TRACKER_FIELD_LAYER, scope)
         if campaign and name in CAMPAIGN_UNSUPPORTED_FILES:
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:
@@ -168,6 +172,9 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
         return _UNKNOWN
     if head == "sheets" and (coords := sheet_coordinates(rest, scope)):
         return Layout(HASHED, "rules_sheet", coords)
+    if (campaign and len(rest) == 3 and head.casefold() == "tracker"
+            and HEX32.fullmatch(rest[1].casefold()) and name.casefold() == "fields.json"):
+        return Layout(HASHED, TRACKER_FIELD_LAYER, {**scope, "scene_identity": rest[1].casefold()})
     if campaign and head in CAMPAIGN_UNSUPPORTED_DIRS:
         return _unsupported("campaign_state", **scope)
     if not campaign and head == "sheets":

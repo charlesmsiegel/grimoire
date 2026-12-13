@@ -14,6 +14,7 @@ from grimoire.chats import CHAT_SCHEMA, chat_from_payload
 from grimoire.core.identity import TranscriptRef, TurnRef
 from grimoire.scene.model import parse_turn_id
 from grimoire.history_original import original_records
+from grimoire.migrate_v1._layout import TRACKER_FIELD_LAYER
 from grimoire.recovered_history import (
     HISTORY_PAGE_SCHEMA, RECOVERED_CHAT_SCHEMA, HistoryPage, history_page_to_payload,
     page_set_gap, recovered_chat_from_payload, recovered_chat_to_payload, verified_page,
@@ -319,7 +320,7 @@ def _with_response_files(plan, scene, record):
         family, path = item["family"], item["path"]
         if family in (
             "history_knowledge", "change_journal", "campaign_facts", "relationship_standing", "relationship_history",
-            QUICK_REPLIES,
+            QUICK_REPLIES, TRACKER_FIELD_LAYER,
         ) or family in CHRONICLE_FILES:
             continue
         if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):

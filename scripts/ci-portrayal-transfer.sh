@@ -4,7 +4,8 @@ set -euo pipefail
 release=e4c4ec4abacd0beb87fc9f1cdd06e6787d5a88ce
 previous=07a0a249f97eae4999f3ad99d8c8f1d5c3a41828
 previous_state_and_history=afca6660803f0c3d9b32f1f3491313fa1362bfc1
-for revision in "$release" "$previous" "$previous_state_and_history"; do
+previous_tracker=b8c2db88ce5cd8c9a96282a1b38d6c13e572c1d8
+for revision in "$release" "$previous" "$previous_state_and_history" "$previous_tracker"; do
   if ! git cat-file -e "$revision^{commit}"; then
     git fetch --no-tags --depth=1 origin "$revision"
   fi
@@ -36,6 +37,7 @@ python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_v1_journal_transfer.py \
   backend/tests/test_v1_relationship_standing.py \
   backend/tests/test_v1_campaign_facts.py \
+  backend/tests/test_v1_tracker_layers.py 'backend/tests/test_import_v1_stage_art.py::test_imported_stage_matches_tagged_reader[private]' \
   backend/tests/test_variant_reader_compatibility.py::test_played_response_choice_upgrade_refuses_the_preceding_v2_reader \
   backend/tests/test_v1_chronicle_release.py \
   backend/tests/test_v1_quick_reply_release.py
@@ -49,7 +51,7 @@ required.update({"test_v1_group_state_release", "test_v1_group_state_browser"})
 required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge_browser",
                  "test_variant_reader_compatibility", "test_v1_chronicle_release", "test_v1_journal_transfer",
                  "test_v1_relationship_standing", "test_v1_campaign_facts",
-                 "test_v1_quick_reply_release"})
+                 "test_v1_quick_reply_release", "test_v1_tracker_layers", "test_import_v1_stage_art"})
 executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
 skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
 missing = required - executed

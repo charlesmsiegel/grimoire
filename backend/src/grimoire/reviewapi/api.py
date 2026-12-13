@@ -301,10 +301,13 @@ class ReviewApi:
 
     # -- proposals ------------------------------------------------------------------------------
     def _propose(self, kind: str, preview: Callable[[], dict[str, bytes]], commit: Callable[[], dict], view: dict,
-                 *, diffs: Mapping[str, str] | None = None, reject: Callable[[], None] | None = None) -> dict:
+                 *, diffs: Mapping[str, str] | None = None, reject: Callable[[], None] | None = None,
+                 authorize: Callable[[], None] | None = None) -> dict:
+        if authorize is not None:
+            authorize()
         files = file_views(preview(), self._current, diffs)
         return self.proposals.add(kind, preview=preview, commit=commit, view=view, files=files,
-                                  reject=reject).describe()
+                                  reject=reject, authorize=authorize).describe()
 
     def _current(self, path: str) -> bytes | None:
         return self.store.read_exact(path)
@@ -315,6 +318,8 @@ class ReviewApi:
         if proposal is None:
             raise ReviewRefused("no_proposal", "no such proposal here: it was applied, rejected, dropped or made "
                                 "before the app restarted. Preview it again")
+        if proposal.authorize is not None:
+            proposal.authorize()
         return proposal
 
     def _proposal_get(self, args: Mapping[str, object]) -> dict:

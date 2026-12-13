@@ -1110,7 +1110,13 @@ class LibraryStore:
 
     def definition_fits(self, ref: SourceRef) -> bool:
         """Whether this pinned destination and its keep-both slot fit this library's filesystem."""
-        parts = definition_parts(ref)
+        return self._record_fits(definition_parts(ref))
+
+    def manifest_fits(self, source: str) -> bool:
+        """Whether the canonical manifest and its keep-both slot fit the library."""
+        return self._record_fits(manifest_parts(source))
+
+    def _record_fits(self, parts) -> bool:
         with self.lock:
             try:
                 self._access.guard.check_write(parts, staging_device=None)

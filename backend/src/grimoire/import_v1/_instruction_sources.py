@@ -6,7 +6,7 @@ import json
 import re
 
 from grimoire.core.identity import ScopeRef
-from grimoire.migrate_v1._layout import CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATIONSHIP_FILES, effective_file_spelling
+from grimoire.migrate_v1._layout import CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATIONSHIP_FILES, TRACKER_FIELD_LAYER, effective_file_spelling
 from grimoire.scene_material import SourceFile
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts
@@ -56,6 +56,9 @@ def partial_campaign(mapper, cid):
 
 
 def map_files(mapper):
+    from .tracker_layer_input import capture
+
+    mapper.tracker_layer_inputs = capture(mapper)
     campaigns = {c.v1_id: c for c in mapper.out.campaigns}
     scene_ids = {cid: {s.history.source.path.rsplit("/", 1)[-1][:-3] for s in c.scenes}
                  for cid, c in campaigns.items()}
@@ -197,8 +200,12 @@ def publish_files(plan, admitted):
             continue
         legacy = f"v1:{source.archive}:{source.path}"
         targets = []
+        issue = "instruction_source_conflict"
         for record in source.records(data, plan.owner):
             path = "/".join(address_parts(record.address))
+            if source.family == TRACKER_FIELD_LAYER and not plan.store.definition_fits(record.address):
+                issue = "tracker_original_path_unstorable"
+                break
             rendered = plan._rendered(path, "instruction_source", legacy, record)
             if rendered is None:
                 break
@@ -217,7 +224,7 @@ def publish_files(plan, admitted):
                                   **({"custody": "selected_members", "parent_sha256": source.parent_sha256,
                                       "members": list(map(list, source.members))} if source.parent_sha256 else {})})
             continue
-        plan._unresolve(legacy, "instruction_source_conflict")
+        plan._unresolve(legacy, issue)
         for target in targets:
             if target.outcome == "write":
                 plan.targets.pop(target.path)

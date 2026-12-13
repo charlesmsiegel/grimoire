@@ -1,4 +1,6 @@
 // Browse the last full scan offline. Each preview and refresh explicitly names its inventory generation.
+import { trackerPanel } from "../tracker-fields.js";
+
 export function pendingPlay(row) {
   const details = [row.audience === "owner" ? "owner-only text" : null,
     row.activation === "pending" ? "activation rules" : null, ...(row.gates || [])].filter(Boolean);
@@ -56,6 +58,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
   function reportView(receipt) {
     const report = receiptReport(receipt);
     if (report) report.append(fileEvidence({ archive_id: receipt.archive_id, run: receipt.runs }));
+    if (report && ctx.has?.("tracker.scopes")) report.append(trackerPanel(ctx, "library", receipt.archive_id));
     return report;
   }
   function providerPanel(found) {

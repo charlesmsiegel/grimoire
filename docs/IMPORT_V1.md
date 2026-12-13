@@ -250,6 +250,14 @@ Review the whole campaign to approve its shared `facts.json`. A narrower review 
 
 Imported facts are Director records. The absorb review, actor context, lifecycle commands and undo still need native consumers. Per-file evidence reports native browsing and original custody separately.
 
+### Imported Tracker fields and settings
+
+Open **World tracker fields** in the World page's Director view, or **Campaign tracker settings** and **Scene tracker fields** in the Campaign hub's Director view. In an imported chat, the **Details** panel and the V1 scene history also let you open Tracker settings in Director view. Open the library default from the archive's saved report on the Import page. V2 reads field definitions in the same order as V1, shows which inherited fields have been switched off, and lets the owner review changes before applying them. A campaign may use its own On or Off setting, a pinned reviewed default, or the archive's current default. The applied edit and its inherited settings are available on paired devices.
+
+A campaign field hidden by a new world definition can reappear when the world field is removed. V2 preserves the exact authored tracker layer JSON for download, including malformed or dormant directives. **Reviewed field editions** opens an earlier approved typed layer independently of its original download or the current settings. File coverage verifies each of these uses separately. A missing or held live dependency makes its settings unavailable until it is repaired. The owner can review competing versions in the Tracker panel when the paired device is reachable. A reused scene filename cannot take its predecessor's field layer. If the importer has yet to admit the new scene, the Director can inspect its pending field assignment and download the original under the campaign. Apply checks connected V1 Tracker evidence again and reports changed relative filenames, including a newly added layer. A complete source disconnection can still use the already reviewed snapshot.
+
+Historical Stage still uses its recorded presentation evidence. Per-post Tracker snapshots, actor-specific snapshot audiences and automated Tracker updates remain pending transfer uses. Import and settings review make zero provider calls.
+
 ### Downloading original artwork
 
 Open **Art**, choose the source or campaign, then **Original files**. A download returns the verified original encoding. An unreadable or damaged picture with recoverable bytes appears as an inert download and has no renderable image slot. A campaign-only review keeps selected originals and scoped descriptions. An explicit **Whole library** review can additionally retain raw global picture sidecars, including source attributions, conflicts and extension data, under the import archive. These files and their integrity checks travel through the regular paired library sync.
