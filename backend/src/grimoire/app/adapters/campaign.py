@@ -205,8 +205,74 @@ def _save_imported_relationship(ctx, args):
         raise ApiRefused("relationships_unavailable", "The reviewed standing could not be saved.") from error
 
 
+def _fact_scope(args: Mapping[str, object]) -> ScopeRef:
+    if args.get("audience") != "director":
+        raise ApiRefused("director_required", "Open the Director view to browse imported facts.")
+    campaign = _campaign_id(args.get("campaign"))
+    if campaign is None:
+        raise ApiRefused("invalid_field", "Choose a campaign.")
+    return ScopeRef(campaign)
+
+
+def _facts(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from grimoire.import_v1.fact_view import FAILURES, view
+
+    scope = _fact_scope(args)
+    limit, offset, query = args.get("limit", 100), args.get("offset", 0), args.get("q", "")
+    if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
+        raise ApiRefused("invalid_field", "Choose a page size of 1 to 100 and a nonnegative offset.")
+    if type(query) is not str or len(query) > 512:
+        raise ApiRefused("invalid_field", "Search text may contain up to 512 characters.")
+    edition = args.get("edition")
+    focus = args.get("focus")
+    if edition is not None and (type(edition) is not dict or set(edition) != {"path", "sha256", "revision"}
+                                or any(type(value) is not str for value in edition.values())):
+        raise ApiRefused("invalid_field", "Choose an approved edition.")
+    if focus is not None and (type(focus) is not str or len(focus) != 26):
+        raise ApiRefused("invalid_field", "Choose an approved fact.")
+    try:
+        return view(ctx.store, ctx.owner, scope, query=query, archived=edition, focus=focus, offset=offset, limit=limit)
+    except FAILURES as error:
+        raise ApiRefused("facts_unavailable", "The campaign's approved facts could not be opened.") from error
+
+
+def _correct_fact(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from grimoire.import_v1.fact_edit import correct
+    from grimoire.import_v1.fact_view import FAILURES
+
+    scope = _fact_scope(args)
+    try:
+        return correct(ctx.store, ctx.handle, ctx.owner, scope, args)
+    except ApiRefused:
+        raise
+    except FAILURES as error:
+        raise ApiRefused("facts_unavailable", "The reviewed fact could not be saved.") from error
+
+
+def _fact_originals(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from base64 import b64encode
+
+    from grimoire.import_v1.fact_view import FAILURES, original, originals
+    from grimoire.store.jsonfmt import is_etag
+
+    scope = _fact_scope(args)
+    path, sha = args.get("path"), args.get("sha256")
+    try:
+        if path is None and sha is None:
+            return {"originals": originals(ctx.store, ctx.owner, scope)}
+        if not isinstance(path, str) or not isinstance(sha, str) or not is_etag("sha256:" + sha):
+            raise ApiRefused("invalid_field", "Choose an approved original.")
+        data = original(ctx.store, ctx.owner, scope, path, sha)
+        return {"path": path, "sha256": sha, "original": b64encode(data).decode("ascii")}
+    except ApiRefused:
+        raise
+    except FAILURES as error:
+        raise ApiRefused("facts_unavailable", "The exact fact source is unavailable for this campaign.") from error
+
+
 ADAPTER = Adapter("campaign", owner="113", ops={
-    "chats": _chats, "authored_records": _authored_records,
+    "chats": _chats, "authored_records": _authored_records, "imported_facts": _facts,
+    "correct_imported_fact": _correct_fact, "imported_fact_originals": _fact_originals,
     "imported_relationships": _imported_relationships, "imported_relationship_original": _imported_relationship_original,
     "save_imported_relationship": _save_imported_relationship,
     **{name: _op(name) for name in HUB_OPS},

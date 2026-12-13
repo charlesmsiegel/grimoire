@@ -234,6 +234,14 @@ Open **Imported relationships** in the Campaign hub's Director view to read dire
 
 The Director can change a feeling's meters or note while controlling its holder and can change the type of a bond while controlling both endpoints. Edits preserve the rest of the standing and its original fields. The editor rechecks the current actors, control and revision at save. A later reviewed import can advance untouched standing, while retained local edits and competing paired revisions stay reviewable. Current standing and historical changes have independent native admission evidence and can open on a paired device with V1 offline. Imported relationships stay private to the Director. Their use in actor prompts, change review and undo remains pending.
 
+### Imported campaign facts
+
+Open **Imported facts** in the Campaign hub's Director view. It shows the reviewed V1 standing and retired facts with their recorded dates, scene labels and source rows. A verified replacement can be opened from the retired fact. A missing or ambiguous replacement keeps its recorded ID and a review message. You can filter the facts, correct text or a fictional date, browse earlier approved editions and download exact originals.
+
+Review the whole campaign to approve its shared `facts.json`. A narrower review keeps the previously approved edition. A correction stays on its original fact and follows that fact through a verified retirement. An ID reused after confirmed removal needs review before it can take on the old fact's relationships or corrections. Reapproving the exact earlier edition restores its recorded identities. Paired devices can open the approved editions with V1 offline. Use **Devices** to review competing corrections or editions.
+
+Imported facts are Director records. The absorb review, actor context, lifecycle commands and undo still need native consumers. Per-file evidence reports native browsing and original custody separately.
+
 ### Downloading original artwork
 
 Open **Art**, choose the source or campaign, then **Original files**. A download returns the verified original encoding. An unreadable or damaged picture with recoverable bytes appears as an inert download and has no renderable image slot. A campaign-only review keeps selected originals and scoped descriptions. An explicit **Whole library** review can additionally retain raw global picture sidecars, including source attributions, conflicts and extension data, under the import archive. These files and their integrity checks travel through the regular paired library sync.
