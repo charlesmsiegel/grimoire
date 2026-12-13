@@ -284,6 +284,8 @@ def test_missing_and_duplicate_ids_remain_visible_as_pending_journal_evidence(tm
             {"id": "j1", "source": "manual", "label": "Original change", "undone": {"by": "j2", "ts": "Recorded time"}},
             {"id": "j2", "source": "undo", "reverted": "j1"},
             {"id": "j2", "source": "manual", "label": "Reused identifier"},
+            {"id": "j3", "source": "undo"},
+            {"id": "j4", "source": "undo", "reverted": ""},
         ]
         write(env.v1, JOURNAL, json.dumps({"entries": entries, "seq": 2}))
         env.rescan()
@@ -298,6 +300,7 @@ def test_missing_and_duplicate_ids_remain_visible_as_pending_journal_evidence(tm
         assert rows[3]["problems"] == rows[4]["problems"] == ["repeated_id"]
         assert rows[2]["undone"]["by"] == "j2" and rows[3]["reverted"] == "j1"
         assert rows[2]["reversal_unverified"] and rows[3]["reversal_unverified"]
+        assert rows[5]["reversal_unverified"] and rows[6]["reversal_unverified"]
         assert all(row["reversed_by"] is None and row["reversal_of"] is None for row in rows.values())
         receipt = read_receipts(device.api.store, ARCHIVE)
         row, = receipt_page(device.api.store, receipt.report["file_coverage"], ARCHIVE, OWNER, path=JOURNAL)["rows"]

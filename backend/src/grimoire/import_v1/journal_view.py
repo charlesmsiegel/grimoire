@@ -148,7 +148,7 @@ def _edition_key(view):
 
 def _unverified_reversal(row, restores, reversed_by):
     return ((bool(row.get("undone")) and row["slot"] not in reversed_by)
-            or (bool(row.get("reverted")) and row["slot"] not in restores))
+            or ((row.get("source") == "undo" or bool(row.get("reverted"))) and row["slot"] not in restores))
 
 
 def coverage(store, owner, scope, path, digest):
