@@ -215,7 +215,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                 continue
             if not effective_file_spelling(parts[2], parts[2].casefold(), entry.get("flat_lower_alias")):
                 row["uses"] = [{"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"}]
-            reviewed[path] = row
+            else:
+                row["uses"] = _relationship_uses(legacy, relationship, source)
+        reviewed[path] = row
     return reviewed
 
 
