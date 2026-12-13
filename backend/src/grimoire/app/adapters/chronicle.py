@@ -147,6 +147,36 @@ def _save_campaign_state(ctx, args):
     return _campaign_state(ctx, args, save=True)
 
 
+def _group_states(ctx, args):
+    from grimoire.import_v1._map import ImportRefused
+    from grimoire.import_v1.group_state import directory
+    from grimoire.store import StoreError
+
+    _director(args, "Group state")
+    try:
+        return {"groups": directory(ctx.store, ctx.owner, _campaign(args).campaign_id)}
+    except (KeyError, TypeError, ValueError, OSError, StoreError, ImportRefused) as error:
+        raise ApiRefused("group_states_unavailable", "The imported campaign groups are unavailable.") from error
+
+
+def _group_state(ctx, args, *, save=False):
+    from grimoire.core.identity import SourceRef
+    from grimoire.import_v1.group_state import LABELS, view
+
+    _director(args, "Group state")
+    campaign = _campaign(args).campaign_id
+    try:
+        group = SourceRef.parse(args.get("group"))
+    except ValueError as error:
+        raise ApiRefused("invalid_field", "Choose an imported campaign group.") from error
+    edit = (args.get("expected"), {key: args.get(key) for key in LABELS}) if save else None
+    return view(ctx.store, ctx.handle, ctx.owner, campaign, group, edit=edit)
+
+
+def _save_group_state(ctx, args):
+    return _group_state(ctx, args, save=True)
+
+
 def _text(args: Mapping[str, object], key: str, *, maximum: int = 200) -> str:
     value = args.get(key)
     if type(value) is not str or not value.strip() or len(value) > maximum:
@@ -470,7 +500,9 @@ ADAPTER = Adapter("chronicle", owner="115",
                        "campaign_dossiers": _campaign_dossiers, "campaign_dossier": _campaign_dossier,
                        "save_campaign_dossier": _save_campaign_dossier,
                        "campaign_states": _campaign_states, "campaign_state": _campaign_state,
-                       "save_campaign_state": _save_campaign_state},
+                       "save_campaign_state": _save_campaign_state,
+                       "group_states": _group_states, "group_state": _group_state,
+                       "save_group_state": _save_group_state},
                   refusals={CalendarError: "calendar_refused"})
 
 __all__ = ["ADAPTER", "FEATURES", "PROVIDERS"]

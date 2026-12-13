@@ -8,10 +8,10 @@ from grimoire.migrate_v1._group_identity import actor_tokens
 from grimoire.store import StoredDefinition, StoreError
 
 from ._authored_overlay import ENTITY, KIND, SCHEMA, plot_gate
-from ._authored_records import KINDS
-from ._map import ImportRefused, MARKER, revision_of
-from .authored_refs import observed_refs
+from ._authored_records import KINDS, record_origin
+from ._map import MARKER, ImportRefused, revision_of
 from ._plan import _path_of, read_receipts
+from .authored_refs import observed_refs
 
 
 def _scope(store, cid):
@@ -83,8 +83,8 @@ def _records(store, receipts, manifest, root):
             if original.source == manifest.source and f"{original.kind}/{original.entity_id}" not in removed:
                 ids[original] = mapping["legacy_id"]
     for head in store.current_definitions(manifest.source, tuple(ids)):
-        provenance = head.envelope.payload.get("v1_record", {})
-        if provenance.get("legacy_id") == ids[head.ref.unpinned()]:
+        provenance = record_origin(head.envelope.payload, ids[head.ref.unpinned()], head.ref.kind)
+        if provenance is not None:
             yield head, provenance
 
 

@@ -142,6 +142,8 @@ def read_flat_records(ctx: Context, lib: Library) -> None:
         if not _text.safe_id(record.id):
             ctx.finding("invalid_v1_id", entry.path, detail=record.kind)
         lib.records[(record.scope, record.scope_id, record.kind, record.id)] = record
+    for entry in ctx.snap.files("campaign_group_state"):
+        ctx.read(entry)
 
 
 def read_actors(ctx: Context, lib: Library) -> None:

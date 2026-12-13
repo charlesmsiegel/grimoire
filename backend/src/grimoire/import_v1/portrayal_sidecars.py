@@ -18,7 +18,7 @@ from grimoire.textapi.errors import ApiRefused
 from ._map import MARKER
 
 FIELD_FILES = {"tagline": "tagline.md", "voice_anchor": "voice_anchor.md", "voice_drift": "voice_drift.md",
-               "dossier": "dossier.md", "state": "state.md"}
+               "dossier": "dossier.md", "state": "state.md", "group_state": "state.md"}
 CHUNK_BYTES = 96 * 1024
 SCHEMA = "grimoire.portrayal-field/1"
 ORIGINAL_SCHEMA = "grimoire.portrayal-original/1"
@@ -38,10 +38,21 @@ class Coordinate:
     owner_source: str
     folder: str
     field: str
+    file_name: str | None = None
+
+    def __post_init__(self):
+        if self.file_name is not None and (
+            self.field != "group_state" or not isinstance(self.file_name, str)
+            or self.file_name.casefold() != FIELD_FILES[self.field]
+        ):
+            raise ValueError("Invalid group-state filename.")
 
     @property
     def fields(self):
-        return {"archive": self.archive, "owner_source": self.owner_source, "folder": self.folder, "field": self.field}
+        fields = {"archive": self.archive, "owner_source": self.owner_source, "folder": self.folder, "field": self.field}
+        if self.file_name is not None:
+            fields["file_name"] = self.file_name
+        return fields
 
     @property
     def source(self):
@@ -49,7 +60,7 @@ class Coordinate:
 
     @property
     def path(self):
-        return f"{self.folder}/{FIELD_FILES[self.field]}"
+        return f"{self.folder}/{self.file_name or FIELD_FILES[self.field]}"
 
     @property
     def legacy(self):
@@ -74,11 +85,13 @@ class Setting:
 
     @classmethod
     def read(cls, field, raw, authored):
-        if field == "state":  # Structured edits belong to play_state; this is only the original's body.
+        if field in ("state", "group_state"):
             try:
                 text = (raw or b"").decode("utf-8")
             except UnicodeDecodeError:
                 return cls(malformed=True)
+            if field == "group_state":  # The dedicated editor interprets the five fields.
+                return cls()
             return cls(parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))[1].strip())
         if isinstance(authored, str):  # Native tagline.
             return cls(authored)
@@ -321,7 +334,7 @@ def stage_drift(store, tx, owner, ref, campaign, *, note, fingerprint):
 
 
 def guidance(store, handle, owner, ref, field, campaign=None, *, edit=None, evidence=None, history=False, instance=None):
-    if field not in FIELD_FILES or field == "state" or (field == "dossier" and instance is None):
+    if field not in FIELD_FILES or field in ("state", "group_state") or (field == "dossier" and instance is None):
         raise ApiRefused("invalid_field", "Choose a supported portrayal field.")
     if field == "voice_drift" and (not campaign or edit is not None):
         raise ApiRefused("review_required", "Review voice drift from the campaign scene.")

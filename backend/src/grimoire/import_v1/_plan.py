@@ -1351,7 +1351,7 @@ class ImportPlan:
         mapping = {"sources": sources, "definitions": definitions, "records": records,
                    "campaigns": campaigns, "actors": actors, "scenes": scenes,
                    "images": images, "placements": placements}
-        sidecars = review_files(self)
+        sidecars = review_files(self, mapping)
         if sidecars:
             mapping["portrayal_sidecars"] = sidecars
         for family, rows in (("rules_packs", self.pack_mapping), ("rules_bindings", self.binding_mapping),
