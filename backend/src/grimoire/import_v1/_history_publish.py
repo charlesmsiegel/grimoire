@@ -316,7 +316,7 @@ def _with_response_files(plan, scene, record):
         if item["scope"] not in (own, campaign.world):
             continue
         family, path = item["family"], item["path"]
-        if family in ("history_knowledge", "change_journal") or family in CHRONICLE_FILES:
+        if family in ("history_knowledge", "change_journal", "relationship_standing", "relationship_history") or family in CHRONICLE_FILES:
             continue
         if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):
             continue

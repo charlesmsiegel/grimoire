@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from grimoire.app.adapter import Adapter, AdapterContext
 from grimoire.campaignapi import CampaignApi
 from grimoire.campaignapi import parse
-from grimoire.core.identity import ChatRef, validate_segment
+from grimoire.core.identity import ChatRef, ScopeRef, validate_segment
 from grimoire.textapi import ApiRefused
 from grimoire.textapi.workspace import basis_of
 
@@ -141,6 +141,75 @@ def _chats(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     return {"campaigns": [campaigns[name] for name in sorted(campaigns)], "complete": True}
 
 
-ADAPTER = Adapter("campaign", owner="113", ops={"chats": _chats, "authored_records": _authored_records, **{name: _op(name) for name in HUB_OPS}})
+def _relationship_scope(args):
+    if args.get("audience") != "director":
+        raise ApiRefused("director_only", "Imported relationships are available to the campaign Director.")
+    campaign = _campaign_id(args.get("campaign"))
+    if campaign is None:
+        raise ApiRefused("invalid_field", "Choose an imported campaign.")
+    return ScopeRef(campaign)
+
+
+def _imported_relationships(ctx, args):
+    from grimoire.import_v1.relationship_records import actor_token
+    from grimoire.import_v1.relationship_view import view
+    from grimoire.store import StoreError
+
+    scope = _relationship_scope(args)
+    a, b = args.get("a"), args.get("b")
+    pair = None
+    if a is not None or b is not None:
+        if not actor_token(a) or not actor_token(b) or a == b:
+            raise ApiRefused("invalid_field", "A history filter needs two distinct V1 actor coordinates.")
+        pair = frozenset((a, b))
+    try:
+        return view(ctx.store, ctx.owner, scope, pair, authority=ctx.authority)
+    except (KeyError, OSError, StoreError, TypeError, ValueError) as error:
+        raise ApiRefused("relationships_unavailable", "The reviewed relationships are unavailable.") from error
+
+
+def _imported_relationship_original(ctx, args):
+    import base64
+
+    from grimoire.import_v1.relationship_view import original
+    from grimoire.store import StoreError
+    from grimoire.store.jsonfmt import is_etag
+
+    scope = _relationship_scope(args)
+    path, digest = args.get("path"), args.get("sha256")
+    if not isinstance(path, str) or not isinstance(digest, str) or not is_etag("sha256:" + digest):
+        raise ApiRefused("invalid_field", "Choose a reviewed relationship source edition.")
+    try:
+        data = original(ctx.store, ctx.owner, scope, path, digest)
+        return {"path": path, "sha256": digest, "original": base64.b64encode(data).decode("ascii")}
+    except (KeyError, OSError, StoreError, TypeError, ValueError) as error:
+        raise ApiRefused("relationship_original_unavailable", "This reviewed original is unavailable.") from error
+
+
+def _save_imported_relationship(ctx, args):
+    from grimoire.import_v1.relationship_view import save
+    from grimoire.store import StoreError
+    from grimoire.store.jsonfmt import is_etag
+
+    scope = _relationship_scope(args)
+    key, expected, a, b, fields = (args.get(field) for field in ("key", "expected", "a_ref", "b_ref", "fields"))
+    if (not all(type(value) is str for value in (key, expected, a, b)) or not is_etag(expected)
+            or not isinstance(fields, Mapping)):
+        raise ApiRefused("invalid_field", "Choose a standing and its two reviewed actor instances before saving.")
+    try:
+        save(ctx.store, ctx.authority, ctx.handle, ctx.owner, scope, key, expected, a, b, fields)
+        return {"saved": True}
+    except ApiRefused:
+        raise
+    except (KeyError, OSError, StoreError, TypeError, ValueError) as error:
+        raise ApiRefused("relationships_unavailable", "The reviewed standing could not be saved.") from error
+
+
+ADAPTER = Adapter("campaign", owner="113", ops={
+    "chats": _chats, "authored_records": _authored_records,
+    "imported_relationships": _imported_relationships, "imported_relationship_original": _imported_relationship_original,
+    "save_imported_relationship": _save_imported_relationship,
+    **{name: _op(name) for name in HUB_OPS},
+})
 
 __all__ = ["ADAPTER", "HUB_OPS", "hub_of"]

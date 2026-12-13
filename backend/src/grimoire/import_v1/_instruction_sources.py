@@ -11,10 +11,12 @@ from grimoire.scene_material import SourceFile
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts
 
+from .relationship_records import FILES as RELATIONSHIP_FILES
+
 _CAMPAIGN_FILES = {"responses.json": "responses", "authors_notes.json": "authors_notes",
                    "default_prompt.md": "campaign_default", "regex.json": "campaign_regex",
                    "rolls.json": "roll_witness", "proposals.json": "proposal_witness",
-                   "chronicle.json": "chronicle_source", "timeline.md": "search_timeline_source"}
+                   "chronicle.json": "chronicle_source", "timeline.md": "search_timeline_source", **RELATIONSHIP_FILES}
 CHRONICLE_FILES = frozenset(("chronicle_source", "search_timeline_source"))
 _DIGEST_FILE = re.compile(r"(?:primary|resume)-([a-f0-9]{64})\.json")
 _RESPONSE = re.compile(r"[a-f0-9]{32}")
@@ -88,7 +90,8 @@ def map_files(mapper):
             if len(effective) != 1:
                 mapper.unresolved(legacy, "journal_filename_ambiguous")
                 continue
-        if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL) or family in CHRONICLE_FILES):
+        if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL) or family in CHRONICLE_FILES
+                                 or family in RELATIONSHIP_FILES.values()):
             mapper.unresolved(legacy, "whole_file_excluded_by_selection")
             continue
         if scope in partial and family == "response_snapshot":

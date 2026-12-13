@@ -57,9 +57,28 @@ def _group_uses(legacy, sidecars, changed):
     return uses
 
 
+def _relationship_uses(legacy, family, source):
+    from .relationship_records import STANDING
+
+    located = {"legacy_id": legacy, "scope": source["scope"], "family": family} if source else {}
+    status = {"status": "planned", **located} if source else {
+        "status": "pending", "reason": "relationship_source_unavailable"}
+    native = status if source and source.get("native_projection") else {
+        "status": "pending", "reason": "relationship_projection_unavailable"}
+    operations = ["read_relationship_standing", "edit_relationship_standing"] if family == STANDING else [
+        "read_relationship_history"]
+    return [
+        *({"operation": op, **native} for op in operations),
+        {"operation": "read_relationship_original", **status},
+        *({"operation": op, "status": "pending", "reason": "relationship_consumer_pending"} for op in
+          ("use_relationships_in_play", "review_relationship_changes", "undo_relationship_changes")),
+    ]
+
+
 def review_files(manifest, selection, mapping, not_imported, previous, scope):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     from .journal_records import FAMILY as JOURNAL
+    from .relationship_records import FILES
 
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
     selected_campaigns = set(selection.campaigns)
@@ -74,6 +93,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
     history_files = {row["path"]: row for row in mapping.get("instruction_sources", ())
                      if row["family"] in ("chronicle_source", "search_timeline_source")}
     journals = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == JOURNAL}
+    relationships = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] in FILES.values()}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -102,7 +122,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
         is_knowledge = entry["family"] == "campaign_knowledge" and parts[1] in selected_campaigns
         imported_chronicle = (entry["family"] in ("campaign_chronicle", "campaign_search_timeline")
                               and parts[1] in selected_campaigns)
-        if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle):
+        relationship = len(parts) == 3 and parts[0] == "campaigns" and parts[1] in selected_campaigns and FILES.get(parts[2])
+        if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle or relationship):
             continue
         legacy = entry.get("legacy_id")
         if not legacy:
@@ -187,6 +208,11 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                     {"operation": "link_journal_targets", "status": "pending", "reason": "journal_lifetime_unverified"},
                     {"operation": "undo_journal_change", "status": "pending", "reason": "journal_undo_pending"},
                 ]
+        elif relationship:
+            source = relationships.get(path)
+            if not source and before and before["sha256"] == row["sha256"]:
+                continue
+            row["uses"] = _relationship_uses(legacy, relationship, source)
         reviewed[path] = row
     return reviewed
 
@@ -234,7 +260,7 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
                 except (ApiRefused, KeyError, OSError, StoreError, TypeError, ValueError):
                     outcome.update(status="unavailable", reason="destination_unreadable")
                 else:
-                    outcome.update(checked or {"status": "supported" if use["operation"] == "edit_group_state" else "verified"})
+                    outcome.update(checked or {"status": "supported" if use["operation"].startswith("edit_") else "verified"})
             uses.append(outcome)
         rows.append({"path": key, "sha256": source["sha256"], "uses": uses})
     next_offset = offset + len(rows)
@@ -288,6 +314,23 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
             if use["operation"] == "read_journal":
                 return coverage(store, owner, scope, key, digest)
             original(store, owner, scope, key, digest)
+        elif "family" in use and use["operation"] in {
+            "read_relationship_original", "read_relationship_standing", "edit_relationship_standing",
+            "read_relationship_history",
+        }:
+            from grimoire.core.identity import ScopeRef
+            from .relationship_records import STANDING
+            from .relationship_view import original, view
+
+            scope = ScopeRef.parse(use["scope"])
+            if use["operation"] == "read_relationship_original":
+                original(store, owner, scope, key, digest)
+            else:
+                family = "standing" if use["family"] == STANDING else "history"
+                shown = view(store, owner, scope).get(family)
+                if (not shown or shown["unavailable"] or shown["conflicted"]
+                        or (shown["source"]["path"], shown["source"]["sha256"]) != (key, digest)):
+                    raise ValueError("The current relationship source does not match the reviewed edition.")
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 
