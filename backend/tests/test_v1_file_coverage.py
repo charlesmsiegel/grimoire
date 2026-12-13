@@ -89,7 +89,12 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
         outcomes = {use["operation"]: use["status"] for use in evidence["uses"]}
         assert outcomes["read_transcript"] == outcomes["read_original"] == "verified"
         history = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": journal})
-        assert history["rows"][0]["uses"][0]["status"] == "pending"
+        assert {use["operation"]: use["status"] for use in history["rows"][0]["uses"]} == {
+            "read_journal": "verified",
+            "read_journal_original": "verified",
+            "link_journal_targets": "pending",
+            "undo_journal_change": "pending",
+        }
         evidence = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": lore})
         opened, runtime = evidence["rows"][0]["uses"]
         assert opened["status"] == "verified" and opened["operation"] == "open_authored_revision"
