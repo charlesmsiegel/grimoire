@@ -563,6 +563,58 @@ def _coverage(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     return {"features": [dict(item) for item in FEATURES]}
 
 
+def _imported_journal(ctx, args):
+    from grimoire.import_v1.journal_view import view
+    from grimoire.store import StoreError
+    from grimoire.store.jsonfmt import is_etag
+
+    _director(args, "Imported change journal")
+    scope = _campaign(args)
+    offset, expected, archived = args.get("offset", 0), args.get("expected"), args.get("edition")
+    if (type(offset) is not int or offset < 0 or offset % 100 or (offset and expected is None and archived is None)
+            or (expected is not None and (not isinstance(expected, str) or not is_etag(expected)))):
+        raise ApiRefused("invalid_field", "Choose a reviewed journal page.")
+    if archived is not None and (not isinstance(archived, Mapping)
+            or set(archived) != {"path", "sha256", "revision"} or not all(isinstance(value, str) for value in archived.values())
+            or not is_etag("sha256:" + archived["sha256"])):
+        raise ApiRefused("invalid_field", "Choose an approved archived edition.")
+    try:
+        return view(ctx.store, ctx.owner, scope, offset=offset, expected=expected, archive_edition=archived)
+    except (KeyError, OSError, StoreError, TypeError, ValueError) as error:
+        raise ApiRefused("journal_unavailable", "The requested journal or its reviewed approval is unavailable.") from error
+
+
+def _imported_journal_original(ctx, args):
+    import base64
+
+    from grimoire.import_v1.journal_view import original
+    from grimoire.store import StoreError
+    from grimoire.store.jsonfmt import is_etag
+
+    _director(args, "Imported change journal")
+    scope = _campaign(args)
+    path, digest = args.get("path"), args.get("sha256")
+    if not all(isinstance(value, str) for value in (path, digest)) or not is_etag("sha256:" + digest):
+        raise ApiRefused("invalid_field", "Choose an original from the reviewed journal.")
+    try:
+        raw = original(ctx.store, ctx.owner, scope, path, digest)
+        return {"path": path, "sha256": digest, "original": base64.b64encode(raw).decode("ascii")}
+    except (KeyError, OSError, StoreError, TypeError, ValueError) as error:
+        raise ApiRefused("journal_original_unavailable", "This original journal is unavailable.") from error
+
+
+def _imported_journal_originals(ctx, args):
+    from grimoire.import_v1.journal_view import originals
+    from grimoire.store import StoreError
+
+    _director(args, "Imported change journal")
+    scope = _campaign(args)
+    try:
+        return {"editions": originals(ctx.store, ctx.owner, scope)}
+    except (KeyError, OSError, StoreError, TypeError, ValueError) as error:
+        raise ApiRefused("journal_originals_unavailable", "The journal's exact source approvals are unavailable.") from error
+
+
 ADAPTER = Adapter("chronicle", owner="115",
                   ops={"clock": _calendar(_clock), "clock_plan": _calendar(_clock_plan),
                        "clock_commit": _calendar(_clock_commit),
@@ -574,7 +626,9 @@ ADAPTER = Adapter("chronicle", owner="115",
                        "campaign_states": _campaign_states, "campaign_state": _campaign_state,
                        "save_campaign_state": _save_campaign_state,
                        "group_states": _group_states, "group_state": _group_state,
-                       "save_group_state": _save_group_state, "v1_knowledge": _v1_knowledge},
+                       "save_group_state": _save_group_state, "v1_knowledge": _v1_knowledge,
+                       "imported_journal": _imported_journal, "imported_journal_original": _imported_journal_original,
+                       "imported_journal_originals": _imported_journal_originals},
                   refusals={CalendarError: "calendar_refused"})
 
 __all__ = ["ADAPTER", "FEATURES", "PROVIDERS"]

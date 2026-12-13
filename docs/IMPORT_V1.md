@@ -189,7 +189,7 @@ Reviews, receipts and errors carry ids, paths, hashes and reason codes. The V1 t
 
 ## Known limits
 
-- Other omissions include knowledge and relationships, the chronicle and journal, group state's play and history consumers, control assignments, default outfits, embed slots, and campaign-copy differences. The review lists the affected records.
+- Other omissions include knowledge and relationships, Chronicle consumers, live journal targets and undo, group state's play and history consumers, control assignments, default outfits, embed slots, and campaign-copy differences. The review lists the affected records.
 - **A missing picture that arrives later** (a V1 sync finished, a rescan): the `unresolved` placement an earlier run wrote is that run's own unchanged bytes, so a later run reports `v1_changed` and writes nothing over it, as for any changed V1 file. Replacing it with the picture is later work ([038](roadmap/sprints/expression-and-art-lineage.md) milestone 1).
 - **Voice:** no [VOICE](VOICE.md) profile is stored, and nothing is added to the stored revision for it. `imported_voices(snapshot)` (027's `SnapshotVoices` with the reader `v1_voice_texts`) derives one from each portrayal's own text when a play catalog is built ([GENERATION](GENERATION.md#imported-voices)): `v1_voice_texts` reads the card's `data.mes_example`, `data.personality` and `data.extensions` out of the verbatim `extras.v1.text`, so the revision's bytes stay what the importer wrote, a re-run reports nothing changed, and a library imported before voices existed speaks without being imported again. A persona speaks from its description. A portrayal with no usable text (the fixture's blank cards) stays `MissingVoice("no_voice_text")`.
 - **A changed V1 card on re-import** is unresolved (`entity_has_revision`): definitions are create-only, and the importer does not decide whether a new V1 version is a revision or a new portrayal. If the user deleted the entity in V2, a new card never brings it back (`entity_removed`).
@@ -221,6 +221,12 @@ Open **Saved responses** in an imported chat to compare alternatives, revise a p
 In the Campaign hub's Director view, open **Imported visibility statements** to inspect the reviewed V1 `knowledge.json` and download its exact bytes. A protected scene uses that reviewed edition to withhold source passages and pictures from named actors. Everyone-except-author statements exempt the original author when V2 can verify the selected response and its cast identity. The historical owner view keeps the original text and pictures.
 
 Group statements and positive knowledge or suspicion still need their V1 audience and fingerprint consumers. V2 records them as pending and narrows ordinary historical recall where they could apply. A missing or incomplete approved ledger withholds actor recall until the evidence is repaired. An earlier V2 import can gain these protections through a new reviewed preview, keeping its saved response choices and played turns. Paired devices verify the same source dependencies. Frozen replies and cross-campaign copies require equivalent visibility guarantees before replay or transfer.
+
+### Imported change journal
+
+Open **Imported change journal** in the campaign Chronicle's Director view. The first page shows the most recent 100 retained V1 object entries in file order from newest to oldest. **Older changes** opens the rest of that approved edition. Each row shows its recorded target, timestamp and before and after text. When both records verify an undo, the history links the original change to its recorded reversal. V1's reusable scene and record IDs stay visible as recorded labels. Executable undo and live target links remain pending.
+
+The edition picker keeps previously approved history available after changes or removal upstream. The owner can download each reviewed original exactly. Typed pages and exact originals have independent checks and transfer through regular paired sync. Missing pages show the affected slots. Competing current editions wait for review in Devices and sync.
 
 ### Downloading original artwork
 

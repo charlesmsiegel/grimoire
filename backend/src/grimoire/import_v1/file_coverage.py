@@ -6,6 +6,7 @@ from collections.abc import Mapping
 
 from grimoire.core.identity import ChatRef, InstanceRef, LegacyId, SourceRef
 from grimoire.history_original import read_original
+from grimoire.migrate_v1._layout import effective_file_spelling
 from grimoire.recovered_history import page_set_gap, verified_page
 from grimoire.store import StoreError, StoredDefinition
 from grimoire.textapi.errors import ApiRefused
@@ -58,6 +59,8 @@ def _group_uses(legacy, sidecars, changed):
 
 def review_files(manifest, selection, mapping, not_imported, previous, scope):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
+    from .journal_records import FAMILY as JOURNAL
+
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
     selected_campaigns = set(selection.campaigns)
     scene_paths = {row["path"] for row in manifest["scenes"] if row["campaign"] in selected_campaigns}
@@ -70,6 +73,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
     knowledge = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == "history_knowledge"}
     history_files = {row["path"]: row for row in mapping.get("instruction_sources", ())
                      if row["family"] in ("chronicle_source", "search_timeline_source")}
+    journals = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == JOURNAL}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -91,7 +95,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
             continue
         is_scene = path in scene_paths
         is_authored = path in authored_paths
-        journal = parts[0] == "campaigns" and len(parts) == 3 and parts[1] in selected_campaigns and parts[2] == "journal.json"
+        journal = (parts[0] == "campaigns" and len(parts) == 3 and parts[1] in selected_campaigns
+                   and parts[2].casefold() == "journal.json")
         state = _play_state(parts, selected_campaigns)
         group_state = entry["family"] == "campaign_group_state" and parts[1] in selected_campaigns
         is_knowledge = entry["family"] == "campaign_knowledge" and parts[1] in selected_campaigns
@@ -165,8 +170,23 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                                    if source.get("native_projection") else
                                    {"operation": "open_imported_chronicle", "status": "pending",
                                     "reason": "chronicle_document_unreadable"})
-        else:
-            row["uses"].append({"operation": "read_journal", "status": "pending", "reason": "journal_consumer_pending"})
+        elif journal:
+            source = journals.get(path)
+            if not source and before and before["sha256"] == row["sha256"]:
+                continue
+            if not effective_file_spelling(parts[2], "journal.json", entry.get("flat_lower_alias")):
+                row["uses"] = [{"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"}]
+            else:
+                located = {"legacy_id": legacy, "scope": source["scope"]} if source else {}
+                unavailable = {"status": "pending", "reason": "journal_approval_unavailable"}
+                typed = {"status": "planned", **located} if source and source.get("native_projection") else unavailable
+                original = {"status": "planned", **located} if source else unavailable
+                row["uses"] = [
+                    {"operation": "read_journal", **typed},
+                    {"operation": "read_journal_original", **original},
+                    {"operation": "link_journal_targets", "status": "pending", "reason": "journal_lifetime_unverified"},
+                    {"operation": "undo_journal_change", "status": "pending", "reason": "journal_undo_pending"},
+                ]
         reviewed[path] = row
     return reviewed
 
@@ -210,11 +230,11 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
             outcome = dict(use)
             if verify is not None and use["status"] == "planned":
                 try:
-                    verify(key, source["sha256"], use)
+                    checked = verify(key, source["sha256"], use)
                 except (ApiRefused, KeyError, OSError, StoreError, TypeError, ValueError):
                     outcome.update(status="unavailable", reason="destination_unreadable")
                 else:
-                    outcome["status"] = "supported" if use["operation"] == "edit_group_state" else "verified"
+                    outcome.update(checked or {"status": "supported" if use["operation"] == "edit_group_state" else "verified"})
             uses.append(outcome)
         rows.append({"path": key, "sha256": source["sha256"], "uses": uses})
     next_offset = offset + len(rows)
@@ -260,6 +280,14 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                 if (not source or current["archive"] != archive or (source["path"], source["sha256"]) != (key, digest)
                         or (field == "timeline_source" and "timeline.md" in current["unavailable"])):
                     raise ValueError("The active chronicle edition has different source coordinates.")
+        elif use["operation"] in {"read_journal", "read_journal_original"}:
+            from grimoire.core.identity import ScopeRef
+            from .journal_view import coverage, original
+
+            scope = ScopeRef.parse(use["scope"])
+            if use["operation"] == "read_journal":
+                return coverage(store, owner, scope, key, digest)
+            original(store, owner, scope, key, digest)
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 
