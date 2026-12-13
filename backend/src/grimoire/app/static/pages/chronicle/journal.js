@@ -47,8 +47,10 @@ export function journalPanel(ctx, campaign) {
         el("strong", {}, "After"), el("pre", {}, row.after)) : null,
       row.offer ? el("div", {}, OFFERS[row.offer]) : null,
       row.why ? el("div", {}, row.why) : null,
-      row.undone ? el("div", {}, "Recorded reversed" + (row.undone.ts ? " · " + row.undone.ts : "")) : null,
+      row.undone ? el("div", {}, "Recorded reversed" + (row.undone.by ? " by " + row.undone.by : "") +
+        (row.undone.ts ? " · " + row.undone.ts : "")) : null,
       !row.reversal_of && row.reverted ? el("div", {}, "Recorded reversal target " + row.reverted) : null,
+      row.reversal_unverified ? ui.notice("The recorded reversal could not be verified.") : null,
       row.problems?.length ? ui.notice("Some original fields in this entry need review.") : null);
     if (row.reversal_of) entry.append(ui.button("Show original change", () => navigate(row.reversal_of)));
     if (row.reversed_by) entry.append(ui.button("Show recorded reversal", () => navigate(row.reversed_by)));

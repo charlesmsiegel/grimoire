@@ -146,6 +146,11 @@ def _edition_key(view):
     return {key: view[key] for key in ("path", "sha256", "revision")}
 
 
+def _unverified_reversal(row, restores, reversed_by):
+    return ((bool(row.get("undone")) and row["slot"] not in reversed_by)
+            or (bool(row.get("reverted")) and row["slot"] not in restores))
+
+
 def coverage(store, owner, scope, path, digest):
     with store.read_pass():
         coordinate = _scope(store, owner, scope)
@@ -160,7 +165,9 @@ def coverage(store, owner, scope, path, digest):
         rows, gaps = _pages(store, owner, ref, edition)
         if gaps:
             return {"status": "unavailable", "reason": "journal_pages_unavailable"}
-        if edition["skipped_positions"] or any(row["problems"] for row in rows):
+        restores, reversed_by = _reversal_links(rows, edition, gaps)
+        if edition["skipped_positions"] or any(row["problems"] or _unverified_reversal(row, restores, reversed_by)
+                                               for row in rows):
             return {"status": "partial", "reason": "journal_rows_need_review"}
         return {"status": "verified"}
 
@@ -201,7 +208,8 @@ def view(store, owner, scope, *, offset=0, expected=None, archive_edition=None):
                 "gaps": [[max(a, first), min(b, last)] for a, b in gaps if a <= last and b >= first],
                 "next_offset": offset + 100 if first > 1 else None,
                 "rows": [{**{key: value for key, value in row.items() if key != "link_evidence"},
-                          "reversal_of": restore.get(row["slot"]), "reversed_by": reversed_by.get(row["slot"])}
+                          "reversal_of": restore.get(row["slot"]), "reversed_by": reversed_by.get(row["slot"]),
+                          "reversal_unverified": _unverified_reversal(row, restore, reversed_by)}
                          for row in reversed(rows) if first <= row["slot"] <= last]}
 
 

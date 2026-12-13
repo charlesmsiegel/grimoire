@@ -45,6 +45,7 @@ def _library(tmp_path, *, rows=104, extra="", with_reversal=False):
             original, reversal = document["entries"][1], document["entries"][-1]
             original["undone"] = {"by": reversal["id"], "ts": reversal["ts"]}
             reversal.update(source="undo", reverted=original["id"])
+            document["entries"][-2]["undone"] = {"by": "absent-reversal", "ts": reversal["ts"]}
             write(env.v1, JOURNAL, json.dumps(document, indent=2))
         raw = (env.v1 / JOURNAL).read_bytes()
         env.rescan()
@@ -131,6 +132,8 @@ def test_chronicle_browser_pages_downloads_and_displays_imported_markup_as_text(
             panel = page.locator("details").filter(has=page.locator("summary", has_text="Imported change journal")).first
             expect(panel.get_by_text("j104 · Harbor duty 104", exact=True)).to_be_visible()
             expect(panel.get_by_text(ARCHIVE_CANARY, exact=True)).to_be_visible()
+            expect(panel.get_by_text("The recorded reversal could not be verified.", exact=True)).to_be_visible()
+            expect(panel.get_by_text("Recorded reversed by absent-reversal", exact=False)).to_be_visible()
             assert page.evaluate("typeof window.journalRan") == "undefined"
             panel.get_by_role("button", name="Show original change").click()
             expect(panel.locator('[data-journal-slot="2"]')).to_be_focused()
@@ -264,13 +267,41 @@ def test_reversal_census_includes_placeholders_and_honors_reciprocal_order():
         assert _reversal_links(rows, current, []) == ({}, {})
     oversized = {"id": "j2", "before": "x" * MAX_FILE_BYTES}
     rows, current = parse([original, reversal, oversized])
-    assert rows[-1]["slot"] == 3 and rows[-1]["id"] == "j2" and rows[-1]["problems"] == ["unrepresentable"]
+    assert rows[-1]["slot"] == 3 and rows[-1]["id"] == "j2" and rows[-1]["problems"] == ["unrepresentable", "repeated_id"]
     assert _reversal_links(rows, current, []) == ({}, {})
     rows, current = parse([{"id": "old?", "undone": {"by": "later\ud800"}, "ref": {"kind": 1}},
                            {"id": "later?", "source": "undo", "reverted": "old\ud800"}])
     assert rows[0]["undone"]["by"] == "later?" and rows[1]["reverted"] == "old?"
     assert rows[0]["problems"] == ["ref", "undone"] and rows[1]["problems"] == ["reverted"]
     assert _reversal_links(rows, current, []) == ({}, {})
+
+
+def test_missing_and_duplicate_ids_remain_visible_as_pending_journal_evidence(tmp_path):
+    env = Env(tmp_path)
+    with closing(env.store):
+        entries = [
+            {"label": "No old identifier"},
+            {"id": "j1", "source": "manual", "label": "Original change", "undone": {"by": "j2", "ts": "Recorded time"}},
+            {"id": "j2", "source": "undo", "reverted": "j1"},
+            {"id": "j2", "source": "manual", "label": "Reused identifier"},
+        ]
+        write(env.v1, JOURNAL, json.dumps({"entries": entries, "seq": 2}))
+        env.rescan()
+        env.plan().apply()
+        root = env.store.root
+    secure(root)
+    with Device(root, runtime=False) as device:
+        app = AppApi(device.api)
+        shown = app.call("chronicle.imported_journal", ARGS)
+        rows = {row["slot"]: row for row in shown["rows"]}
+        assert rows[1]["problems"] == ["id"]
+        assert rows[3]["problems"] == rows[4]["problems"] == ["repeated_id"]
+        assert rows[2]["undone"]["by"] == "j2" and rows[3]["reverted"] == "j1"
+        assert rows[2]["reversal_unverified"] and rows[3]["reversal_unverified"]
+        assert all(row["reversed_by"] is None and row["reversal_of"] is None for row in rows.values())
+        receipt = read_receipts(device.api.store, ARCHIVE)
+        row, = receipt_page(device.api.store, receipt.report["file_coverage"], ARCHIVE, OWNER, path=JOURNAL)["rows"]
+        assert {use["operation"]: use["status"] for use in row["uses"]}["read_journal"] == "partial"
 
 
 def test_scoped_journals_remain_distinct_under_the_same_display_name_and_case_alias(tmp_path, tagged):  # noqa: F811

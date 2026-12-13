@@ -99,11 +99,15 @@ def _row(value, position, slot):
     target = plan.get("target") if isinstance(plan, dict) else None
     problems = value.repeated.intersection((*_FIELDS, "ref", "undone"))
     problems.update(key for key in _FIELDS if key in value and shown[key] != value[key])
+    if not shown["id"]:
+        problems.add("id")
     if "ref" in value and (not isinstance(ref, dict) or ref.repeated
                            or any(key in ref and record[key] != ref[key] for key in ("kind", "id"))):
         problems.add("ref")
     if "undone" in value and (reversal is None or not reversal["by"] or reversal["by"] != undone.get("by")):
         problems.add("undone")
+    if reversal is not None and "ts" in undone and reversal["ts"] != undone["ts"]:
+        problems.add("undone_timestamp")
     return {**shown, "slot": slot, "position": position, "ref": record, "undone": reversal,
             "offer": _offer(value, target), "problems": sorted(problems),
             "link_evidence": not problems.intersection(("id", "undone", "reverted", "source"))}
@@ -146,6 +150,9 @@ def read(raw):
             row = {"id": identifier[:2048], "position": position, "slot": len(rows) + 1,
                    "problems": ["unrepresentable"], "link_evidence": False}
         rows.append(row)
+    for row in rows:
+        if row["id"] and ids[row["id"]] > 1:
+            row["problems"].append("repeated_id")
     return rows, {
         "object_count": len(rows), "physical_count": len(entries), "skipped_positions": skipped,
         "sequence": recorded if type(recorded) is int else None, "high_water": high_water,
