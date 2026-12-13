@@ -576,26 +576,31 @@ def test_optional_tracker_manifest_limit_preserves_reviewed_original_and_scene(t
             page.close()
 
 
-@pytest.mark.parametrize("blocked_as_link", (False, True))
-def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkeypatch, blocked_as_link):
+@pytest.mark.parametrize(("blocked_as_link", "campaign_only"), ((False, False), (True, False), (True, True)))
+def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkeypatch, blocked_as_link, campaign_only):
     from hashlib import sha256
 
-    from grimoire.import_v1.tracker_layer_view import original, view
+    from grimoire.app.appapi import AppApi
     from grimoire.history_original import OriginalUnavailable
+    from grimoire.import_v1.catalog import Catalog
+    from grimoire.import_v1.tracker_layer_view import original, view
+    from image_fixtures import handle
+    from import_fixtures import SALTMARCH
     from grimoire.migrate_v1._layout import TRACKER_FIELD_LAYER
     from grimoire.scene_material import SourceFile
     from grimoire.store import LinkRefused, UnstorableIdentifier
     from grimoire.store.guard import Guard
     from grimoire.store.layout import address_parts, conflict_parts
-    from scene_fixtures import V1_CHAT
+    from scene_fixtures import V1_CHAT, secure
     from store_helpers import OWNER
+    from textapi_fixtures import Device
 
     env = Env(tmp_path)
-    path = f"{CAMPAIGN}/tracker.json"
+    path = "worlds/saltmarch/tracker.json" if campaign_only else f"{CAMPAIGN}/tracker.json"
     raw = json.dumps({"fields": [field("badge", "Typed badge")]}).encode()
     digest = sha256(raw).hexdigest()
     scope = str(V1_CHAT.scope)
-    source = SourceFile(ARCHIVE, scope, path, TRACKER_FIELD_LAYER, digest, len(raw))
+    source = SourceFile(ARCHIVE, SALTMARCH if campaign_only else scope, path, TRACKER_FIELD_LAYER, digest, len(raw))
     blocked = conflict_parts(address_parts(source.pin), "0" * 64)
     check = Guard.check_write
 
@@ -608,9 +613,11 @@ def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkey
 
     with closing(env.store):
         write(env.v1, path, raw)
-        env.rescan()
+        catalog = Catalog(env.store, home=env.home, environ={})
+        shown = catalog.refresh(env.v1, ARCHIVE)
+        selection = {"campaigns": [CAMPAIGN_ID]} if campaign_only else {"whole_library": True}
         monkeypatch.setattr(Guard, "check_write", check_path)
-        plan = env.plan()
+        plan = catalog.plan(ARCHIVE, shown["generation"], selection, handle=handle(), owner=OWNER)
         reason = "tracker_original_destination_unavailable" if blocked_as_link else "tracker_original_path_unstorable"
         assert any(row["reason"] == reason for row in plan.review()["unresolved"])
         plan.apply()
@@ -619,6 +626,14 @@ def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkey
         with pytest.raises(OriginalUnavailable):
             original(env.store, OWNER, ARCHIVE, "campaign", scope, path, digest, 1)
         assert env.store.read(V1_CHAT).record.address == V1_CHAT
+        root = env.store.root
+    secure(root)
+    with Device(root, runtime=False) as device:
+        app = AppApi(device.api)
+        row, = app.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": path})["rows"]
+        operations = {use["operation"]: use for use in row["uses"]}
+        assert operations["read_tracker_directives"]["status"] == operations["open_tracker_fields"]["status"] == "verified"
+        assert operations["read_tracker_original"] == {"operation": "read_tracker_original", "status": "pending", "reason": reason}
 
 
 @pytest.mark.parametrize("conflict_level", ["campaign", "world"])
