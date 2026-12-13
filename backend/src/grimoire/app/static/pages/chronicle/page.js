@@ -11,6 +11,7 @@
 
 import { campaignName, count } from "../campaign/logic.js";
 import { advanceMinutes, newOperationId, parseTime, planText, statusText, topicId } from "./logic.js";
+import { showImported } from "./imported.js";
 
 const AUDIENCES = [{ value: "table", label: "Table view" }, { value: "director", label: "Director view" }];
 const KINDS = [{ value: "deadline", label: "Deadline" }, { value: "reminder", label: "Reminder" }, { value: "trigger", label: "Trigger" }];
@@ -53,11 +54,14 @@ export async function mount(root, ctx) {
   const cards = el("div", { class: "chronicle-cards" });
   root.append(cards);
   const clockCard = el("div", {}), memoryCard = el("div", {}), elsewhereCard = el("div", {});
+  const imported = audience === "director" && ctx.has("chronicle.imported_history") ? el("div", {}) : null;
   cards.append(clockCard, memoryCard, elsewhereCard);
+  if (imported) cards.prepend(imported);
   await Promise.all([
     audience === "director" ? showClock(clockCard, ctx, campaign) : directorsOnly(clockCard, ctx),
     chat ? showMemory(memoryCard, ctx, chat, audience, address) : noChat(memoryCard, ctx, listing.complete),
     showElsewhere(elsewhereCard, ctx, { campaign, chat, audience }),
+    imported ? showImported(imported, ctx, campaign) : null,
   ]);
 }
 

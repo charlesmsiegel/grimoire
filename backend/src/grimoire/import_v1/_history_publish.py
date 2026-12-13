@@ -304,6 +304,7 @@ def _identity_change(plan, scene, stored, target, prior, existing, desired):
 
 def _with_response_files(plan, scene, record):
     from grimoire.core.identity import ScopeRef
+    from ._instruction_sources import CHRONICLE_FILES
 
     campaign = next(c for c in plan.desired.campaigns if c.campaign_id == scene.ref.campaign_id)
     own = str(ScopeRef(campaign.campaign_id))
@@ -315,7 +316,7 @@ def _with_response_files(plan, scene, record):
         if item["scope"] not in (own, campaign.world):
             continue
         family, path = item["family"], item["path"]
-        if family == "history_knowledge":
+        if family == "history_knowledge" or family in CHRONICLE_FILES:
             continue
         if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):
             continue

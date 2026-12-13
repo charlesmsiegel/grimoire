@@ -135,6 +135,63 @@ def _v1_knowledge(ctx, args):
         raise ApiRefused("knowledge_unavailable", "The reviewed V1 visibility file is unavailable.") from error
 
 
+def _imported_history(ctx, args):
+    from grimoire.import_v1.chronicle_view import view
+    from grimoire.store import StoreError
+
+    _director(args, "Imported chronicle")
+    scope = _campaign(args)
+    query, offset, limit = args.get("query", ""), args.get("offset", 0), args.get("limit", 20)
+    focus = args.get("recap")
+    if (not isinstance(query, str) or len(query) > 500 or type(offset) is not int or offset < 0
+            or type(limit) is not int or not 1 <= limit <= 50
+            or (focus is not None and (not isinstance(focus, str) or len(focus) > 200))):
+        raise ApiRefused("invalid_field", "Choose a search query and a page of up to 50 results.")
+    try:
+        result = view(ctx.store, ctx.owner, scope, query=query, offset=offset, limit=limit, focus=focus)
+        return {"available": False} if result is None else {"available": True, **result}
+    except (ValueError, KeyError, TypeError, StoreError) as error:
+        raise ApiRefused("chronicle_unavailable", "The imported chronicle is unavailable.") from error
+
+
+def _correct_imported_recap(ctx, args):
+    from grimoire.import_v1.chronicle_view import correct
+    from grimoire.store import StoreError
+
+    _director(args, "Imported chronicle")
+    scope = _campaign(args)
+    sid, expected = args.get("scene"), args.get("expected")
+    fields = {name: args[name] for name in ("one_line", "date") if name in args}
+    if (not isinstance(sid, str) or not isinstance(expected, str) or not fields
+            or any(not isinstance(value, str) or len(value) > 10000 for value in fields.values())):
+        raise ApiRefused("invalid_field", "Choose an imported scene, its review revision and the corrected fields.")
+    try:
+        return correct(ctx.store, ctx.api.owner_handle, ctx.owner, scope, sid, expected, fields)
+    except (ValueError, KeyError, TypeError, StoreError) as error:
+        raise ApiRefused("chronicle_recap_unavailable", str(error)) from error
+
+
+def _imported_chronicle_original(ctx, args):
+    import base64
+
+    from grimoire.import_v1.chronicle_view import original
+    from grimoire.store import StoreError
+    from grimoire.store.jsonfmt import is_etag
+
+    _director(args, "Imported chronicle")
+    scope = _campaign(args)
+    family, edition, path = args.get("family"), args.get("edition"), args.get("path")
+    if family not in ("chronicle_source", "search_timeline_source") or (
+            edition is not None and (not isinstance(edition, str) or not is_etag("sha256:" + edition))) or (
+            path is not None and not isinstance(path, str)):
+        raise ApiRefused("invalid_field", "Choose a reviewed chronicle or timeline edition.")
+    try:
+        source, data = original(ctx.store, ctx.owner, scope, family, edition=edition, path=path)
+        return {"path": source.path, "sha256": source.sha256, "original": base64.b64encode(data).decode("ascii")}
+    except (ValueError, KeyError, TypeError, StoreError) as error:
+        raise ApiRefused("chronicle_original_unavailable", "These reviewed source bytes are unavailable.") from error
+
+
 def _campaign_state(ctx, args, *, save=False):
     from grimoire.import_v1.play_state import view
 
@@ -510,6 +567,8 @@ ADAPTER = Adapter("chronicle", owner="115",
                   ops={"clock": _calendar(_clock), "clock_plan": _calendar(_clock_plan),
                        "clock_commit": _calendar(_clock_commit),
                        "memory": _memory, "remember": _remember, "coverage": _coverage,
+                       "imported_history": _imported_history, "correct_imported_recap": _correct_imported_recap,
+                       "imported_original": _imported_chronicle_original,
                        "campaign_dossiers": _campaign_dossiers, "campaign_dossier": _campaign_dossier,
                        "save_campaign_dossier": _save_campaign_dossier,
                        "campaign_states": _campaign_states, "campaign_state": _campaign_state,

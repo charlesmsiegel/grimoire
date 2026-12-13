@@ -303,6 +303,9 @@ class ImportPlan:
     instruction_mapping: list[dict] = field(default_factory=list)
     knowledge_sources: list[dict] = field(default_factory=list)
     visibility_only: set[ChatRef] = field(default_factory=set)
+    chronicle_heads: set[str] = field(default_factory=set)
+    chronicle_admission_etags: dict[str, str] = field(default_factory=dict)
+    chronicle_mapping: list[dict] = field(default_factory=list)
     response_snapshots: dict = field(default_factory=dict)
     local_scene_state: dict[str, set[str] | None] = field(default_factory=dict)
     upgrading: set[ChatRef] = field(default_factory=set)
@@ -429,12 +432,14 @@ class ImportPlan:
         self.plan_definitions(cast)
         from ._instruction_sources import publish_files
         from ._knowledge_publish import protect_campaign
+        from ._chronicle_publish import publish_chronicle
         publish_files(self, admitted)
         for campaign, taken in admitted.values():
             for actor in campaign.actors:
                 self._plan_actor(campaign, actor, taken)
             self._plan_chats(campaign)
             protect_campaign(self, mapper, campaign)
+            publish_chronicle(self, mapper, campaign)
 
         stage_sources = self.plan_stages(mapper, admitted, cast)
         self.extend_sources({**cast, **stage_sources})
@@ -1366,6 +1371,8 @@ class ImportPlan:
                 mapping[family] = rows
         if self.instruction_mapping:
             mapping["instruction_sources"] = self.instruction_mapping
+        if self.chronicle_mapping:
+            mapping["chronicle_admissions"] = self.chronicle_mapping
         metadata = [{"ref": str(ref), "scope": picture.metadata_scope, "legacy_id": picture.legacy_id,
                      "metadata": picture.metadata,
                      **({"definition": str(picture.metadata_ref)} if picture.metadata_ref
@@ -1637,6 +1644,16 @@ class ImportPlan:
                         now_bytes = None
                     if now_bytes is None or etag(now_bytes) != target.etag:
                         raise StaleWrite([(path, "changed since the plan")])
+            if self.chronicle_heads:
+                from .chronicle_view import held
+
+                conflicts = sorted(path for path in self.chronicle_heads if held(store, path))
+                if conflicts:
+                    raise StaleWrite([(path, "a chronicle conflict arrived during review") for path in conflicts])
+            for path, expected in self.chronicle_admission_etags.items():
+                current = store.read_exact(path)
+                if current is None or etag(current) != expected:
+                    raise StaleWrite([(path, "the approved chronicle changed during review")])
             for cid, scope_path in sorted(self.relied_scopes.items()):
                 if store.campaign_presence(cid) != "present" or store.read_exact(scope_path) is None:
                     raise StaleWrite([(scope_path, "removed")])  # never add to a campaign deleted since the plan

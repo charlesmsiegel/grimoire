@@ -14,6 +14,12 @@ it works only over the existing domain services: `CalendarLibrary` for the clock
 with the evidence a character may cite taken from the campaign hub's own `knowledge` perspective. It keeps no
 store of its own.
 
+## Imported V1 chronicle
+
+In the Director view, **Imported chronicle** opens the recaps and search timeline from a reviewed V1 campaign. Each recap shows its recorded summary, cast, location, keywords, fictional date and absorption time. A verified original scene opens from the recap. **Correct recap** saves a one-line recap or fictional date against the revision shown. Those corrections preserve the source edition and the scene’s played history.
+
+**Search imported history** matches terms across the visible chronicle and current edition of the V1 timeline log. Each timeline hit keeps its original physical line number and source edition. Directors can download available current and earlier originals. Paired devices can read verified native recaps and timeline pages while an original download is unavailable. A competing recap or campaign admission stops edits until the conflict is resolved. Play recap and archive recall, briefing, visibility and undo remain on the migration milestone.
+
 ## The clock (055)
 
 The clock is the director's. In the table's view the page says so and offers nothing. Every op refuses

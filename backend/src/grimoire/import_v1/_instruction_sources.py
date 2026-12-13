@@ -12,7 +12,9 @@ from grimoire.store.layout import address_parts
 
 _CAMPAIGN_FILES = {"responses.json": "responses", "authors_notes.json": "authors_notes",
                    "default_prompt.md": "campaign_default", "regex.json": "campaign_regex",
-                   "rolls.json": "roll_witness", "proposals.json": "proposal_witness"}
+                   "rolls.json": "roll_witness", "proposals.json": "proposal_witness",
+                   "chronicle.json": "chronicle_source", "timeline.md": "search_timeline_source"}
+CHRONICLE_FILES = frozenset(("chronicle_source", "search_timeline_source"))
 _DIGEST_FILE = re.compile(r"(?:primary|resume)-([a-f0-9]{64})\.json")
 _RESPONSE = re.compile(r"[a-f0-9]{32}")
 
@@ -22,6 +24,8 @@ def _campaign_file(rest, scenes, identities):
         return _CAMPAIGN_FILES[rest[0]]
     if len(rest) == 1 and rest[0].casefold() == "knowledge.json":
         return "history_knowledge"
+    if len(rest) == 1 and rest[0].casefold() in ("chronicle.json", "timeline.md"):
+        return _CAMPAIGN_FILES[rest[0].casefold()]
     if len(rest) == 2 and rest[0] == "scenes":
         for suffix, family in ((".alts.json", "alternates"), (".steering.json", "steering"), (".review.json", "review_witness")):
             if rest[1].endswith(suffix) and rest[1].removesuffix(suffix) in scenes:
@@ -35,15 +39,19 @@ def _campaign_file(rest, scenes, identities):
     return None
 
 
+def partial_campaign(mapper, cid):
+    return any(campaign == cid for campaign, _ in mapper.declined_appearances) or any(
+        skip.startswith(f"v1:{mapper.archive}:campaigns/{cid}/scenes/") and skip.endswith(".md")
+        for skip in mapper.sel.skip)
+
+
 def map_files(mapper):
     campaigns = {c.v1_id: c for c in mapper.out.campaigns}
     scene_ids = {cid: {s.history.source.path.rsplit("/", 1)[-1][:-3] for s in c.scenes}
                  for cid, c in campaigns.items()}
     identities = {cid: {s.history.source.scene_id for s in c.scenes} for cid, c in campaigns.items()}
     declined_cast = {cid for cid, _ in mapper.declined_appearances}
-    partial = {cid for cid in campaigns if cid in declined_cast or any(
-        skip.startswith(f"v1:{mapper.archive}:campaigns/{cid}/scenes/") and skip.endswith(".md")
-        for skip in mapper.sel.skip)}
+    partial = {cid for cid in campaigns if partial_campaign(mapper, cid)}
     snapshot_members = {}
     for path, row in sorted(mapper.entries.items(), key=lambda item: (not item[0].endswith("/responses.json"), item[0])):
         parts = path.split("/")
@@ -63,7 +71,7 @@ def map_files(mapper):
         legacy = mapper.legacy(path)
         if mapper.skipped(legacy):
             continue
-        if scope in partial and family == "history_knowledge":
+        if scope in partial and (family == "history_knowledge" or family in CHRONICLE_FILES):
             mapper.unresolved(legacy, "whole_file_excluded_by_selection")
             continue
         if scope in partial and family == "response_snapshot":

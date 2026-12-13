@@ -33,7 +33,8 @@ python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_v1_play_state_release.py backend/tests/test_v1_play_state_browser.py \
   backend/tests/test_v1_group_state_release.py backend/tests/test_v1_group_state_browser.py \
   backend/tests/test_v1_history_knowledge_release.py backend/tests/test_v1_history_knowledge_browser.py \
-  backend/tests/test_variant_reader_compatibility.py::test_played_response_choice_upgrade_refuses_the_preceding_v2_reader
+  backend/tests/test_variant_reader_compatibility.py::test_played_response_choice_upgrade_refuses_the_preceding_v2_reader \
+  backend/tests/test_v1_chronicle_release.py
 python - "$scratch/comparisons.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
@@ -41,7 +42,8 @@ import xml.etree.ElementTree as ET
 cases = ET.parse(sys.argv[1]).findall(".//testcase")
 required = {"test_v1_portrayal_" + group for group in ("previous_client", "release", "browser", "wire")}
 required.update({"test_v1_group_state_release", "test_v1_group_state_browser"})
-required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge_browser", "test_variant_reader_compatibility"})
+required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge_browser",
+                 "test_variant_reader_compatibility", "test_v1_chronicle_release"})
 executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
 skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
 missing = required - executed

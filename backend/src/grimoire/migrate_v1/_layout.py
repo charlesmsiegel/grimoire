@@ -44,7 +44,7 @@ CAMPAIGN_LEDGERS = {"sync.md": "ledger_sync", "deleted.json": "ledger_deleted",
 #: Campaign-local state the first importer does not carry (V1 overlay docstring).
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
     "calendar.json", "climate.json", "changes.json", "journal.json", "relationship_history.json",
-    "chronicle.json", "timeline.md", "sheet_baselines.json", "proposals.json", "plot.json",
+    "sheet_baselines.json", "proposals.json", "plot.json",
     "commitments.json", "relationships.json", "facts.json", "events.json",
     "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json", "clock.json",
     "weather.json", "tracker.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
@@ -141,6 +141,9 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(CAMPAIGN_LEDGERS[name], **scope)
         if campaign and name.casefold() == "knowledge.json":
             return _interpreted("campaign_knowledge", **scope)
+        if campaign and name.casefold() in ("chronicle.json", "timeline.md"):
+            family = "campaign_chronicle" if name.casefold() == "chronicle.json" else "campaign_search_timeline"
+            return _interpreted(family, **scope)
         if campaign and name in CAMPAIGN_UNSUPPORTED_FILES:
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:

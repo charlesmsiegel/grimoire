@@ -68,6 +68,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
     actors = {(LegacyId.parse(row["legacy_id"]).path, row["v1_ref"]): row["ref"]
               for row in mapping.get("actors", ()) if "v1_ref" in row}
     knowledge = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == "history_knowledge"}
+    history_files = {row["path"]: row for row in mapping.get("instruction_sources", ())
+                     if row["family"] in ("chronicle_source", "search_timeline_source")}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -93,7 +95,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
         state = _play_state(parts, selected_campaigns)
         group_state = entry["family"] == "campaign_group_state" and parts[1] in selected_campaigns
         is_knowledge = entry["family"] == "campaign_knowledge" and parts[1] in selected_campaigns
-        if not (is_scene or is_authored or journal or state or group_state or is_knowledge):
+        imported_chronicle = (entry["family"] in ("campaign_chronicle", "campaign_search_timeline")
+                              and parts[1] in selected_campaigns)
+        if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle):
             continue
         legacy = entry.get("legacy_id")
         if not legacy:
@@ -147,6 +151,20 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                 use = {"operation": "inspect_knowledge", "status": "planned", "scope": source["scope"],
                        "ref": source["ref"], "legacy_id": legacy}
             row["uses"].append(use)
+        elif imported_chronicle:
+            source = history_files.get(path)
+            if source is None:
+                if before and before["sha256"] == row["sha256"]:
+                    continue
+                row["uses"].append({"operation": "import_chronicle", "status": "pending",
+                                    "reason": "chronicle_source_unavailable"})
+            else:
+                names = {"scope": source["scope"], "family": source["family"], "legacy_id": legacy}
+                row["uses"].append({"operation": "read_chronicle_original", "status": "planned", **names})
+                row["uses"].append({"operation": "open_imported_chronicle", "status": "planned", **names}
+                                   if source.get("native_projection") else
+                                   {"operation": "open_imported_chronicle", "status": "pending",
+                                    "reason": "chronicle_document_unreadable"})
         else:
             row["uses"].append({"operation": "read_journal", "status": "pending", "reason": "journal_consumer_pending"})
         reviewed[path] = row
@@ -226,6 +244,22 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
             if not shown or not any((file["path"], file["sha256"]) == (key, digest) and file["original"] is not None
                                     for file in (shown, *shown["alternatives"])):
                 raise ValueError("The imported visibility file does not match this source.")
+        elif use["operation"] in ("read_chronicle_original", "open_imported_chronicle"):
+            from grimoire.core.identity import ScopeRef
+            from .chronicle_view import original, view
+
+            scope = ScopeRef.parse(use["scope"])
+            if use["operation"] == "read_chronicle_original":
+                found, _ = original(store, owner, scope, use["family"], edition=digest, path=key)
+                if found.path != key or found.archive != archive:
+                    raise ValueError("The reviewed original has different source coordinates.")
+            else:
+                current = view(store, owner, scope)
+                field = "chronicle_source" if use["family"] == "chronicle_source" else "timeline_source"
+                source = current.get(field) if current else None
+                if (not source or current["archive"] != archive or (source["path"], source["sha256"]) != (key, digest)
+                        or (field == "timeline_source" and "timeline.md" in current["unavailable"])):
+                    raise ValueError("The active chronicle edition has different source coordinates.")
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 
