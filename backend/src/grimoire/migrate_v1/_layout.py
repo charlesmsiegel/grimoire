@@ -41,9 +41,10 @@ CAMPAIGN_LOCAL_ACTOR_FILES = frozenset({"dossier.md", "state.md", "voice_drift.m
 WORLD_UNSUPPORTED_FILES = frozenset({"tags.md", "calendar.json", "plotmap.json"})
 CAMPAIGN_LEDGERS = {"sync.md": "ledger_sync", "deleted.json": "ledger_deleted",
                     "detached.json": "ledger_detached", "appearances.json": "ledger_appearances"}
+CHANGE_JOURNAL = "change_journal"
 #: Campaign-local state the first importer does not carry (V1 overlay docstring).
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
-    "calendar.json", "climate.json", "changes.json", "journal.json", "relationship_history.json",
+    "calendar.json", "climate.json", "changes.json", "relationship_history.json",
     "sheet_baselines.json", "proposals.json", "plot.json",
     "commitments.json", "relationships.json", "facts.json", "events.json",
     "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json", "clock.json",
@@ -80,6 +81,11 @@ def case_variant(parts: tuple[str, ...]) -> str | None:
         if known is not None and known != part:
             return part
     return None
+
+
+def effective_file_spelling(name: str, expected: str, witnessed: object) -> bool:
+    """A case variant counts only when the released lowercase lookup reached it."""
+    return name == expected or (name.casefold() == expected and witnessed is True)
 
 
 @dataclass(frozen=True)
@@ -144,6 +150,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
         if campaign and name.casefold() in ("chronicle.json", "timeline.md"):
             family = "campaign_chronicle" if name.casefold() == "chronicle.json" else "campaign_search_timeline"
             return _interpreted(family, **scope)
+        if campaign and name.casefold() == "journal.json":
+            return _interpreted(CHANGE_JOURNAL, **scope)
         if campaign and name in CAMPAIGN_UNSUPPORTED_FILES:
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:

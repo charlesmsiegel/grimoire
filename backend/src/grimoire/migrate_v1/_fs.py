@@ -337,10 +337,13 @@ class Snapshot:
         return os.lstat(self._path(parts))
 
     def _flat_lower_alias(self, parts: tuple[str, ...], dfd: int | None, info: os.stat_result) -> bool:
-        """Observe whether the tagged writer's lowercase destination reaches this exact file or directory."""
-        name = parts[-1].lower()
-        if (len(parts) != 4 or parts[0] not in ("worlds", "campaigns")
-                or parts[2] not in _layout.FLAT_KINDS or name == parts[-1] or not name.isascii()):
+        """Observe whether the tagged lowercase coordinate reaches this exact file or directory."""
+        observed = parts[-1]
+        records = len(parts) == 4 and parts[0] in ("worlds", "campaigns") and parts[2] in _layout.FLAT_KINDS
+        journal = (len(parts) == 3 and parts[0] == "campaigns" and observed.casefold() == "journal.json"
+                   and stat.S_ISREG(info.st_mode))
+        name = observed.casefold() if journal else observed.lower()
+        if (not records and not journal) or name == parts[-1] or not name.isascii():
             return False
         try:
             alias = self._lstat((*parts[:-1], name), dfd)

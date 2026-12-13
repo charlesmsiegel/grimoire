@@ -6,6 +6,7 @@ import json
 import re
 
 from grimoire.core.identity import ScopeRef
+from grimoire.migrate_v1._layout import CHANGE_JOURNAL, effective_file_spelling
 from grimoire.scene_material import SourceFile
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts
@@ -26,6 +27,8 @@ def _campaign_file(rest, scenes, identities):
         return "history_knowledge"
     if len(rest) == 1 and rest[0].casefold() in ("chronicle.json", "timeline.md"):
         return _CAMPAIGN_FILES[rest[0].casefold()]
+    if len(rest) == 1 and rest[0].casefold() == "journal.json":
+        return CHANGE_JOURNAL
     if len(rest) == 2 and rest[0] == "scenes":
         for suffix, family in ((".alts.json", "alternates"), (".steering.json", "steering"), (".review.json", "review_witness")):
             if rest[1].endswith(suffix) and rest[1].removesuffix(suffix) in scenes:
@@ -52,6 +55,13 @@ def map_files(mapper):
     identities = {cid: {s.history.source.scene_id for s in c.scenes} for cid, c in campaigns.items()}
     declined_cast = {cid for cid, _ in mapper.declined_appearances}
     partial = {cid for cid in campaigns if partial_campaign(mapper, cid)}
+    journals = {}
+    for path, row in mapper.entries.items():
+        parts = path.split("/")
+        if (len(parts) == 3 and parts[0] == "campaigns" and parts[2].casefold() == "journal.json"
+                and row.get("kind") == "file"
+                and effective_file_spelling(parts[2], "journal.json", row.get("flat_lower_alias"))):
+            journals.setdefault(parts[1], []).append(path)
     snapshot_members = {}
     for path, row in sorted(mapper.entries.items(), key=lambda item: (not item[0].endswith("/responses.json"), item[0])):
         parts = path.split("/")
@@ -71,7 +81,14 @@ def map_files(mapper):
         legacy = mapper.legacy(path)
         if mapper.skipped(legacy):
             continue
-        if scope in partial and (family == "history_knowledge" or family in CHRONICLE_FILES):
+        if family == CHANGE_JOURNAL:
+            effective = journals.get(scope, ())
+            if path not in effective:
+                continue
+            if len(effective) != 1:
+                mapper.unresolved(legacy, "journal_filename_ambiguous")
+                continue
+        if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL) or family in CHRONICLE_FILES):
             mapper.unresolved(legacy, "whole_file_excluded_by_selection")
             continue
         if scope in partial and family == "response_snapshot":

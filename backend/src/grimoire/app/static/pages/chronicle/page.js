@@ -12,6 +12,7 @@
 import { campaignName, count } from "../campaign/logic.js";
 import { advanceMinutes, newOperationId, parseTime, planText, statusText, topicId } from "./logic.js";
 import { showImported } from "./imported.js";
+import { journalPanel } from "./journal.js";
 
 const AUDIENCES = [{ value: "table", label: "Table view" }, { value: "director", label: "Director view" }];
 const KINDS = [{ value: "deadline", label: "Deadline" }, { value: "reminder", label: "Reminder" }, { value: "trigger", label: "Trigger" }];
@@ -52,6 +53,7 @@ export async function mount(root, ctx) {
   ctx.registered("campaign") ? ui.buttonLink("Campaign hub", "campaign", [campaign], { chat: chat || undefined, audience: audience === "director" ? "director" : undefined }) : null));
 
   const cards = el("div", { class: "chronicle-cards" });
+  if (audience === "director" && ctx.has("chronicle.imported_journal")) root.append(journalPanel(ctx, campaign));
   root.append(cards);
   const clockCard = el("div", {}), memoryCard = el("div", {}), elsewhereCard = el("div", {});
   const imported = audience === "director" && ctx.has("chronicle.imported_history") ? el("div", {}) : null;

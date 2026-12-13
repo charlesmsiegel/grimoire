@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import _text
+from . import _layout, _text
 from ._context import Context
 
 WORLD_KEYS = frozenset({"name", "created", "updated", "genre", "tone", "themes", "module"})
@@ -146,7 +146,7 @@ def read_flat_records(ctx: Context, lib: Library) -> None:
         lib.records[(record.scope, record.scope_id, record.kind, record.id)] = record
     for entry in ctx.snap.files("campaign_group_state"):
         ctx.read(entry)
-    for family in ("campaign_chronicle", "campaign_search_timeline"):
+    for family in ("campaign_chronicle", "campaign_search_timeline", _layout.CHANGE_JOURNAL):
         for entry in ctx.snap.files(family):
             ctx.read(entry)
 
