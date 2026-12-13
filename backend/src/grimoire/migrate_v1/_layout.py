@@ -40,6 +40,7 @@ ASSET_SIDECARS = frozenset({"focus.json", "descriptions.json", "subjects.json"})
 CHARACTER_SIDECARS = frozenset({"tagline.md", "voice_anchor.md"})
 CAMPAIGN_LOCAL_ACTOR_FILES = frozenset({"dossier.md", "state.md", "voice_drift.md"})
 WORLD_UNSUPPORTED_FILES = frozenset({"tags.md", "calendar.json", "plotmap.json"})
+CAMPAIGN_CLOCK_FILES = {"clock.json": "campaign_clock", "calendar.json": "campaign_calendar"}
 CAMPAIGN_LEDGERS = {"sync.md": "ledger_sync", "deleted.json": "ledger_deleted",
                     "detached.json": "ledger_detached", "appearances.json": "ledger_appearances"}
 CHANGE_JOURNAL = "change_journal"
@@ -50,10 +51,10 @@ RELATIONSHIP_FILES = {"relationships.json": "relationship_standing",
 CAMPAIGN_FACTS = "campaign_facts"
 #: Campaign-local state the first importer does not carry (V1 overlay docstring).
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
-    "calendar.json", "climate.json", "changes.json",
+    "climate.json", "changes.json",
     "sheet_baselines.json", "proposals.json", "plot.json",
     "commitments.json", "events.json",
-    "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json", "clock.json",
+    "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json",
     "weather.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
     "commits.json", "provenance.json", "played.json", "attempts.json", "replay.json",
     "authors_notes.json", "membership_review_tokens.json", "revision.txt",
@@ -166,6 +167,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted("quick_replies", **scope)
         if name.casefold() == "tracker.json":
             return Layout(HASHED, TRACKER_FIELD_LAYER, scope)
+        if campaign and name.casefold() in CAMPAIGN_CLOCK_FILES:
+            return _interpreted(CAMPAIGN_CLOCK_FILES[name.casefold()], **scope)
         if campaign and name in CAMPAIGN_UNSUPPORTED_FILES:
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:

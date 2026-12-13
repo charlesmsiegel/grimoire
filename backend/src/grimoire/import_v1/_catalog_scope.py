@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from grimoire.core.identity import SourceRef
 from grimoire.migrate_v1 import _layout, _text
+from grimoire.migrate_v1._fs import calendar_plugin_lookup
 
 from ._art_collections import collection_members, foreign_greeting_collections, greeting_collection_keys
 from ._catalog_files import digest, encoded
@@ -477,7 +478,8 @@ class Scope:
         return result
 
     def visits(self, parts):
-        return self.members.visits(parts) or self.evidence.visits(parts)
+        return (self.members.visits(parts) or self.evidence.visits(parts)
+                or bool(self.campaigns) and calendar_plugin_lookup(parts))
 
     def describe(self):
         return {"worlds": sorted(self.worlds), "campaigns": sorted(self.campaigns), "packs": sorted(self.packs),

@@ -77,7 +77,7 @@ def _relationship_uses(legacy, family, source):
 
 def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=()):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
-    from grimoire.migrate_v1._layout import CAMPAIGN_FACTS, TRACKER_FIELD_LAYER
+    from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
     from .tracker_layer_input import _lookup
@@ -108,6 +108,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     layer_problems = {row["legacy_id"]: row["reason"] for row in unresolved
                       if row["reason"] in {"tracker_layer_path_unstorable", "tracker_layer_destination_unavailable",
                                            "tracker_layer_conflict", "tracker_layer_scope_unverified"}}
+    clocks = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] in CAMPAIGN_CLOCK_FILES.values()}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -152,8 +153,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         tracker = (entry["family"] == TRACKER_FIELD_LAYER
                    and (path in trackers or path in exact_trackers or legacy in original_problems or legacy in layer_problems
                         or parts[1] in full_owners.get(parts[0], ())))
-        if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle
-                or relationship or is_facts or is_quick_replies or tracker):
+        is_clock = entry["family"] in CAMPAIGN_CLOCK_FILES.values() and parts[1] in selected_campaigns
+        if not (is_scene or is_authored or journal or state or group_state or is_knowledge
+                or imported_chronicle or relationship or is_clock or is_facts or is_quick_replies or tracker):
             continue
         row = {"sha256": entry["sha256"], "uses": []}
         before = previous.get(path)
@@ -297,6 +299,29 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
             if not (available or retained or original_problem or layer_problem) and before and before["sha256"] == row["sha256"]:
                 continue
             row["uses"] = _tracker_uses(legacy, available, retained, original_problem, layer_problem)
+        elif is_clock:
+            if not effective_file_spelling(parts[2], parts[2].casefold(), entry.get("flat_lower_alias")):
+                row["uses"].append({"operation": "read_clock_history", "status": "excluded",
+                                    "reason": "filename_not_effective"})
+                reviewed[path] = row
+                continue
+            source = clocks.get(path)
+            if source is None and before and before["sha256"] == row["sha256"]:
+                continue
+            unavailable = {"status": "pending", "reason": "clock_approval_unavailable"}
+            raw = ({"status": "planned", "legacy_id": legacy, "scope": source["scope"]}
+                   if source and source["sha256"] == row["sha256"] else unavailable)
+            typed = raw if source and source.get("native_clock_history") else unavailable
+            start = raw if source and source.get("native_clock_start") else {
+                "status": "pending", "reason": "native_clock_initialization_unavailable",
+            }
+            row["uses"] = [
+                {"operation": "read_clock_original", **raw}, {"operation": "read_clock_history", **typed},
+                {"operation": "use_imported_clock", **start},
+                *({"operation": operation, "status": "pending", "reason": "clock_consumer_pending"}
+                  for operation in ("use_chronicle_clock_fallback", "apply_v1_calendar_settings",
+                                    "review_clock_crossings", "use_clock_in_scene_context")),
+            ]
         reviewed[path] = row
     return reviewed
 
@@ -476,6 +501,15 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                     edit = address(archive, level, shown["layer_target"], edited=True).at("r-" + "0" * 26)
                     if not store.definition_fits(edit) or not store.manifest_fits(edit.source):
                         raise ValueError("The tracker correction cannot fit this library.")
+        elif use["operation"] in {"read_clock_original", "read_clock_history", "use_imported_clock"}:
+            from grimoire.core.identity import ScopeRef
+            from .clock_archive import coverage, originals
+
+            scope = ScopeRef.parse(use["scope"])
+            if use["operation"] == "read_clock_original":
+                originals(store, owner, scope, path=key, sha=digest)
+            else:
+                coverage(store, owner, scope, key, digest, native=use["operation"] == "use_imported_clock")
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 

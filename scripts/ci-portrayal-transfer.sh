@@ -36,7 +36,7 @@ python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_v1_history_knowledge_release.py backend/tests/test_v1_history_knowledge_browser.py \
   backend/tests/test_v1_journal_transfer.py \
   backend/tests/test_v1_relationship_standing.py \
-  backend/tests/test_v1_campaign_facts.py \
+  backend/tests/test_v1_campaign_facts.py backend/tests/test_v1_campaign_clock.py \
   backend/tests/test_v1_tracker_layers.py 'backend/tests/test_import_v1_stage_art.py::test_imported_stage_matches_tagged_reader[private]' \
   backend/tests/test_variant_reader_compatibility.py::test_played_response_choice_upgrade_refuses_the_preceding_v2_reader \
   backend/tests/test_v1_chronicle_release.py \
@@ -51,7 +51,8 @@ required.update({"test_v1_group_state_release", "test_v1_group_state_browser"})
 required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge_browser",
                  "test_variant_reader_compatibility", "test_v1_chronicle_release", "test_v1_journal_transfer",
                  "test_v1_relationship_standing", "test_v1_campaign_facts",
-                 "test_v1_quick_reply_release", "test_v1_tracker_layers", "test_import_v1_stage_art"})
+                 "test_v1_quick_reply_release", "test_v1_campaign_clock",
+                 "test_v1_tracker_layers", "test_import_v1_stage_art"})
 executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
 skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
 missing = required - executed

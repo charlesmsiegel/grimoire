@@ -7,7 +7,9 @@ import re
 
 from grimoire.core.identity import ScopeRef
 from grimoire.library import LibraryPathError
-from grimoire.migrate_v1._layout import CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATIONSHIP_FILES, TRACKER_FIELD_LAYER, effective_file_spelling
+from grimoire.migrate_v1._layout import (
+    CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATIONSHIP_FILES, TRACKER_FIELD_LAYER, effective_file_spelling,
+)
 from grimoire.scene_material import SourceFile
 from grimoire.store import StoreError
 from grimoire.store.jsonfmt import etag
@@ -38,6 +40,8 @@ def _campaign_file(rest, scenes, identities):
         return CAMPAIGN_FACTS
     if len(rest) == 1 and rest[0].casefold() == "quick_replies.json":
         return QUICK_REPLIES
+    if len(rest) == 1 and rest[0].casefold() in CAMPAIGN_CLOCK_FILES:
+        return CAMPAIGN_CLOCK_FILES[rest[0].casefold()]
     if len(rest) == 2 and rest[0] == "scenes":
         for suffix, family in ((".alts.json", "alternates"), (".steering.json", "steering"), (".review.json", "review_witness")):
             if rest[1].endswith(suffix) and rest[1].removesuffix(suffix) in scenes:
@@ -55,6 +59,26 @@ def partial_campaign(mapper, cid):
     return any(campaign == cid for campaign, _ in mapper.declined_appearances) or any(
         skip.startswith(f"v1:{mapper.archive}:campaigns/{cid}/scenes/") and skip.endswith(".md")
         for skip in mapper.sel.skip)
+
+
+def _clock_files(mapper, campaigns):
+    by_scope = {cid: {} for cid in campaigns}
+    for path, row in mapper.entries.items():
+        parts = path.split("/")
+        if len(parts) != 3 or parts[0] != "campaigns" or parts[1] not in by_scope:
+            continue
+        name = parts[2].casefold()
+        if name in CAMPAIGN_CLOCK_FILES and effective_file_spelling(parts[2], name, row.get("flat_lower_alias")):
+            by_scope[parts[1]].setdefault(name, []).append(path)
+    return by_scope
+
+
+def clock_selection_incomplete(mapper, campaign, candidates=None):
+    if candidates is None:
+        candidates = _clock_files(mapper, (campaign,))[campaign]
+    return partial_campaign(mapper, campaign) or any(
+        mapper.skipped(mapper.legacy(path)) for name in CAMPAIGN_CLOCK_FILES
+        for path in (f"campaigns/{campaign}/{name}", *candidates.get(name, ())))
 
 
 def map_files(mapper):
@@ -87,6 +111,7 @@ def map_files(mapper):
         if (len(parts) == 3 and parts[0] == "campaigns" and row.get("kind") == "file"
                 and effective_file_spelling(parts[2], "facts.json", row.get("flat_lower_alias"))):
             fact_paths.setdefault(parts[1], []).append(path)
+    clock_paths = _clock_files(mapper, campaigns)
     snapshot_members = {}
     for path, row in sorted(mapper.entries.items(), key=lambda item: (not item[0].endswith("/responses.json"), item[0])):
         parts = path.split("/")
@@ -131,6 +156,17 @@ def map_files(mapper):
                 continue
             if len(observed) != 1:
                 mapper.unresolved(legacy, "fact_filename_ambiguous")
+                continue
+        if family in CAMPAIGN_CLOCK_FILES.values():
+            candidates = clock_paths[scope]
+            files = candidates.get(rest[0].casefold(), ())
+            if path not in files:
+                continue
+            if len(files) != 1:
+                mapper.unresolved(legacy, "clock_filename_ambiguous")
+                continue
+            if clock_selection_incomplete(mapper, scope, candidates):
+                mapper.unresolved(legacy, "whole_file_excluded_by_selection")
                 continue
         if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL, CAMPAIGN_FACTS)
                                  or family in CHRONICLE_FILES or family in RELATIONSHIP_FILES.values()):
