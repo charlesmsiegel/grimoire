@@ -576,14 +576,15 @@ def test_optional_tracker_manifest_limit_preserves_reviewed_original_and_scene(t
             page.close()
 
 
-def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkeypatch):
+@pytest.mark.parametrize("blocked_as_link", (False, True))
+def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkeypatch, blocked_as_link):
     from hashlib import sha256
 
     from grimoire.import_v1.tracker_layer_view import original, view
     from grimoire.history_original import OriginalUnavailable
     from grimoire.migrate_v1._layout import TRACKER_FIELD_LAYER
     from grimoire.scene_material import SourceFile
-    from grimoire.store import UnstorableIdentifier
+    from grimoire.store import LinkRefused, UnstorableIdentifier
     from grimoire.store.guard import Guard
     from grimoire.store.layout import address_parts, conflict_parts
     from scene_fixtures import V1_CHAT
@@ -600,6 +601,8 @@ def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkey
 
     def check_path(guard, parts, *, staging_device):
         if parts == blocked:
+            if blocked_as_link:
+                raise LinkRefused("Synthetic Tracker original keep-both link")
             raise UnstorableIdentifier("Synthetic Tracker original keep-both limit")
         return check(guard, parts, staging_device=staging_device)
 
@@ -608,7 +611,8 @@ def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkey
         env.rescan()
         monkeypatch.setattr(Guard, "check_write", check_path)
         plan = env.plan()
-        assert any(row["reason"] == "tracker_original_path_unstorable" for row in plan.review()["unresolved"])
+        reason = "tracker_original_destination_unavailable" if blocked_as_link else "tracker_original_path_unstorable"
+        assert any(row["reason"] == reason for row in plan.review()["unresolved"])
         plan.apply()
         after = view(env.store, OWNER, ARCHIVE, "campaign", scope)
         assert after["effective"][-1]["label"] == "Typed badge"

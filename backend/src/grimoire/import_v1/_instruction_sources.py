@@ -6,8 +6,10 @@ import json
 import re
 
 from grimoire.core.identity import ScopeRef
+from grimoire.library import LibraryPathError
 from grimoire.migrate_v1._layout import CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATIONSHIP_FILES, TRACKER_FIELD_LAYER, effective_file_spelling
 from grimoire.scene_material import SourceFile
+from grimoire.store import StoreError
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts
 from .quick_reply_records import FAMILY as QUICK_REPLIES
@@ -203,9 +205,15 @@ def publish_files(plan, admitted):
         issue = "instruction_source_conflict"
         for record in source.records(data, plan.owner):
             path = "/".join(address_parts(record.address))
-            if source.family == TRACKER_FIELD_LAYER and not plan.store.definition_fits(record.address):
-                issue = "tracker_original_path_unstorable"
-                break
+            if source.family == TRACKER_FIELD_LAYER:
+                try:
+                    fits = plan.store.definition_fits(record.address)
+                except (LibraryPathError, StoreError, OSError):
+                    issue = "tracker_original_destination_unavailable"
+                    break
+                if not fits:
+                    issue = "tracker_original_path_unstorable"
+                    break
             rendered = plan._rendered(path, "instruction_source", legacy, record)
             if rendered is None:
                 break
