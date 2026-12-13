@@ -88,11 +88,9 @@ def _scope(store, owner, scope):
     return legacy.archive_id, parts[1]
 
 
-def _edition_rows(store, archive, scope):
-    from ._plan import read_receipts
-
+def _edition_rows(receipts, scope):
     entries = {}
-    for row in read_receipts(store, archive).mapping.get("instruction_sources", ()):
+    for row in receipts.mapping.get("instruction_sources", ()):
         if row["scope"] == str(scope) and row["family"] in FILES.values():
             locator = row["path"], row["sha256"]
             entries[locator] = {key: row[key] for key in ("path", "sha256", "size", "family")}
@@ -100,11 +98,13 @@ def _edition_rows(store, archive, scope):
 
 
 def original(store, owner, scope, path, digest):
+    from ._plan import read_receipts
+
     with store.read_pass():
         origin = _scope(store, owner, scope)
         if origin:
             archive, _ = origin
-            for entry in _edition_rows(store, archive, scope):
+            for entry in _edition_rows(read_receipts(store, archive), scope):
                 if (entry["path"], entry["sha256"]) == (path, digest):
                     source = SourceFile(archive, str(scope), **entry)
                     return read_file(store, source.pin, owner)
@@ -238,7 +238,7 @@ def _calendar(store, archive, scope):
         return {}
 
 
-def _scene_link(store, owner, scope, archive, campaign, row, calendar):
+def _scene_link(store, owner, scope, archive, campaign, row, calendar, identities):
     from grimoire.play.historical_pages import history_record
     from .portrayal_macros import scene_datetime
 
@@ -250,7 +250,11 @@ def _scene_link(store, owner, scope, archive, campaign, row, calendar):
         found = store.read(chat).record
         history = history_record(found, chat)
         path = f"campaigns/{campaign}/scenes/{row['scene']}.md"
-        if (found.owner == owner and chat.scope == scope and history is not None
+        proof = identities.get(str(chat), {})
+        if (found.owner == owner and chat.scope == scope and history is not None and history.status != "scene_identity_duplicate"
+                and proof.get("unique") is True
+                and (proof.get("legacy_id"), proof.get("identity"), proof.get("sha256"))
+                == (str(LegacyId(archive, path)), link["scene_id"], link["sha256"])
                 and (history.source.archive_id, history.source.path, history.source.sha256, history.source.scene_id)
                 == (archive, path, link["sha256"], link["scene_id"])):
             pin = str(history.source.original_ref(chat))
@@ -262,7 +266,7 @@ def _scene_link(store, owner, scope, archive, campaign, row, calendar):
     return None
 
 
-def _history_rows(store, owner, archive, scope, campaign, current, pair):
+def _history_rows(store, owner, archive, scope, campaign, current, pair, identities):
     rows, unavailable = [], []
     actors = {}
     before = 0
@@ -302,7 +306,7 @@ def _history_rows(store, owner, archive, scope, campaign, current, pair):
         public = {key: value for key, value in row.items() if key not in ("link", "actors")}
         a, a_name = names[row["a"]]
         b, b_name = names[row["b"]]
-        chat, title, date = _scene_link(store, owner, scope, archive, campaign, row, calendar) or (None, None, None)
+        chat, title, date = _scene_link(store, owner, scope, archive, campaign, row, calendar, identities) or (None, None, None)
         shown.append({**public, "a_ref": a, "b_ref": b,
                       "a_name": a_name or row["a"].partition(":")[2], "b_name": b_name or row["b"].partition(":")[2],
                       "chat": chat, "scene_title": title, "scene_date": date})
@@ -311,13 +315,19 @@ def _history_rows(store, owner, archive, scope, campaign, current, pair):
 
 
 def view(store, owner, scope, pair=None, *, authority=None):
+    from ._plan import read_receipts
+
     with store.read_pass():
         origin = _scope(store, owner, scope)
         if not origin:
             return {"available": False}
         archive, campaign = origin
+        identities = {}
         try:
-            editions = _edition_rows(store, archive, scope)
+            receipts = read_receipts(store, archive)
+            editions = _edition_rows(receipts, scope)
+            if not held(store, f"import:{archive}"):
+                identities = receipts.report.get("scene_identities", {})
         except _FAILURES:
             editions = []
         result = {"editions": editions, "available": bool(editions)}
@@ -335,7 +345,7 @@ def view(store, owner, scope, pair=None, *, authority=None):
                     rows, unavailable = _standing_rows(store, owner, archive, scope, campaign, state, controls, conflicted)
                     extra = {}
                 else:
-                    rows, unavailable, choices = _history_rows(store, owner, archive, scope, campaign, state, pair)
+                    rows, unavailable, choices = _history_rows(store, owner, archive, scope, campaign, state, pair, identities)
                     extra = {"choices": choices}
                 result[key] = {"rows": rows, "unavailable": unavailable, "source": state["source"],
                                "conflicted": conflicted, "unresolved": state["unresolved"],

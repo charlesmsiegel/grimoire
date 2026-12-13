@@ -68,8 +68,9 @@ export function relationshipsPanel(ctx, campaign) {
     const scene = row.chat && ctx.registered("chat")
       ? ui.link(row.scene_title || row.scene, "chat", [row.chat])
       : el("span", {}, row.scene + (row.scene_gone ? " · Deleted V1 scene" : " · Scene unavailable"));
-    return el("li", { class: "g-stack" },
+    return el("li", { class: "g-stack", value: row.position },
       el("strong", {}, row.label || row.a_name + " and " + row.b_name),
+      !row.a_ref || !row.b_ref ? ui.notice("An original actor is unavailable.") : null,
       el("div", { class: "g-muted" }, row.kind + " · " + row.source + " · recorded " + (row.ts || "at an unknown time")),
       el("div", {}, scene, row.scene_date ? " · " + row.scene_date : null),
       el("div", {}, "Before · " + row.before), el("div", {}, "After · " + row.after));

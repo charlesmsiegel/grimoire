@@ -65,10 +65,13 @@ def _edit(app, row, **fields):
     })
 
 
-def imported_library(tmp_path):
+def imported_library(tmp_path, *, missing_history_actor=False):
     env = Env(tmp_path)
     with closing(env.store):
         relationships_source(env.v1)
+        if missing_history_actor:
+            orphan = {**CHANGES["entries"][0], "id": "rh3", "b": "characters:departed"}
+            write(env.v1, HISTORY, json.dumps({"seq": 3, "entries": [*CHANGES["entries"], orphan]}))
         env.rescan()
         env.plan().apply()
         root = env.store.root
@@ -108,7 +111,7 @@ def test_edit_uses_current_control_and_preserves_unspecified_source_values(tmp_p
 def test_campaign_director_panel_edits_filters_and_downloads(tmp_path, browser):  # noqa: F811
     from playwright.sync_api import expect
 
-    root = imported_library(tmp_path)
+    root = imported_library(tmp_path, missing_history_actor=True)
     with Device(root, runtime=False) as device:
         device("continue", chat=str(V1_CHAT))
     with serve(root) as url:
@@ -122,6 +125,7 @@ def test_campaign_director_panel_edits_filters_and_downloads(tmp_path, browser):
             page.get_by_text("Imported relationships", exact=True).click()
             panel = page.locator("details").filter(has=page.locator("summary", has_text="Imported relationships")).first
             expect(panel.get_by_text("Directed feeling", exact=True)).to_have_count(2)
+            expect(panel.locator('ol li[value="3"]').get_by_text("An original actor is unavailable.")).to_be_visible()
             panel.get_by_text("Edit standing", exact=True).click()
             panel.get_by_label("Note", exact=True).fill("Keep watch from the stair.")
             panel.get_by_role("button", name="Save standing", exact=True).click()
@@ -130,6 +134,7 @@ def test_campaign_director_panel_edits_filters_and_downloads(tmp_path, browser):
             panel.get_by_label("Second history actor").select_option(B)
             panel.get_by_role("button", name="Filter history").click()
             expect(panel.get_by_role("button", name="Show all history")).to_be_visible()
+            expect(panel.locator('ol li[value="3"]')).to_have_count(0)
             expect(panel.get_by_text(SID + " · Deleted V1 scene", exact=True)).to_be_visible()
             with page.expect_download() as event:
                 panel.get_by_role("button", name="Download relationships.json · Current", exact=True).click()
@@ -363,9 +368,12 @@ def test_refresh_keeps_local_standing_and_existing_play_and_reselects_prior_edit
         assert shown["standing"]["rows"][0]["note"] == "An offline owner correction."
         assert [row["id"] for row in shown["history"]["rows"]] == ["rh2", "rh1"]
         assert len(shown["editions"]) == 4
+        assert shown["history"]["rows"][1]["chat"] == str(V1_CHAT)
 
     (v1 / STANDING).unlink()
     (v1 / HISTORY).unlink()
+    scene = (v1 / f"{CAMPAIGN}/scenes/{SID}.md").read_bytes()
+    write(v1, f"{CAMPAIGN}/scenes/reused-identity.md", scene)
     apply()
     with Device(root, runtime=False) as device:
         app = AppApi(device.api)
@@ -374,3 +382,6 @@ def test_refresh_keeps_local_standing_and_existing_play_and_reselects_prior_edit
         assert all(row["removed_upstream"] and not row["editable"] for row in shown["standing"]["rows"])
         assert len(shown["editions"]) == 4
         assert [row["id"] for row in shown["history"]["rows"]] == ["rh2", "rh1"]
+        assert all(row["chat"] is None and row["scene_title"] is None for row in shown["history"]["rows"])
+        receipt = read_receipts(device.api.store, ARCHIVE)
+        assert receipt.report["scene_identities"][str(V1_CHAT)]["unique"] is False
