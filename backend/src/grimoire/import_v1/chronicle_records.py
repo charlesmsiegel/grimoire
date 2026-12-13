@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 import re
+from base64 import b32encode
 from hashlib import sha256
 
 from grimoire.core.identity import SourceRef
 from grimoire.migrate_v1._text import safe_id
 from grimoire.store import RecordEnvelope, SourceManifest
-from grimoire.store.jsonfmt import etag, render
+from grimoire.store.jsonfmt import render
 
 ADMISSION = "grimoire.v1-chronicle-admission/1"
 ADMISSION_RECEIPT = "grimoire.v1-chronicle-receipt/1"
@@ -35,8 +36,13 @@ def recap_address(archive, scope, sid):
 
 
 def _source_id(kind, *coordinates):
-    key = sha256(render({"coordinates": coordinates})).hexdigest()[:32]
+    key = _token(sha256(render({"coordinates": coordinates})).digest())
     return f"import:{kind}-{key}"
+
+
+def _token(digest):
+    """Encode the same 128 digest bits with fewer case-insensitive path characters."""
+    return b32encode(digest[:16]).decode("ascii").rstrip("=").lower()
 
 
 def read_recaps(raw):
@@ -103,8 +109,8 @@ def custody(source):
 
 
 def revision(address, schema, owner, payload):
-    token = etag(render(payload)).split(":", 1)[1]
-    return RecordEnvelope(address.at("r-" + token[:32]), payload, owner=owner, extra={"schema": schema})
+    token = _token(sha256(render(payload)).digest())
+    return RecordEnvelope(address.at("r-" + token), payload, owner=owner, extra={"schema": schema})
 
 
 def manifest(record, identity, required=()):
@@ -116,7 +122,7 @@ def manifest(record, identity, required=()):
 def timeline_records(index, source, owner, lines):
     """Publish ordered typed pages and their complete edition descriptor."""
     file = custody(source)
-    source_revision = source.sha256[:32]
+    source_revision = _token(bytes.fromhex(source.sha256))
     address = SourceRef(index.source, "timeline", f"edition-{source_revision}")
     pages = []
     size, pending = 0, []

@@ -165,6 +165,23 @@ def test_timeline_editions_replace_current_hits_and_retain_previous_originals(tm
             assert file.sha256 == digest and raw == content.encode()
 
 
+def test_timeline_pages_fit_a_windows_library_root_longer_than_the_default(tmp_path):
+    from grimoire.core.identity import ScopeRef
+    from grimoire.import_v1.chronicle_view import view
+    from store_helpers import OWNER
+
+    nested = tmp_path / ("x" * max(1, 103 - len(str(tmp_path)) - len("/v2") - 1))
+    nested.mkdir()
+    env = Env(nested)
+    with closing(env.store):
+        assert len(str(env.store.root)) >= 103
+        chronicle_source(env.v1)
+        env.rescan()
+        env.plan().apply()
+        shown = view(env.store, OWNER, ScopeRef(CAMPAIGN_ID), query="brass compass")
+        assert [row["line"] for row in shown["matches"]["rows"] if row["kind"] == "timeline"] == [3]
+
+
 def test_repeat_review_keeps_a_local_recap_correction_and_approved_scene_link(tmp_path):
     from grimoire.core.identity import ScopeRef
     from grimoire.import_v1.chronicle_view import correct, view
