@@ -142,12 +142,18 @@ def test_current_standing_and_ordered_pair_history_open_with_v1_disconnected(tmp
     env = Env(tmp_path)
     with closing(env.store):
         relationships_source(env.v1)
+        scene = f"{CAMPAIGN}/scenes/{SID}.md"
+        text = (env.v1 / scene).read_text(encoding="utf-8")
+        write(env.v1, scene, text.replace("---\n", "---\ntime_history: 2024-03-04T08:12\n", 1))
+        write(env.v1, f"{CAMPAIGN}/calendar.json", json.dumps({"primary": {"provider": "gregorian"}}))
         compared = run_tagged(tagged, env, """
 import json
 from grimoire.routes.campaigns._ledger import _ledger_relationships, get_relationship_history
+from grimoire.store.context import macros
 cid = 'the-drowned-ledger'
 print(json.dumps({'standing': _ledger_relationships(cid),
-                  'history': get_relationship_history(cid, 'characters:mara', 'pcs:winifred')}))
+                  'history': get_relationship_history(cid, 'characters:mara', 'pcs:winifred'),
+                  'scene_date': macros.expand_macros("{{date}}", {}, cid, "001--the-tide-comes-in")}))
 """)
         assert compared["standing"][0]["trust"] == 5
         assert compared["standing"][0]["tension"] == 0
@@ -172,7 +178,8 @@ print(json.dumps({'standing': _ledger_relationships(cid),
         assert [(row["id"], row["ts"], row["before"], row["after"]) for row in changes] == [
             (row["id"], row["ts"], row["before"], row["after"]) for row in reversed(CHANGES["entries"])]
         assert compared["history"][0]["scene"]["title"] == SID and changes[0]["scene_gone"] and changes[0]["chat"] is None
-        assert changes[1]["chat"] == str(V1_CHAT)
+        assert changes[1]["chat"] == str(V1_CHAT) and changes[1]["scene_date"] == compared["scene_date"]
+        assert changes[0]["scene_date"] is None and changes[1]["ts"] != changes[1]["scene_date"]
         assert standing[-1]["since_chat"] is None
         for file in result["editions"]:
             raw = app.call("campaign.imported_relationship_original",
@@ -260,6 +267,32 @@ print(json.dumps({"standing": bool(relationships.read(cid).get("feelings")),
             assert path in alias_paths.values()
             raw = app.call("campaign.imported_relationship_original", {**ARGS, "path": path, "sha256": edition["sha256"]})
             assert base64.b64decode(raw["original"]) == (env.v1 / path).read_bytes()
+
+
+def test_unattested_casefold_lookalike_does_not_keep_prior_standing_active(tmp_path, tagged):  # noqa: F811
+    env = Env(tmp_path)
+    alias = CAMPAIGN + "/relationſhips.json"
+    with closing(env.store):
+        relationships_source(env.v1)
+        env.rescan()
+        env.plan().apply()
+        (env.v1 / STANDING).rename(env.v1 / alias)
+        effective = run_tagged(tagged, env, """
+import json
+from grimoire.store import relationships
+print(json.dumps(bool(relationships.read("the-drowned-ledger").get("feelings"))))
+""")
+        env.rescan()
+        result = env.plan().apply().review
+        root = env.store.root
+        if not effective:
+            assert any(item["reason"] == "relationship_source_removed" for item in result["unresolved"])
+    secure(root)
+    with Device(root, runtime=False) as device:
+        result = AppApi(device.api).call("campaign.imported_relationships", ARGS)
+        assert result["standing"]["upstream_removed"] is not effective
+        assert (alias in {edition["path"] for edition in result["editions"]}) is effective
+        assert all(row["removed_upstream"] is not effective for row in result["standing"]["rows"])
 
 
 def test_history_does_not_link_a_duplicate_scene_claim_even_if_it_remains_readable(tmp_path):

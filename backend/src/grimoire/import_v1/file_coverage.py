@@ -213,7 +213,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
             source = relationships.get(path)
             if not source and before and before["sha256"] == row["sha256"]:
                 continue
-            if parts[2] != parts[2].lower() and not entry.get("flat_lower_alias"):
+            if not effective_file_spelling(parts[2], parts[2].casefold(), entry.get("flat_lower_alias")):
                 row["uses"] = [{"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"}]
             reviewed[path] = row
     return reviewed

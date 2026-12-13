@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 
 from grimoire.core.identity import ScopeRef, SourceRef
+from grimoire.migrate_v1._layout import REFUSED, UNREADABLE, effective_file_spelling
 from grimoire.store import InvalidEnvelope, SourceManifest, StoreError
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts, manifest_parts
@@ -36,7 +37,12 @@ def publish_relationships(plan, mapper, campaign):
                     report["native_projection"] = True
             elif previous and not partial:
                 path = root + name
-                observed = any(item.startswith(root) and item[len(root):].casefold() == name for item in mapper.entries)
+                observed = any(
+                    item.startswith(root) and item[len(root):].casefold() == name
+                    and (effective_file_spelling(item[len(root):], name, row.get("flat_lower_alias"))
+                         or row.get("disposition") in (REFUSED, UNREADABLE))
+                    for item, row in mapper.entries.items()
+                )
                 if not observed and not mapper.skipped(mapper.legacy(path)):
                     _removed_family(plan, mapper, scope, campaign, family, path, previous)
 

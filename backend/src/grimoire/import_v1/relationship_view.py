@@ -228,8 +228,19 @@ def _standing_rows(store, owner, archive, scope, campaign, current, controls, ad
     return rows, unavailable
 
 
-def _scene_link(store, owner, scope, archive, campaign, row):
+def _calendar(store, archive, scope):
+    from .portrayal_sidecars import FieldEvidence
+
+    try:
+        qualified = FieldEvidence(store).campaign(archive, scope.campaign_id)
+        return qualified[1].get("scene_calendar", {}) if qualified else {}
+    except _FAILURES:
+        return {}
+
+
+def _scene_link(store, owner, scope, archive, campaign, row, calendar):
     from grimoire.play.historical_pages import history_record
+    from .portrayal_macros import scene_datetime
 
     try:
         link = row.get("link")
@@ -242,7 +253,10 @@ def _scene_link(store, owner, scope, archive, campaign, row):
         if (found.owner == owner and chat.scope == scope and history is not None
                 and (history.source.archive_id, history.source.path, history.source.sha256, history.source.scene_id)
                 == (archive, path, link["sha256"], link["scene_id"])):
-            return str(chat), history.label
+            pin = str(history.source.original_ref(chat))
+            native = calendar.get("times", {}).get(pin)
+            date = scene_datetime(calendar.get("provider"), native).get("date")
+            return str(chat), history.label, date
     except _FAILURES:
         pass
     return None
@@ -282,15 +296,16 @@ def _history_rows(store, owner, archive, scope, campaign, current, pair):
             if pair is None or frozenset((row["a"], row["b"])) == pair:
                 rows.append(row)
     names = {token: _actor(store, owner, scope, archive, campaign, evidence) for token, evidence in actors.items()}
+    calendar = _calendar(store, archive, scope)
     shown = []
     for row in reversed(rows[-200:]):
         public = {key: value for key, value in row.items() if key not in ("link", "actors")}
         a, a_name = names[row["a"]]
         b, b_name = names[row["b"]]
-        chat, title = _scene_link(store, owner, scope, archive, campaign, row) or (None, None)
+        chat, title, date = _scene_link(store, owner, scope, archive, campaign, row, calendar) or (None, None, None)
         shown.append({**public, "a_ref": a, "b_ref": b,
                       "a_name": a_name or row["a"].partition(":")[2], "b_name": b_name or row["b"].partition(":")[2],
-                      "chat": chat, "scene_title": title})
+                      "chat": chat, "scene_title": title, "scene_date": date})
     choices = [{"value": token, "name": name or token.partition(":")[2]} for token, (_, name) in sorted(names.items())]
     return shown, unavailable, choices
 

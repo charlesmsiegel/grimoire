@@ -68,7 +68,8 @@ def map_files(mapper):
     for path, row in mapper.entries.items():
         parts = path.split("/")
         if (len(parts) == 3 and parts[0] == "campaigns" and parts[2].casefold() in RELATIONSHIP_FILES
-                and row.get("kind") == "file" and (parts[2] == parts[2].lower() or row.get("flat_lower_alias") is True)):
+                and row.get("kind") == "file"
+                and effective_file_spelling(parts[2], parts[2].casefold(), row.get("flat_lower_alias"))):
             relationship_paths.setdefault((parts[1], parts[2].casefold()), []).append(path)
     snapshot_members = {}
     for path, row in sorted(mapper.entries.items(), key=lambda item: (not item[0].endswith("/responses.json"), item[0])):

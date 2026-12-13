@@ -71,7 +71,7 @@ export function relationshipsPanel(ctx, campaign) {
     return el("li", { class: "g-stack" },
       el("strong", {}, row.label || row.a_name + " and " + row.b_name),
       el("div", { class: "g-muted" }, row.kind + " · " + row.source + " · recorded " + (row.ts || "at an unknown time")),
-      el("div", {}, scene),
+      el("div", {}, scene, row.scene_date ? " · " + row.scene_date : null),
       el("div", {}, "Before · " + row.before), el("div", {}, "After · " + row.after));
   }
 
