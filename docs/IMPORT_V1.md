@@ -116,7 +116,13 @@ This text is V1's carried prose. Importing it creates no events, observations or
 
 A state file with no matching campaign appearance, or one that is not valid text, is retained and listed; download it from the import report. If a state file changes in V1 after it was imported, a later review reports `entity_has_revision` and keeps the state already in V2, edited or not. The original download continues to return the first reviewed file, and the newer V1 file is not copied. V1 rewrites these files as you play, so import a campaign after your last V1 session in it. To remove imported states, delete the `guidance:` sources whose portrayal field is `state`.
 
-Group state files stay listed as not carried.
+### Campaign group state
+
+Open **Group state** in the Campaign hub's Director view. A reviewed `campaigns/<campaign>/groups/<group>/state.md` has five editable fields. V1's unsectioned prose appears in Goals. The group follows its verified effective campaign definition, including a local copy or an approved inherited group. A missing group or unverified case alias leaves the file available in the import report with a reason.
+
+Download the original `state.md` from the editor or the import report. The exact original and current revisions travel with the owner's library through paired sync. Edits require the displayed revision, and competing offline edits are held for review in Devices and sync. Source changes on re-import are reported while the previously reviewed field and original remain accessible.
+
+Group state currently supports the owner editor. The file report shows pending consumers for scene prompts, investigation, review and undo. Those consumers are part of the [complete V1 transfer milestone](roadmap/README.md#milestone-complete-v1-library-transfer).
 
 ## Scene history and original files
 
@@ -179,7 +185,7 @@ Reviews, receipts and errors carry ids, paths, hashes and reason codes. The V1 t
 
 ## Known limits
 
-- Other omissions include knowledge and relationships, the chronicle and journal, group state, control assignments, default outfits, embed slots, and campaign-copy differences. The review lists the affected records.
+- Other omissions include knowledge and relationships, the chronicle and journal, group state's play and history consumers, control assignments, default outfits, embed slots, and campaign-copy differences. The review lists the affected records.
 - **A missing picture that arrives later** (a V1 sync finished, a rescan): the `unresolved` placement an earlier run wrote is that run's own unchanged bytes, so a later run reports `v1_changed` and writes nothing over it, as for any changed V1 file. Replacing it with the picture is later work ([038](roadmap/sprints/expression-and-art-lineage.md) milestone 1).
 - **Voice:** no [VOICE](VOICE.md) profile is stored, and nothing is added to the stored revision for it. `imported_voices(snapshot)` (027's `SnapshotVoices` with the reader `v1_voice_texts`) derives one from each portrayal's own text when a play catalog is built ([GENERATION](GENERATION.md#imported-voices)): `v1_voice_texts` reads the card's `data.mes_example`, `data.personality` and `data.extensions` out of the verbatim `extras.v1.text`, so the revision's bytes stay what the importer wrote, a re-run reports nothing changed, and a library imported before voices existed speaks without being imported again. A persona speaks from its description. A portrayal with no usable text (the fixture's blank cards) stays `MissingVoice("no_voice_text")`.
 - **A changed V1 card on re-import** is unresolved (`entity_has_revision`): definitions are create-only, and the importer does not decide whether a new V1 version is a revision or a new portrayal. If the user deleted the entity in V2, a new card never brings it back (`entity_removed`).

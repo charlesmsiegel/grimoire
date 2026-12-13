@@ -1,4 +1,4 @@
-"""The scanner reads campaign play state and nothing beside it."""
+"""The scanner distinguishes campaign state files from actor versions and other prose."""
 import json
 
 import pytest
@@ -18,11 +18,11 @@ from v1_fixture import CAMPAIGN, write
     ("campaigns/c/pcs/winifred/play/other.md", "actor_state", "recognized_unsupported"),
     ("campaigns/c/pcs/winifred/history/default/r1.md", "actor_state", "recognized_unsupported"),
     ("campaigns/c/pcs/winifred/state.md", "persona", "interpreted"),  # V1 would read this as a version called "state"
-    ("campaigns/c/groups/guild/state.md", "record_state", "recognized_unsupported"),
+    ("campaigns/c/groups/guild/state.md", "campaign_group_state", "interpreted"),
     ("worlds/w/characters/mara/state.md", "actor_state", "recognized_unsupported"),
     ("worlds/w/pcs/winifred/play/state.md", "actor_state", "recognized_unsupported"),
 ])
-def test_only_the_two_campaign_paths_are_play_state(path, family, disposition):
+def test_state_path_families(path, family, disposition):
     layout = classify(tuple(path.split("/")), False)
     assert (layout.family, layout.disposition) == (family, disposition)
 
@@ -30,15 +30,16 @@ def test_only_the_two_campaign_paths_are_play_state(path, family, disposition):
 def test_state_files_are_read_not_lost_and_an_older_inventory_is_refused(tmp_path):
     env = Env(tmp_path)
     npc, pc = CAMPAIGN + "/characters/mara/state.md", CAMPAIGN + "/pcs/winifred/play/state.md"
+    group = CAMPAIGN + "/groups/guild/state.md"
     write(env.v1, npc, "Waiting.")
     write(env.v1, pc, "Soaked.")
-    write(env.v1, CAMPAIGN + "/groups/guild/state.md", "## Goals\nCorner the salt trade.")
+    write(env.v1, group, "## Goals\nCorner the salt trade.")
     try:
         manifest = reviewed_manifest(env.v1, env.store.root, env.home)
         entries = {e["path"]: e for e in manifest["entries"]}
-        assert entries[npc]["disposition"] == entries[pc]["disposition"] == "interpreted"
+        assert all(entries[path]["disposition"] == "interpreted" for path in (npc, pc, group))
         lost = {row["path"] for row in manifest["losses"]}
-        assert npc not in lost and pc not in lost and CAMPAIGN + "/groups/guild/state.md" in lost
+        assert not lost.intersection((npc, pc, group))
         assert not [f for f in manifest["findings"] if f["code"] == "uninterpreted"]
         older = json.loads(json.dumps(manifest))
         for entry in older["entries"]:

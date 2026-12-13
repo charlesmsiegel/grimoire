@@ -154,6 +154,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
         return _scene(rest, scope)
     if head == "assets":
         return _scope_assets(rest[1:], scope)
+    if campaign and len(rest) == 3 and head.casefold() == "groups" and name.casefold() == "state.md":
+        return _interpreted("campaign_group_state", **scope, kind="groups", record=rest[1])
     if head in FLAT_KINDS:
         return _flat(rest, scope)
     if head in ACTOR_BASES:

@@ -247,8 +247,8 @@ def test_a_previous_file_receipt_gets_its_missing_applicability_once(tmp_path, m
     write(env.v1, "worlds/saltmarch/characters/mara/tagline.md", "\r\n")
     env.rescan()
     current = _portrayal_sidecars.review_files
-    def older(plan):
-        return [{k: v for k, v in row.items() if k not in ("applicability", "reason")} for row in current(plan)]
+    def older(plan, mapping):
+        return [{k: v for k, v in row.items() if k not in ("applicability", "reason")} for row in current(plan, mapping)]
     with monkeypatch.context() as old:
         old.setattr(_portrayal_sidecars, "review_files", older)
         env.plan().apply()

@@ -38,6 +38,24 @@ def _state_uses(path, state, legacy, sidecars, actors, changed):
     return [native, {"operation": "read_original", "status": "planned", **located}]
 
 
+def _group_uses(legacy, sidecars, changed):
+    from .group_state import PENDING_OPERATIONS
+
+    row = sidecars.get(legacy)
+    located = {"legacy_id": legacy, "ref": row["ref"]} if row else {}
+    if row and row.get("group"):
+        native = {"status": "planned", "campaign": row["campaign"], "group": row["group"], **located}
+    else:
+        reason = row["reason"] if row else "source_changed" if changed else "unmapped_group_state"
+        native = {"status": "pending", "reason": reason}
+    original = {"status": "planned", **located} if located else native
+    uses = [{"operation": "read_group_state", **native}, {"operation": "edit_group_state", **native},
+            {"operation": "read_original", **original}]
+    for operation in PENDING_OPERATIONS:
+        uses.append({"operation": operation, "status": "pending", "reason": "group_state_consumer_pending"})
+    return uses
+
+
 def review_files(manifest, selection, mapping, not_imported, previous, scope):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
@@ -72,7 +90,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
         is_authored = path in authored_paths
         journal = parts[0] == "campaigns" and len(parts) == 3 and parts[1] in selected_campaigns and parts[2] == "journal.json"
         state = _play_state(parts, selected_campaigns)
-        if not (is_scene or is_authored or journal or state):
+        group_state = entry["family"] == "campaign_group_state" and parts[1] in selected_campaigns
+        if not (is_scene or is_authored or journal or state or group_state):
             continue
         legacy = entry.get("legacy_id")
         if not legacy:
@@ -113,6 +132,10 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
             if legacy not in sidecars and before and before["sha256"] == row["sha256"]:
                 continue  # Reviewed earlier and unchanged: its recorded evidence stands.
             row["uses"] = _state_uses(path, state, legacy, sidecars, actors, bool(before))
+        elif group_state:
+            if legacy not in sidecars and before and before["sha256"] == row["sha256"]:
+                continue
+            row["uses"] = _group_uses(legacy, sidecars, bool(before))
         else:
             row["uses"].append({"operation": "read_journal", "status": "pending", "reason": "journal_consumer_pending"})
         reviewed[path] = row
@@ -162,7 +185,7 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
                 except (ApiRefused, KeyError, OSError, StoreError, TypeError, ValueError):
                     outcome.update(status="unavailable", reason="destination_unreadable")
                 else:
-                    outcome["status"] = "verified"
+                    outcome["status"] = "supported" if use["operation"] == "edit_group_state" else "verified"
             uses.append(outcome)
         rows.append({"path": key, "sha256": source["sha256"], "uses": uses})
     next_offset = offset + len(rows)
@@ -189,21 +212,27 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
 
             if reviewed_original(store, owner, use["legacy_id"], SourceRef.parse(use["ref"]))["sha256"] != digest:
                 raise ValueError("The retained original does not match this file")
-        elif use["operation"] == "read_play_state":
+        elif use["operation"] in {"read_play_state", "read_group_state", "edit_group_state"}:
             import base64
             import hashlib
 
-            from .play_state import view
             from .portrayal_sidecars import reviewed_original
 
             # The receipted pin first: a stale coverage row must not verify against a different field.
             if reviewed_original(store, owner, use["legacy_id"], SourceRef.parse(use["ref"]))["sha256"] != digest:
                 raise ValueError("The retained original does not match this file")
-            actor = InstanceRef.parse(use["actor"])
-            shown = view(store, None, owner, actor.campaign_id, actor)
+            if use["operation"] == "read_play_state":
+                from .play_state import view
+
+                actor = InstanceRef.parse(use["actor"])
+                shown = view(store, None, owner, actor.campaign_id, actor)
+            else:
+                from .group_state import view
+
+                shown = view(store, None, owner, use["campaign"], SourceRef.parse(use["group"]))
             if shown["path"] != key or shown["original"] is None or hashlib.sha256(
                     base64.b64decode(shown["original"])).hexdigest() != digest:
-                raise ValueError("The character state does not match this file")
+                raise ValueError("The native state does not match this file")
         else:
             raise ValueError("Unknown file use")
 

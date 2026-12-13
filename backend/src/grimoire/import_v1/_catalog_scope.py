@@ -288,6 +288,12 @@ class Scope:
         campaigns = {r["id"]: r for r in manifest["campaigns"]}
         dependencies = defaultdict(set)
         flat = {r["path"]: r for r in manifest["records"]}
+        for entry in manifest["entries"]:
+            if entry["family"] != "campaign_group_state":
+                continue
+            _, cid, _, group, _ = entry["path"].split("/")
+            if cid in parents and _text.safe_id(group):
+                self._lookup(entry["path"], f"worlds/{parents[cid]}/groups/{group}.md")
         for row in manifest["records"]:
             if row["scope"] != "campaign" or row["scope_id"] not in parents:
                 continue

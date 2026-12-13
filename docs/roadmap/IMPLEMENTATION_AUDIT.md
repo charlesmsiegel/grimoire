@@ -967,3 +967,11 @@ Voice/immersion implementations and UI exit 119 are absent.
 - [ ] Scheduled first-useful slice ([requirements](sprints/wave-12-ui-exit.md)).
 - Evidence: [`backend/src/grimoire/app/pages.py`](../../backend/src/grimoire/app/pages.py); [`backend/src/grimoire/app/static/pages/chat/page.js`](../../backend/src/grimoire/app/static/pages/chat/page.js).
 - Scope / gap: No spoken exchange, mic consent/review, speech interruption recovery or spatial/text fallback proof.
+
+## Complete V1 library transfer
+
+[Milestone and acceptance](README.md#milestone-complete-v1-library-transfer) · [Import contract](../IMPORT_V1.md#campaign-group-state)
+
+- [ ] Full transfer coverage for the released V1 library. Each portable file family needs evidence from its tagged reader and the corresponding V2 use and sync checks.
+- Campaign group state has an owner editor and exact original download. The [tagged reader and prior V2 tests](../../backend/tests/test_v1_group_state_release.py) exercise overlay precedence, file spelling, exact bytes and the old app surface. The [cold paired browser](../../backend/tests/test_v1_group_state_browser.py), [conflict proof](../../backend/tests/test_peersync_v1_group_state.py) and [interruption proof](../../backend/tests/test_v1_group_state_recovery.py) exercise current edits, original custody and one recoverable receipt.
+- The group file report still lists scene prompts, investigation, proposal review and undo as pending. Noncanonical case aliases need a verified binding before native editing is available. The tagged V1 coverage audit also identified world and campaign quick replies as a separate migration family.

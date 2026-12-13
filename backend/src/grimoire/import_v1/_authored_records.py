@@ -1,11 +1,13 @@
 """Lossless V1 flat authored files in their reviewed native source scopes."""
 
+from collections.abc import Mapping
+
 from grimoire.cards import ENTITY_SCHEMA, LOREBOOK_SCHEMA, SCENARIO_SCHEMA
 from grimoire.cards.v1_access import classify, content_issue, literal_limits
 from grimoire.core.entity import EntityDefinition
 from grimoire.core.entity_codec import definition_to_payload
 from grimoire.core.facets import FacetSet, Spatial
-from grimoire.core.identity import SourceRef
+from grimoire.core.identity import LegacyId, SourceRef
 from grimoire.migrate_v1 import _text, parse_frontmatter
 from grimoire.migrate_v1._fs import TooLarge
 
@@ -17,6 +19,22 @@ KINDS = {"locations": "location", "items": "item", "groups": "organization", "cr
 
 def record_id(path):
     return f"v1-{_sha(path)[:24]}"
+
+
+def record_origin(payload, legacy_id, kind):
+    """An authored head still identifies the reviewed V1 record and its family."""
+    if not isinstance(payload, Mapping):
+        return None
+    origin = payload.get("v1_record")
+    if not isinstance(origin, Mapping) or origin.get("legacy_id") != legacy_id:
+        return None
+    family, record = origin.get("family"), origin.get("id")
+    if (not isinstance(family, str) or KINDS.get(family) != kind or not _text.safe_id(record)
+            or not isinstance(origin.get("refs", ()), (list, tuple))):
+        return None
+    if LegacyId.parse(legacy_id).path.endswith(f"/{family}/{record}.md"):
+        return origin
+    return None
 
 
 def map_records(mapper):
