@@ -7,6 +7,7 @@
 import { historicalChat } from "./recovered.js";
 import { makeReferenceIntent } from "./reference-intent.js";
 import { makeDirection } from "./direction.js";
+import { makeQuickReplies } from "./quick-replies.js";
 import { makeDictation } from "./dictate.js";
 import { makeVoice } from "./voice.js";
 import { makeStaging } from "./staging.js";
@@ -93,11 +94,12 @@ export async function mount(root, ctx) {
   ctx.signal.addEventListener("abort", foundTurn.dispose, { once: true });
   const log = el("section", { class: "chat-log g-tint " + tint, "aria-label": "Transcript", tabindex: "0" }, rows);
   const composer = ui.field("Your turn", { draft: ctx.draft("composer:" + chat), multiline: true });
+  let draftRevision = 0;
   const playing = composer.node.querySelector("label");
   composer.input.setAttribute("maxlength", "20000");
   composer.input.title = "Ctrl+Enter posts";
   const fit = () => composer.input.setAttribute("rows", composer.input.value ? "2" : "1");
-  composer.input.addEventListener("input", fit);
+  composer.input.addEventListener("input", () => { draftRevision++; fit(); });
   composer.input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!send.disabled) run(post); }
   });
@@ -110,6 +112,12 @@ export async function mount(root, ctx) {
   const foot = el("div", { class: "chat-foot" }, tray, noModel,
     el("div", { class: "chat-composer" }, composer.node,
       el("div", { class: "chat-composer-foot" }, modes, el("div", { class: "chat-send" }, ask, send))));
+  const shortcuts = makeQuickReplies(ctx, chat, {
+    composer, mode: () => page.mode, chooseSpeech: () => { setMode("speech"); drawModes(); },
+    draftRevision: () => draftRevision,
+    run, onPosted: (scene) => render(scene, { bottom: true }), canGenerate: generates,
+  });
+  if (shortcuts.node) foot.prepend(shortcuts.node);
   // the chat's backdrop and the pictures on its posts (./backdrop.js, ./attach.js): beside the story, never in it
   const redrawPictures = () => { if (page.scene && !ctx.signal.aborted) render(page.scene); };
   const backdrop = makeBackdrop(ctx, chat, { run, redraw: redrawPictures });
@@ -224,8 +232,13 @@ export async function mount(root, ctx) {
     const scene = await call(posting, args);
     // saved as a turn: the draft is done, even if the answer below fails. Whatever was typed after Post was
     // pressed is kept as the next draft.
-    if (composer.value === typed) composer.clear();
-    else composer.value = composer.value.startsWith(typed) ? composer.value.slice(typed.length).trimStart() : composer.value;
+    if (composer.value === typed) {
+      draftRevision++;
+      composer.clear();
+    } else if (composer.value.startsWith(typed)) {
+      draftRevision++;
+      composer.value = composer.value.slice(typed.length).trimStart();
+    }
     fit();
     render(scene, { bottom: true });
     await attach.posted(scene, before, pressed);
@@ -575,16 +588,23 @@ export async function mount(root, ctx) {
       : ["Your turn"]));
     composer.input.placeholder = state.placeholder;
     send.disabled = !state.canPost;
+    shortcuts.draw(scene, state);
     ask.hidden = !generates();
     ask.disabled = generates() && !state.canAsk;  // hidden with no model, and then not off either
   }
 
+  function setMode(mode) {
+    if (page.mode === mode) return;
+    page.mode = mode;
+    draftRevision++;
+  }
+
   function drawModes() {
     const offered = posting === "play.post" ? page.modes || ["auto"] : ["auto"];
-    if (!offered.includes(page.mode)) page.mode = "auto";
+    if (!offered.includes(page.mode)) setMode("auto");
     if (offered.length < 2) { modes.replaceChildren(); return; }
     const control = ui.segments("How to read it", offered.map((value) => ({ value, label: MODE_LABELS[value] || value })),
-      { value: page.mode, onchange: (value) => { page.mode = value; } });
+      { value: page.mode, onchange: setMode });
     modes.replaceChildren(control.node);
   }
 
@@ -819,6 +839,7 @@ export async function mount(root, ctx) {
   // who plays at this device and the parts held, read once before the chat is drawn; without it no shared turn
   try { await table.load(); } catch (error) { if (error.reason === "left") throw error; }
   render(initial, { bottom: true });
+  void shortcuts.load();
   if (scrolls.has(chat)) log.scrollTop = scrolls.get(chat);  // back where the person left it
   foundTurn.start(rows);  // after restoring scroll, open the turn found by search just once
   loadEntry();

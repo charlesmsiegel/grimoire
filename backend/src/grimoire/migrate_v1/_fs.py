@@ -344,8 +344,10 @@ class Snapshot:
                    and stat.S_ISREG(info.st_mode))
         standing = (len(parts) == 3 and parts[0] == "campaigns" and stat.S_ISREG(info.st_mode)
                     and observed.casefold() in ("facts.json", *_layout.RELATIONSHIP_FILES))
+        quick_replies = (len(parts) == 3 and parts[0] in ("worlds", "campaigns")
+                         and observed.lower() == "quick_replies.json" and stat.S_ISREG(info.st_mode))
         name = observed.casefold() if journal or standing else observed.lower()
-        if not (records or journal or standing) or name == observed or not name.isascii():
+        if not (records or journal or standing or quick_replies) or name == observed or not name.isascii():
             return False
         try:
             alias = self._lstat((*parts[:-1], name), dfd)

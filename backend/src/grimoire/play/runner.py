@@ -662,7 +662,8 @@ class SceneRunner:
         self._write(record, None, after=scene.turns.last, cast_revision=scene.future_revision)
         return record
 
-    def _unsaved_post(self, scene, chat: ChatRef, principal, text: str, mode: str):  # type: ignore[no-untyped-def]
+    def _unsaved_post(self, scene, chat: ChatRef, principal, text: str, mode: str, *,
+                      literal_speech=False):  # type: ignore[no-untyped-def]
         """``post``'s reading of ``text`` once the table request is ruled out, writing nothing: the new turn
         it would save, or (when ``text`` retries the open turn's own post) that saved turn. 085's draft
         preview reads a draft through here, so it refuses exactly what ``post`` refuses, with its words."""
@@ -678,9 +679,10 @@ class SceneRunner:
         number = 1 if last is None else last.number + 1
         device = self.scenes.tag_for(scene.turns, number)
         tid = turn_id(chat, number, device)
-        post = read_post(scene, chat, principal, persona, text, mode, tid=tid, number=number, contribution_id=tid)
+        post = read_post(scene, chat, principal, persona, text, mode, tid=tid, number=number,
+                         contribution_id=tid, literal_speech=literal_speech)
         if last is not None and last.open:
-            if last.posts == (post,) and not last.takes:
+            if not literal_speech and last.posts == (post,) and not last.takes:
                 return None, last
             raise _refuse("turn_open", "the last turn is still open: keep a take, or pass it")
         return TurnRecord(chat, number, "post", post, device=device, follows=_follows(last)), None
@@ -698,7 +700,7 @@ class SceneRunner:
 
     @traced("generate")
     def generate(self, chat: ChatRef, by, *, speakers: Iterable[InstanceRef] | None = None,
-                 director: bool = False, _direction=None, _opener=None, _offscreen=False) -> Take:
+                 director: bool = False, _direction=None, _opener=None, _offscreen=False, _quick_turn=None) -> Take:
         """One new proposed take for the open turn (a turn with no post is opened when none is).
 
         Each speaker's call is briefed from its own knowledge and only what it heard; a director reply,
@@ -710,6 +712,14 @@ class SceneRunner:
         scene = context.scene
         principal = self._principal(scene, by)
         self._ready(scene)
+        if _quick_turn is not None:
+            turn, expected, activation = _quick_turn
+            current = scene.turns.last
+            marker = current.record.extras.get("quick_reply") if current is not None else None
+            if (current is None or scene.pending is None or current.record.turn_id != turn or current.etag != expected
+                    or not isinstance(marker, Mapping) or marker.get("activation") != activation
+                    or marker.get("principal") != principal):
+                raise _refuse("quick_reply_turn_changed", "The saved shortcut's turn changed before it could be answered.")
         if _direction is not None:
             if (not director or speakers != () or _direction.author != principal or
                     steering.target(self, context, by) != {"turn": _direction.turn, "expected": _direction.expected}):
@@ -833,6 +843,7 @@ class SceneRunner:
                 raise _refuse("stale_direction", "The director turn changed before generation.")
 
         stored = self._write(record, stored, after=scene.turns.last if stored is None else None, unpaused=True,
+                             last=_quick_turn is not None,
                              cast_revision=scene.future_revision,
                              before_commit=checked_direction if _direction is not None else None,
                              on_commit=lambda: claimed.append(self.fence.claim(str(chat))))

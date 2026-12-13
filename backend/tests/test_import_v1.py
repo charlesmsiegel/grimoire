@@ -150,6 +150,10 @@ def test_a_second_run_writes_nothing_and_duplicates_nothing(env):
 
 
 def test_v2_edits_are_kept_deletions_stay_deleted_and_new_selections_add_only(env):
+    from grimoire.import_v1.quick_reply_records import address, revision
+    from grimoire.import_v1.quick_reply_view import open_layer
+    from grimoire.store.layout import address_parts, manifest_parts
+
     env.plan(Selection({"saltmarch": SALTMARCH}, {"the-drowned-ledger": CAMPAIGN_ID})).apply()
     edited = env.store.read(SERAPHINE)
     txn = env.store.transaction()  # a V2 edit of an imported actor
@@ -166,8 +170,12 @@ def test_v2_edits_are_kept_deletions_stay_deleted_and_new_selections_add_only(en
     outcomes = review["outcomes"]
     assert outcomes["campaigns/the-drowned-ledger/instances/character/seraphine.json"] == "kept"
     assert outcomes["campaigns/the-drowned-ledger/placements/character/mara/gallery_1.json"] == "removed"
-    assert all(path.startswith(("sources/world/realm/", "sources/import/")) for path in review["writes"])
     plan.apply()
+    layer, _, held = open_layer(env.store, OWNER, ARCHIVE, "world:realm")
+    assert layer["state"] == "empty" and layer["replies"] == [] and not held
+    ref = address(ARCHIVE, "world:realm")
+    quick_reply_writes = {"/".join(manifest_parts(ref.source)), "/".join(address_parts(revision(ref, layer, OWNER).address))}
+    assert {path for path in review["writes"] if not path.startswith(("sources/world/realm/", "sources/import/"))} == quick_reply_writes
     after = env.v2()
     receipt_head = f"sources/import/{ARCHIVE}/_source/manifest.json"  # only the receipt head advances
     assert {key: value for key, value in after.items() if key in before and key != receipt_head} == \

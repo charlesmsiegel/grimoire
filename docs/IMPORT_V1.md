@@ -128,6 +128,14 @@ Group state currently supports the owner editor. The file report shows pending c
 
 Reviewed `chronicle.json` and `timeline.md` open in the Director's [Chronicle](CHRONICLE.md#imported-v1-chronicle). Recap and fictional date corrections use the displayed recap revision. Timeline entries preserve their source edition and physical line numbers. Paired devices keep the same current edition and can show verified records independently of raw download custody. The Import report records each source path, including missing or competing editions and the play and undo consumers still pending.
 
+### Composer quick replies
+
+Open **Quick replies** in the Campaign hub or World Director view to edit the reviewed set and download its exact original. A campaign uses its current world's order, applies same-ID campaign replacements and hides, then adds local replies. A campaign can use its own set while the world layer is unavailable. An unavailable reviewed campaign layer holds the inherited buttons until the campaign layer can be checked.
+
+Player text shortcuts appear near the composer. Insert appends to a Speech draft or fills an empty composer. Send speaks the saved text as the active player character and keeps the current draft and attachments. A changed shortcut or unavailable seat refuses an immediate send. Sending can save the post without an available model. When V2 normally generates a reply, the saved post can trigger the same configured reply.
+
+Director notes, rolls, scene tasks, openers and future action kinds remain with their source data. The import report tracks the actions that still need V2 consumers. Authored revisions and original downloads travel with the library through paired sync. Edits require the current revision, and repeat review preserves local changes.
+
 ## Scene history and original files
 
 Open the scene from Chats. The historical view retains the source label, order, excluded text, rolls and transitions. **Show stage directions** reveals inline V1 Note posts to the owner. An owner can edit a direction at its original position and save the original Markdown, including comments and line endings. Both the verified file and current authored directions travel through normal paired-device sync.

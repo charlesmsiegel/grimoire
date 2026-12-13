@@ -102,6 +102,10 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
             pending[omission["legacy_id"]].update(omission.get("gates", ()))
     full_owners = {"campaigns": selected_campaigns,
                    "worlds": set(scope["full_worlds"]) if scope else set(selection.worlds)}
+    quick_replies = {row["path"]: row for row in mapping.get("instruction_sources", ())
+                     if row["family"] == "quick_replies"}
+    deferred_quick_replies = {omission["legacy_id"]: omission["entries"] for omission in not_imported
+                              if omission.get("reason") == "quick_reply_actions_pending"}
     seen = {entry["path"] for entry in manifest["entries"] if entry["kind"] == "file"}
     reviewed = {}
     for path, evidence in previous.items():
@@ -127,8 +131,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                               and parts[1] in selected_campaigns)
         relationship = (len(parts) == 3 and parts[0] == "campaigns" and parts[1] in selected_campaigns
                         and FILES.get(parts[2].casefold()))
+        is_quick_replies = entry["family"] == "quick_replies" and parts[1] in full_owners.get(parts[0], ())
         if not (is_scene or is_authored or journal or state or group_state or is_knowledge
-                or imported_chronicle or relationship or is_facts):
+                or imported_chronicle or relationship or is_facts or is_quick_replies):
             continue
         legacy = entry.get("legacy_id")
         if not legacy:
@@ -243,6 +248,25 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                   for operation in ("search_facts", "investigate_facts", "create_fact", "retire_fact",
                                     "correct_fact_scene", "delete_fact")),
             ]
+        elif is_quick_replies:
+            located = quick_replies.get(path)
+            if before and before["sha256"] == row["sha256"] and not (located and located.get("native_projection")):
+                continue
+            if located and located["sha256"] == row["sha256"]:
+                coordinates = {"legacy_id": legacy, "scope": located["scope"], "ref": located["ref"],
+                               "size": located["size"]}
+                row["uses"].append({"operation": "read_quick_reply_original", "status": "planned", **coordinates})
+                if located.get("native_projection"):
+                    row["uses"].append({"operation": "open_quick_replies", "status": "planned", **coordinates})
+                else:
+                    row["uses"].append({"operation": "open_quick_replies", "status": "pending",
+                                        "reason": "quick_replies_layer_unavailable"})
+            else:
+                row["uses"].append({"operation": "read_quick_reply_original", "status": "pending",
+                                    "reason": "quick_replies_source_unavailable"})
+            if legacy in deferred_quick_replies:
+                row["uses"].append({"operation": "run_deferred_quick_replies", "status": "pending",
+                                    "reason": "quick_reply_actions_pending", "entries": deferred_quick_replies[legacy]})
         reviewed[path] = row
     return reviewed
 
@@ -370,6 +394,17 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                 coverage(store, owner, scope, key, digest, current_only=use["operation"] == "edit_facts")
             else:
                 original(store, owner, scope, key, digest)
+        elif use["operation"] in {"read_quick_reply_original", "open_quick_replies"}:
+            from .quick_reply_records import FAMILY
+            from .quick_reply_view import open_layer, original
+
+            if use["operation"] == "read_quick_reply_original":
+                original(store, owner, use["scope"], key, digest, expected_archive=archive)
+            else:
+                layer, _, conflicted = open_layer(store, owner, archive, use["scope"])
+                source = {"path": key, "sha256": digest, "size": use["size"], "family": FAMILY}
+                if not layer or layer["source"] != source or layer["state"] != "admitted" or conflicted:
+                    raise ValueError("The native quick-reply set does not match this file")
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 
