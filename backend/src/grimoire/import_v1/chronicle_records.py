@@ -37,7 +37,7 @@ def recap_address(archive, scope, sid):
 
 def _source_id(kind, *coordinates):
     key = _token(sha256(render({"coordinates": coordinates})).digest())
-    return f"import:{kind}-{key}"
+    return f"v1-{kind}:{key}"
 
 
 def _token(digest):

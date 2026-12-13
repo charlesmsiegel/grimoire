@@ -33,6 +33,18 @@ def chronicle_source(root):
     write(root, TIMELINE, LOG)
 
 
+def test_chronicle_native_sources_cannot_be_used_as_user_archive_ids():
+    from grimoire.core.identity import ScopeRef, validate_segment
+    from grimoire.import_v1._plan import receipt_source
+    from grimoire.import_v1.chronicle_records import campaign_index, recap_address
+
+    scope = ScopeRef(CAMPAIGN_ID)
+    for kind, ref in (("chronicle", campaign_index("fixture", scope)), ("recap", recap_address("fixture", scope, SID))):
+        former_archive_id = kind + "-" + ref.source.split(":")[-1]
+        validate_segment(former_archive_id, "archive id")
+        assert ref.source != receipt_source(former_archive_id)
+
+
 def test_director_recaps_and_log_use_tagged_values_after_v1_is_disconnected(tmp_path, tagged):  # noqa: F811
     env = Env(tmp_path)
     with closing(env.store):
