@@ -71,7 +71,8 @@ export function relationshipsPanel(ctx, campaign) {
     return el("li", { class: "g-stack", value: row.position },
       el("strong", {}, row.label || row.a_name + " and " + row.b_name),
       !row.a_ref || !row.b_ref ? ui.notice("An original actor is unavailable.") : null,
-      el("div", { class: "g-muted" }, row.kind + " · " + row.source + " · recorded " + (row.ts || "at an unknown time")),
+      el("div", { class: "g-muted" }, "V1 row " + row.position + " · " + row.kind + " · " + row.source +
+        " · recorded " + (row.ts || "at an unknown time")),
       el("div", {}, scene, row.scene_date ? " · " + row.scene_date : null),
       el("div", {}, "Before · " + row.before), el("div", {}, "After · " + row.after));
   }

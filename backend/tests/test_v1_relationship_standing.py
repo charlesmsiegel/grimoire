@@ -126,6 +126,7 @@ def test_campaign_director_panel_edits_filters_and_downloads(tmp_path, browser):
             panel = page.locator("details").filter(has=page.locator("summary", has_text="Imported relationships")).first
             expect(panel.get_by_text("Directed feeling", exact=True)).to_have_count(2)
             expect(panel.locator('ol li[value="3"]').get_by_text("An original actor is unavailable.")).to_be_visible()
+            expect(panel.locator('ol li[value="3"]').get_by_text("V1 row 3 · ", exact=False)).to_be_visible()
             panel.get_by_text("Edit standing", exact=True).click()
             panel.get_by_label("Note", exact=True).fill("Keep watch from the stair.")
             panel.get_by_role("button", name="Save standing", exact=True).click()
@@ -135,6 +136,7 @@ def test_campaign_director_panel_edits_filters_and_downloads(tmp_path, browser):
             panel.get_by_role("button", name="Filter history").click()
             expect(panel.get_by_role("button", name="Show all history")).to_be_visible()
             expect(panel.locator('ol li[value="3"]')).to_have_count(0)
+            expect(panel.get_by_text("V1 row 2 · ", exact=False)).to_be_visible()
             expect(panel.get_by_text(SID + " · Deleted V1 scene", exact=True)).to_be_visible()
             with page.expect_download() as event:
                 panel.get_by_role("button", name="Download relationships.json · Current", exact=True).click()
