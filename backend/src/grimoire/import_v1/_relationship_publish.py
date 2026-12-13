@@ -36,7 +36,8 @@ def publish_relationships(plan, mapper, campaign):
                     report["native_projection"] = True
             elif previous and not partial:
                 path = root + name
-                if path not in mapper.entries and not mapper.skipped(mapper.legacy(path)):
+                observed = any(item.startswith(root) and item[len(root):].casefold() == name for item in mapper.entries)
+                if not observed and not mapper.skipped(mapper.legacy(path)):
                     _removed_family(plan, mapper, scope, campaign, family, path, previous)
 
 
@@ -143,7 +144,8 @@ def _history(plan, campaign, legacy, ref, raw, file, actors):
     links = {}
     for scene in campaign.scenes:
         source = scene.history.source
-        if (source.scene_id and retained[source.scene_id] == 1 and
+        if (scene.history.status != "scene_identity_duplicate"
+                and source.scene_id and retained[source.scene_id] == 1 and
                 plan.scene_mapping.get(scene.ref, {}).get("original") == str(source.original_ref(scene.ref))):
             links[source.path] = {"chat": str(scene.ref), "sha256": source.sha256, "scene_id": source.scene_id}
     for row in rows:

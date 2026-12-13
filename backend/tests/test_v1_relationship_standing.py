@@ -33,7 +33,7 @@ CURRENT = {
 CHANGES = {"seq": 2, "entries": [
     {"id": "rh1", "ts": "2026-08-06T00:00:00Z", "scene": SID, "source": "absorb",
      "kind": "feeling", "a": A, "b": B, "label": "Mara to Winifred", "before": "trust 2", "after": "trust 4"},
-    {"id": "rh2", "ts": "2026-08-05T00:00:00Z", "scene": SID, "source": "undo", "scene_gone": True,
+    {"id": "rh2", "ts": "2026-08-05T00:00:00Z", "scene": SID, "source": "undo", "scene_gone": 1,
      "kind": "feeling", "a": A, "b": B, "label": "Mara to Winifred", "before": "trust 4", "after": "trust 2"},
 ]}
 
@@ -41,6 +41,18 @@ CHANGES = {"seq": 2, "entries": [
 def relationships_source(root):
     for path, body in ((STANDING, CURRENT), (HISTORY, CHANGES)):
         write(root, path, json.dumps(body, indent=2))
+
+
+def test_relationship_sources_cannot_be_used_as_user_archive_ids():
+    from grimoire.core.identity import validate_segment
+    from grimoire.import_v1._plan import receipt_source
+    from grimoire.import_v1.relationship_records import family_ref
+
+    scope = ScopeRef(CAMPAIGN_ID)
+    for ref in (family_ref(ARCHIVE, scope, STANDING_FAMILY), standing_ref(ARCHIVE, scope, f"{A}->{B}")):
+        former_archive_id = "rel-" + ref.source.split(":")[-1]
+        validate_segment(former_archive_id, "archive id")
+        assert ref.source != receipt_source(former_archive_id)
 
 
 def _standing(app):
@@ -159,7 +171,7 @@ print(json.dumps({'standing': _ledger_relationships(cid),
         changes = result["history"]["rows"]
         assert [(row["id"], row["ts"], row["before"], row["after"]) for row in changes] == [
             (row["id"], row["ts"], row["before"], row["after"]) for row in reversed(CHANGES["entries"])]
-        assert changes[0]["scene_gone"] and changes[0]["chat"] is None
+        assert compared["history"][0]["scene"]["title"] == SID and changes[0]["scene_gone"] and changes[0]["chat"] is None
         assert changes[1]["chat"] == str(V1_CHAT)
         assert standing[-1]["since_chat"] is None
         for file in result["editions"]:
@@ -214,6 +226,56 @@ print(json.dumps(get_relationship_history('the-drowned-ledger', 'pcs:winifred', 
         with pytest.raises(ApiRefused) as refused:
             app.call("campaign.imported_relationships", {**ARGS, "a": B})
         assert refused.value.reason == "invalid_field"
+
+
+def test_case_aliases_follow_the_tagged_lookup_and_keep_original_spelling(tmp_path, tagged):  # noqa: F811
+    env = Env(tmp_path)
+    with closing(env.store):
+        relationships_source(env.v1)
+        alias_paths = {STANDING: CAMPAIGN + "/Relationships.JSON", HISTORY: CAMPAIGN + "/Relationship_History.JSON"}
+        for ordinary, alias in alias_paths.items():
+            hop = (env.v1 / ordinary).rename(env.v1 / (ordinary + ".temp"))
+            hop.rename(env.v1 / alias)
+        expected = run_tagged(tagged, env, """
+import json
+from grimoire.store import relationships, relationship_history
+cid = "the-drowned-ledger"
+print(json.dumps({"standing": bool(relationships.read(cid).get("feelings")),
+                  "history": bool(relationship_history.read(cid))}))
+""")
+        env.rescan()
+        paths = {entry["path"]: entry for entry in env.manifest["entries"]}
+        assert bool(paths[alias_paths[STANDING]].get("flat_lower_alias")) is expected["standing"]
+        assert bool(paths[alias_paths[HISTORY]].get("flat_lower_alias")) is expected["history"]
+        env.plan().apply()
+        root = env.store.root
+    secure(root)
+    with Device(root, runtime=False) as device:
+        app = AppApi(device.api)
+        shown = app.call("campaign.imported_relationships", ARGS)
+        assert bool(shown.get("standing")) is expected["standing"]
+        assert bool(shown.get("history")) is expected["history"]
+        for edition in shown["editions"]:
+            path = edition["path"]
+            assert path in alias_paths.values()
+            raw = app.call("campaign.imported_relationship_original", {**ARGS, "path": path, "sha256": edition["sha256"]})
+            assert base64.b64decode(raw["original"]) == (env.v1 / path).read_bytes()
+
+
+def test_history_does_not_link_a_duplicate_scene_claim_even_if_it_remains_readable(tmp_path):
+    env = Env(tmp_path)
+    with closing(env.store):
+        relationships_source(env.v1)
+        scene = env.v1 / f"{CAMPAIGN}/scenes/{SID}.md"
+        write(env.v1, f"{CAMPAIGN}/scenes/reused-identity.md", scene.read_bytes())
+        env.rescan()
+        env.plan().apply()
+        root = env.store.root
+    secure(root)
+    with Device(root, runtime=False) as device:
+        shown = AppApi(device.api).call("campaign.imported_relationships", ARGS)
+        assert len(shown["history"]["rows"]) == 2
+        assert all(row["chat"] is None for row in shown["history"]["rows"])
 
 
 def test_refresh_keeps_local_standing_and_existing_play_and_reselects_prior_edition(tmp_path):

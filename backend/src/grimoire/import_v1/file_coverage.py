@@ -122,7 +122,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
         is_knowledge = entry["family"] == "campaign_knowledge" and parts[1] in selected_campaigns
         imported_chronicle = (entry["family"] in ("campaign_chronicle", "campaign_search_timeline")
                               and parts[1] in selected_campaigns)
-        relationship = len(parts) == 3 and parts[0] == "campaigns" and parts[1] in selected_campaigns and FILES.get(parts[2])
+        relationship = (len(parts) == 3 and parts[0] == "campaigns" and parts[1] in selected_campaigns
+                        and FILES.get(parts[2].casefold()))
         if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle or relationship):
             continue
         legacy = entry.get("legacy_id")
@@ -212,8 +213,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
             source = relationships.get(path)
             if not source and before and before["sha256"] == row["sha256"]:
                 continue
-            row["uses"] = _relationship_uses(legacy, relationship, source)
-        reviewed[path] = row
+            if parts[2] != parts[2].lower() and not entry.get("flat_lower_alias"):
+                row["uses"] = [{"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"}]
+            reviewed[path] = row
     return reviewed
 
 

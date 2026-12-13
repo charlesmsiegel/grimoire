@@ -7,13 +7,14 @@ from collections import Counter
 from hashlib import sha256
 
 from grimoire.core.identity import SourceRef
+from grimoire.migrate_v1._layout import RELATIONSHIP_FILES
 from grimoire.migrate_v1._text import safe_id
 from grimoire.store import InvalidEnvelope, RecordEnvelope, SourceManifest
 from grimoire.store.jsonfmt import MAX_FILE_BYTES, render
 
 STANDING = "relationship_standing"
 HISTORY = "relationship_history"
-FILES = {"relationships.json": STANDING, "relationship_history.json": HISTORY}
+FILES = RELATIONSHIP_FILES
 COORDINATE = "v1_relationships"
 ADMISSION = "grimoire.v1-relationships/1"
 PROOF = "grimoire.v1-relationships-receipt/1"
@@ -30,12 +31,12 @@ def _token(content):
 
 def family_ref(archive, scope, family):
     key = _token(render({"archive": archive, "scope": str(scope), "family": family}))
-    return SourceRef(f"import:rel-{key}", "admission", "current")
+    return SourceRef(f"v1-rel:{key}", "admission", "current")
 
 
 def standing_ref(archive, scope, name):
     key = _token(render({"archive": archive, "scope": str(scope), "standing": name}))
-    return SourceRef(f"import:rel-{key}", "standing", "current")
+    return SourceRef(f"v1-rel:{key}", "standing", "current")
 
 
 def proof_ref(ref):
@@ -134,7 +135,7 @@ def read_history(raw):
             pending[str(ordinal)] = "relationship_history_row_unverified"
             continue
         values = {field: text(row.get(field)) for field in _HISTORY_TEXT}
-        values.update(position=ordinal, scene_gone=row.get("scene_gone") is True,
+        values.update(position=ordinal, scene_gone=bool(row.get("scene_gone")),
                       repeated_id=counts[row["id"]] > 1)
         try:
             render(values)

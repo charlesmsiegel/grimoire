@@ -6,17 +6,15 @@ import json
 import re
 
 from grimoire.core.identity import ScopeRef
-from grimoire.migrate_v1._layout import CHANGE_JOURNAL, effective_file_spelling
+from grimoire.migrate_v1._layout import CHANGE_JOURNAL, RELATIONSHIP_FILES, effective_file_spelling
 from grimoire.scene_material import SourceFile
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts
 
-from .relationship_records import FILES as RELATIONSHIP_FILES
-
 _CAMPAIGN_FILES = {"responses.json": "responses", "authors_notes.json": "authors_notes",
                    "default_prompt.md": "campaign_default", "regex.json": "campaign_regex",
                    "rolls.json": "roll_witness", "proposals.json": "proposal_witness",
-                   "chronicle.json": "chronicle_source", "timeline.md": "search_timeline_source", **RELATIONSHIP_FILES}
+                   "chronicle.json": "chronicle_source", "timeline.md": "search_timeline_source"}
 CHRONICLE_FILES = frozenset(("chronicle_source", "search_timeline_source"))
 _DIGEST_FILE = re.compile(r"(?:primary|resume)-([a-f0-9]{64})\.json")
 _RESPONSE = re.compile(r"[a-f0-9]{32}")
@@ -25,6 +23,8 @@ _RESPONSE = re.compile(r"[a-f0-9]{32}")
 def _campaign_file(rest, scenes, identities):
     if len(rest) == 1 and rest[0] in _CAMPAIGN_FILES:
         return _CAMPAIGN_FILES[rest[0]]
+    if len(rest) == 1 and rest[0].casefold() in RELATIONSHIP_FILES:
+        return RELATIONSHIP_FILES[rest[0].casefold()]
     if len(rest) == 1 and rest[0].casefold() == "knowledge.json":
         return "history_knowledge"
     if len(rest) == 1 and rest[0].casefold() in ("chronicle.json", "timeline.md"):
@@ -64,6 +64,12 @@ def map_files(mapper):
                 and row.get("kind") == "file"
                 and effective_file_spelling(parts[2], "journal.json", row.get("flat_lower_alias"))):
             journals.setdefault(parts[1], []).append(path)
+    relationship_paths = {}
+    for path, row in mapper.entries.items():
+        parts = path.split("/")
+        if (len(parts) == 3 and parts[0] == "campaigns" and parts[2].casefold() in RELATIONSHIP_FILES
+                and row.get("kind") == "file" and (parts[2] == parts[2].lower() or row.get("flat_lower_alias") is True)):
+            relationship_paths.setdefault((parts[1], parts[2].casefold()), []).append(path)
     snapshot_members = {}
     for path, row in sorted(mapper.entries.items(), key=lambda item: (not item[0].endswith("/responses.json"), item[0])):
         parts = path.split("/")
@@ -89,6 +95,13 @@ def map_files(mapper):
                 continue
             if len(effective) != 1:
                 mapper.unresolved(legacy, "journal_filename_ambiguous")
+                continue
+        if family in RELATIONSHIP_FILES.values():
+            effective = relationship_paths.get((scope, rest[0].casefold()), ())
+            if path not in effective:
+                continue
+            if len(effective) > 1:
+                mapper.unresolved(legacy, "relationship_path_ambiguous")
                 continue
         if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL) or family in CHRONICLE_FILES
                                  or family in RELATIONSHIP_FILES.values()):
