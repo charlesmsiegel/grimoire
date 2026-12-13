@@ -143,14 +143,19 @@ def test_campaign_director_panel_edits_filters_and_downloads(tmp_path, browser):
             page.close()
 
 
-def test_current_standing_and_ordered_pair_history_open_with_v1_disconnected(tmp_path, tagged):  # noqa: F811
+@pytest.mark.parametrize("chronicle_date", (False, True))
+def test_current_standing_and_ordered_pair_history_open_with_v1_disconnected(tmp_path, tagged, chronicle_date):  # noqa: F811
     env = Env(tmp_path)
     with closing(env.store):
         relationships_source(env.v1)
-        scene = f"{CAMPAIGN}/scenes/{SID}.md"
-        text = (env.v1 / scene).read_text(encoding="utf-8")
-        write(env.v1, scene, text.replace("---\n", "---\ntime_history: 2024-03-04T08:12\n", 1))
-        write(env.v1, f"{CAMPAIGN}/calendar.json", json.dumps({"primary": {"provider": "gregorian"}}))
+        if chronicle_date:
+            write(env.v1, f"{CAMPAIGN}/chronicle.json",
+                  json.dumps({SID: {"id": SID, "one_line": "The gate opens.", "date": "Autumn 12"}}))
+        else:
+            scene = f"{CAMPAIGN}/scenes/{SID}.md"
+            text = (env.v1 / scene).read_text(encoding="utf-8")
+            write(env.v1, scene, text.replace("---\n", "---\ntime_history: 2024-03-04T08:12\n", 1))
+            write(env.v1, f"{CAMPAIGN}/calendar.json", json.dumps({"primary": {"provider": "gregorian"}}))
         compared = run_tagged(tagged, env, """
 import json
 from grimoire.routes.campaigns._ledger import _ledger_relationships, get_relationship_history
@@ -183,8 +188,15 @@ print(json.dumps({'standing': _ledger_relationships(cid),
         assert [(row["id"], row["ts"], row["before"], row["after"]) for row in changes] == [
             (row["id"], row["ts"], row["before"], row["after"]) for row in reversed(CHANGES["entries"])]
         assert compared["history"][0]["scene"]["title"] == SID and changes[0]["scene_gone"] and changes[0]["chat"] is None
-        assert changes[1]["chat"] == str(V1_CHAT) and changes[1]["scene_date"] == compared["scene_date"]
+        expected_date = compared["history"][1]["scene"]["date"] if chronicle_date else compared["scene_date"]
+        assert expected_date and changes[1]["chat"] == str(V1_CHAT) and changes[1]["scene_date"] == expected_date
         assert changes[0]["scene_date"] is None and changes[1]["ts"] != changes[1]["scene_date"]
+        if chronicle_date:
+            recap, = app.call("chronicle.imported_history", ARGS)["recaps"]
+            app.call("chronicle.correct_imported_recap", {**ARGS, "scene": SID, "expected": recap["expected"],
+                                                       "date": "Autumn 13"})
+            corrected = app.call("campaign.imported_relationships", ARGS)["history"]["rows"][1]
+            assert corrected["scene_date"] == "Autumn 13" and corrected["ts"] == changes[1]["ts"]
         assert standing[-1]["since_chat"] is None
         for file in result["editions"]:
             raw = app.call("campaign.imported_relationship_original",

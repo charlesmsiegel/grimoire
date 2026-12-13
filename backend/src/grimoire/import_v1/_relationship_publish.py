@@ -9,6 +9,7 @@ from grimoire.store import InvalidEnvelope, SourceManifest, StoreError
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts, manifest_parts
 
+from ._instruction_sources import partial_campaign
 from .relationship_records import (
     ADMISSION, FILES, HISTORY, PROOF, ROW, STANDING,
     family_ref, manifest, pages, proof_ref, read_history, read_standing, revision, source_coordinates, standing_ref,
@@ -24,8 +25,7 @@ def publish_relationships(plan, mapper, campaign):
                for source, raw, _ in plan.desired.instruction_files if str(source.pin) in mapping}
     actors = _actors(plan, campaign)
     root = f"campaigns/{campaign.v1_id}/"
-    partial = any(cid == campaign.v1_id for cid, _ in mapper.declined_appearances) or any(
-        skip.startswith(f"v1:{plan.archive_id}:{root}scenes/") and skip.endswith(".md") for skip in mapper.sel.skip)
+    partial = partial_campaign(mapper, campaign.v1_id)
     with plan.store.read_pass():
         for name, family in FILES.items():
             previous = _previous(plan, campaign, scope, family)

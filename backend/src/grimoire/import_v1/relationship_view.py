@@ -238,9 +238,23 @@ def _calendar(store, archive, scope):
         return {}
 
 
-def _scene_link(store, owner, scope, archive, campaign, row, calendar, identities):
-    from grimoire.play.historical_pages import history_record
+def _current_date(store, owner, chat, history, calendar):
+    from .chronicle_view import related_scene_date
     from .portrayal_macros import scene_datetime
+
+    try:
+        chronicle_date = related_scene_date(store, owner, chat, history.source)
+    except _FAILURES:
+        chronicle_date = None
+    if chronicle_date:
+        return chronicle_date
+    pin = str(history.source.original_ref(chat))
+    native = calendar.get("times", {}).get(pin)
+    return scene_datetime(calendar.get("provider"), native).get("date")
+
+
+def _scene_link(store, owner, scope, archive, campaign, row, calendar, identities, scene_dates):
+    from grimoire.play.historical_pages import history_record
 
     try:
         link = row.get("link")
@@ -257,10 +271,9 @@ def _scene_link(store, owner, scope, archive, campaign, row, calendar, identitie
                 == (str(LegacyId(archive, path)), link["scene_id"], link["sha256"])
                 and (history.source.archive_id, history.source.path, history.source.sha256, history.source.scene_id)
                 == (archive, path, link["sha256"], link["scene_id"])):
-            pin = str(history.source.original_ref(chat))
-            native = calendar.get("times", {}).get(pin)
-            date = scene_datetime(calendar.get("provider"), native).get("date")
-            return str(chat), history.label, date
+            if chat not in scene_dates:
+                scene_dates[chat] = _current_date(store, owner, chat, history, calendar)
+            return str(chat), history.label, scene_dates[chat]
     except _FAILURES:
         pass
     return None
@@ -301,12 +314,14 @@ def _history_rows(store, owner, archive, scope, campaign, current, pair, identit
                 rows.append(row)
     names = {token: _actor(store, owner, scope, archive, campaign, evidence) for token, evidence in actors.items()}
     calendar = _calendar(store, archive, scope)
+    scene_dates = {}
     shown = []
     for row in reversed(rows[-200:]):
         public = {key: value for key, value in row.items() if key not in ("link", "actors")}
         a, a_name = names[row["a"]]
         b, b_name = names[row["b"]]
-        chat, title, date = _scene_link(store, owner, scope, archive, campaign, row, calendar, identities) or (None, None, None)
+        chat, title, date = _scene_link(
+            store, owner, scope, archive, campaign, row, calendar, identities, scene_dates) or (None, None, None)
         shown.append({**public, "a_ref": a, "b_ref": b,
                       "a_name": a_name or row["a"].partition(":")[2], "b_name": b_name or row["b"].partition(":")[2],
                       "chat": chat, "scene_title": title, "scene_date": date})
