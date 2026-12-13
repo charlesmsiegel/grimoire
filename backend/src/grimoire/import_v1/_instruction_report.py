@@ -58,6 +58,13 @@ def _consumers(family, data, scenes):
 
 def _describe(row, data, scenes):
     family = row["family"]
+    if family in ("chronicle_source", "search_timeline_source"):
+        row["consumers"] = ["chronicle.imported_original"]
+        if row.get("native_projection"):
+            row["consumers"].append("chronicle.imported_history")
+            if family == "chronicle_source":
+                row["consumers"].append("chronicle.correct_imported_recap")
+        return
     if family in ("world_default", "campaign_default"):
         try:
             raw = data.decode("utf-8")

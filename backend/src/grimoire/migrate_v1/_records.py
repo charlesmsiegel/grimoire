@@ -146,6 +146,9 @@ def read_flat_records(ctx: Context, lib: Library) -> None:
         lib.records[(record.scope, record.scope_id, record.kind, record.id)] = record
     for entry in ctx.snap.files("campaign_group_state"):
         ctx.read(entry)
+    for family in ("campaign_chronicle", "campaign_search_timeline"):
+        for entry in ctx.snap.files(family):
+            ctx.read(entry)
 
 
 def read_actors(ctx: Context, lib: Library) -> None:

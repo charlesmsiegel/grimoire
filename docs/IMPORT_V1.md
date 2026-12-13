@@ -124,6 +124,10 @@ Download the original `state.md` from the editor or the import report. The exact
 
 Group state currently supports the owner editor. The file report shows pending consumers for scene prompts, investigation, review and undo. Those consumers are part of the [complete V1 transfer milestone](roadmap/README.md#milestone-complete-v1-library-transfer).
 
+### Campaign chronicle and timeline
+
+Reviewed `chronicle.json` and `timeline.md` open in the Director's [Chronicle](CHRONICLE.md#imported-v1-chronicle). Recap and fictional date corrections use the displayed recap revision. Timeline entries preserve their source edition and physical line numbers. Paired devices keep the same current edition and can show verified records independently of raw download custody. The Import report records each source path, including missing or competing editions and the play and undo consumers still pending.
+
 ## Scene history and original files
 
 Open the scene from Chats. The historical view retains the source label, order, excluded text, rolls and transitions. **Show stage directions** reveals inline V1 Note posts to the owner. An owner can edit a direction at its original position and save the original Markdown, including comments and line endings. Both the verified file and current authored directions travel through normal paired-device sync.
