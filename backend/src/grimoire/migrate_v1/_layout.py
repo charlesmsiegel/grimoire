@@ -42,11 +42,13 @@ WORLD_UNSUPPORTED_FILES = frozenset({"tags.md", "calendar.json", "plotmap.json"}
 CAMPAIGN_LEDGERS = {"sync.md": "ledger_sync", "deleted.json": "ledger_deleted",
                     "detached.json": "ledger_detached", "appearances.json": "ledger_appearances"}
 CHANGE_JOURNAL = "change_journal"
+RELATIONSHIP_FILES = {"relationships.json": "relationship_standing",
+                      "relationship_history.json": "relationship_history"}
 #: Campaign-local state the first importer does not carry (V1 overlay docstring).
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
-    "calendar.json", "climate.json", "changes.json", "relationship_history.json",
+    "calendar.json", "climate.json", "changes.json",
     "sheet_baselines.json", "proposals.json", "plot.json",
-    "commitments.json", "relationships.json", "facts.json", "events.json",
+    "commitments.json", "facts.json", "events.json",
     "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json", "clock.json",
     "weather.json", "tracker.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
     "commits.json", "provenance.json", "played.json", "attempts.json", "replay.json",
@@ -152,6 +154,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(family, **scope)
         if campaign and name.casefold() == "journal.json":
             return _interpreted(CHANGE_JOURNAL, **scope)
+        if campaign and name.casefold() in RELATIONSHIP_FILES:
+            return _interpreted(RELATIONSHIP_FILES[name.casefold()], **scope)
         if campaign and name in CAMPAIGN_UNSUPPORTED_FILES:
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:

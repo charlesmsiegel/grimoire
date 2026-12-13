@@ -124,6 +124,28 @@ def _chat(store, owner, scope, data):
     return str(chat)
 
 
+def related_scene_date(store, owner, chat, history):
+    """The current recap date for an independently qualified original scene."""
+    scope = chat.scope
+    ref = campaign_index(history.archive_id, scope)
+    if held(store, _manifest_path(ref)):
+        return None
+    admitted = read_admission(store, owner, history.archive_id, scope, history.campaign)
+    sid = history.path.rsplit("/", 1)[-1].removesuffix(".md")
+    target = admitted["recaps"].get(sid) if admitted else None
+    if target is None:
+        return None
+    recap = _recap(store, scope, owner, history.archive_id, history.campaign, sid, target)
+    if recap is None:
+        return None
+    _, _, data, current = recap
+    if current["chat"] != str(chat) or current["conflicted"] or (
+        data.get("scene_sha256"), data.get("scene_id")
+    ) != (history.sha256, history.scene_id):
+        return None
+    return current["current"].get("date") or None
+
+
 def _timeline(store, archive, scope, owner, raw_pin):
     if raw_pin is None:
         return [], None

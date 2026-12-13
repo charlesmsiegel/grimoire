@@ -303,6 +303,7 @@ class ImportPlan:
     stage_heads_before: dict[SourceRef, SourceRef | None] = field(default_factory=dict)
     instruction_mapping: list[dict] = field(default_factory=list)
     knowledge_sources: list[dict] = field(default_factory=list)
+    relationship_heads: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     visibility_only: set[ChatRef] = field(default_factory=set)
     chronicle_heads: set[str] = field(default_factory=set)
     chronicle_admission_etags: dict[str, str] = field(default_factory=dict)
@@ -435,6 +436,7 @@ class ImportPlan:
         from ._journal_publish import publish_journal
         from ._knowledge_publish import protect_campaign
         from ._chronicle_publish import publish_chronicle
+        from ._relationship_publish import publish_relationships
         publish_files(self, admitted)
         for campaign, taken in admitted.values():
             for actor in campaign.actors:
@@ -443,6 +445,7 @@ class ImportPlan:
             protect_campaign(self, mapper, campaign)
             publish_chronicle(self, mapper, campaign)
             publish_journal(self, mapper, campaign)
+            publish_relationships(self, mapper, campaign)
 
         stage_sources = self.plan_stages(mapper, admitted, cast)
         self.extend_sources({**cast, **stage_sources})
@@ -1695,6 +1698,13 @@ class ImportPlan:
                 if moved:
                     raise StaleWrite([(path, "chat changed since the plan") for path in moved])
             from ._history_publish import local_state
+            if self.relationship_heads:
+                from .relationship_view import held
+
+                for path, (source, expected) in self.relationship_heads.items():
+                    current = store.read_exact(path)
+                    if held(store, source) or (etag(current) if current is not None else None) != expected:
+                        raise StaleWrite([(path, "reviewed relationship heads changed since the plan")])
             for source, keys in self.direction_absences.items():
                 if keys.intersection(store.source_entities(source)):
                     raise StaleWrite([(source, "a historical direction changed since the plan")])

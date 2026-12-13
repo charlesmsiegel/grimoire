@@ -149,6 +149,9 @@ def read_flat_records(ctx: Context, lib: Library) -> None:
     for family in ("campaign_chronicle", "campaign_search_timeline", _layout.CHANGE_JOURNAL):
         for entry in ctx.snap.files(family):
             ctx.read(entry)
+    for family in _layout.RELATIONSHIP_FILES.values():
+        for entry in ctx.snap.files(family):
+            ctx.read(entry)
 
 
 def read_actors(ctx: Context, lib: Library) -> None:
