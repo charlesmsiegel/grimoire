@@ -6,7 +6,7 @@ import json
 import re
 
 from grimoire.core.identity import ScopeRef
-from grimoire.migrate_v1._layout import CHANGE_JOURNAL, RELATIONSHIP_FILES, effective_file_spelling
+from grimoire.migrate_v1._layout import CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATIONSHIP_FILES, effective_file_spelling
 from grimoire.scene_material import SourceFile
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts
@@ -31,6 +31,8 @@ def _campaign_file(rest, scenes, identities):
         return _CAMPAIGN_FILES[rest[0].casefold()]
     if len(rest) == 1 and rest[0].casefold() == "journal.json":
         return CHANGE_JOURNAL
+    if len(rest) == 1 and rest[0].casefold() == "facts.json":
+        return CAMPAIGN_FACTS
     if len(rest) == 2 and rest[0] == "scenes":
         for suffix, family in ((".alts.json", "alternates"), (".steering.json", "steering"), (".review.json", "review_witness")):
             if rest[1].endswith(suffix) and rest[1].removesuffix(suffix) in scenes:
@@ -71,6 +73,12 @@ def map_files(mapper):
                 and row.get("kind") == "file"
                 and effective_file_spelling(parts[2], parts[2].casefold(), row.get("flat_lower_alias"))):
             relationship_paths.setdefault((parts[1], parts[2].casefold()), []).append(path)
+    fact_paths = {}
+    for path, row in mapper.entries.items():
+        parts = path.split("/")
+        if (len(parts) == 3 and parts[0] == "campaigns" and row.get("kind") == "file"
+                and effective_file_spelling(parts[2], "facts.json", row.get("flat_lower_alias"))):
+            fact_paths.setdefault(parts[1], []).append(path)
     snapshot_members = {}
     for path, row in sorted(mapper.entries.items(), key=lambda item: (not item[0].endswith("/responses.json"), item[0])):
         parts = path.split("/")
@@ -104,8 +112,15 @@ def map_files(mapper):
             if len(effective) > 1:
                 mapper.unresolved(legacy, "relationship_path_ambiguous")
                 continue
-        if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL) or family in CHRONICLE_FILES
-                                 or family in RELATIONSHIP_FILES.values()):
+        if family == CAMPAIGN_FACTS:
+            observed = fact_paths.get(scope, ())
+            if path not in observed:
+                continue
+            if len(observed) != 1:
+                mapper.unresolved(legacy, "fact_filename_ambiguous")
+                continue
+        if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL, CAMPAIGN_FACTS)
+                                 or family in CHRONICLE_FILES or family in RELATIONSHIP_FILES.values()):
             mapper.unresolved(legacy, "whole_file_excluded_by_selection")
             continue
         if scope in partial and family == "response_snapshot":

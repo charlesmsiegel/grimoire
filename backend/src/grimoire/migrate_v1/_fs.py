@@ -342,10 +342,10 @@ class Snapshot:
         records = len(parts) == 4 and parts[0] in ("worlds", "campaigns") and parts[2] in _layout.FLAT_KINDS
         journal = (len(parts) == 3 and parts[0] == "campaigns" and observed.casefold() == "journal.json"
                    and stat.S_ISREG(info.st_mode))
-        relationship = (len(parts) == 3 and parts[0] == "campaigns" and observed.casefold() in _layout.RELATIONSHIP_FILES
-                        and stat.S_ISREG(info.st_mode))
-        name = observed.casefold() if journal or relationship else observed.lower()
-        if not (records or journal or relationship) or name == observed or not name.isascii():
+        standing = (len(parts) == 3 and parts[0] == "campaigns" and stat.S_ISREG(info.st_mode)
+                    and observed.casefold() in ("facts.json", *_layout.RELATIONSHIP_FILES))
+        name = observed.casefold() if journal or standing else observed.lower()
+        if not (records or journal or standing) or name == observed or not name.isascii():
             return False
         try:
             alias = self._lstat((*parts[:-1], name), dfd)

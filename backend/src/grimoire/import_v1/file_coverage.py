@@ -77,6 +77,7 @@ def _relationship_uses(legacy, family, source):
 
 def review_files(manifest, selection, mapping, not_imported, previous, scope):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
+    from grimoire.migrate_v1._layout import CAMPAIGN_FACTS
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
 
@@ -94,6 +95,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                      if row["family"] in ("chronicle_source", "search_timeline_source")}
     journals = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == JOURNAL}
     relationships = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] in FILES.values()}
+    facts = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == CAMPAIGN_FACTS}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -117,6 +119,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
         is_authored = path in authored_paths
         journal = (parts[0] == "campaigns" and len(parts) == 3 and parts[1] in selected_campaigns
                    and parts[2].casefold() == "journal.json")
+        is_facts = entry["family"] == CAMPAIGN_FACTS and parts[1] in selected_campaigns
         state = _play_state(parts, selected_campaigns)
         group_state = entry["family"] == "campaign_group_state" and parts[1] in selected_campaigns
         is_knowledge = entry["family"] == "campaign_knowledge" and parts[1] in selected_campaigns
@@ -124,7 +127,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                               and parts[1] in selected_campaigns)
         relationship = (len(parts) == 3 and parts[0] == "campaigns" and parts[1] in selected_campaigns
                         and FILES.get(parts[2].casefold()))
-        if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle or relationship):
+        if not (is_scene or is_authored or journal or state or group_state or is_knowledge
+                or imported_chronicle or relationship or is_facts):
             continue
         legacy = entry.get("legacy_id")
         if not legacy:
@@ -217,6 +221,28 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                 row["uses"] = [{"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"}]
             else:
                 row["uses"] = _relationship_uses(legacy, relationship, source)
+        elif is_facts:
+            if not effective_file_spelling(parts[2], "facts.json", entry.get("flat_lower_alias")):
+                row["uses"] = [{"operation": "read_facts", "status": "excluded", "reason": "filename_not_read_by_v1"}]
+                reviewed[path] = row
+                continue
+            source = facts.get(path)
+            if source is None and before and before["sha256"] == row["sha256"]:
+                continue
+            pending_fact = {"status": "pending", "reason": "fact_approval_unavailable"}
+            original = ({"status": "planned", "scope": source["scope"], "legacy_id": legacy}
+                        if source and source["sha256"] == row["sha256"] else pending_fact)
+            typed = original if source and source.get("native_projection") else pending_fact
+            row["uses"] = [
+                {"operation": "read_facts", **typed},
+                {"operation": "edit_facts", **typed},
+                {"operation": "read_fact_original", **original},
+                {"operation": "review_fact_snapshot", "status": "pending", "reason": "fact_absorb_pending"},
+                {"operation": "undo_fact_change", "status": "pending", "reason": "fact_undo_pending"},
+                *({"operation": operation, "status": "pending", "reason": "fact_consumer_pending"}
+                  for operation in ("search_facts", "investigate_facts", "create_fact", "retire_fact",
+                                    "correct_fact_scene", "delete_fact")),
+            ]
         reviewed[path] = row
     return reviewed
 
@@ -335,6 +361,15 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                 if (not shown or shown["unavailable"] or shown["conflicted"]
                         or (shown["source"]["path"], shown["source"]["sha256"]) != (key, digest)):
                     raise ValueError("The current relationship source does not match the reviewed edition.")
+        elif use["operation"] in {"read_facts", "edit_facts", "read_fact_original"}:
+            from grimoire.core.identity import ScopeRef
+            from .fact_view import coverage, original
+
+            scope = ScopeRef.parse(use["scope"])
+            if use["operation"] != "read_fact_original":
+                coverage(store, owner, scope, key, digest, current_only=use["operation"] == "edit_facts")
+            else:
+                original(store, owner, scope, key, digest)
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 
