@@ -105,6 +105,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         exact_trackers[row["path"]].append(row)
     original_problems = {row["legacy_id"]: row["reason"] for row in unresolved
                          if row["reason"] in {"tracker_original_path_unstorable", "tracker_original_destination_unavailable"}}
+    layer_problems = {row["legacy_id"]: row["reason"] for row in unresolved
+                      if row["reason"] in {"tracker_layer_path_unstorable", "tracker_layer_destination_unavailable",
+                                           "tracker_layer_conflict", "tracker_layer_scope_unverified"}}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -130,7 +133,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     for entry in manifest["entries"]:
         path = entry["path"]
         parts = path.split("/")
-        if entry["kind"] != "file":
+        legacy = entry.get("legacy_id")
+        if entry["kind"] != "file" or not legacy or legacy in selection.skip:
             continue
         is_scene = path in scene_paths
         is_authored = path in authored_paths
@@ -146,14 +150,10 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                         and FILES.get(parts[2].casefold()))
         is_quick_replies = entry["family"] == "quick_replies" and parts[1] in full_owners.get(parts[0], ())
         tracker = (entry["family"] == TRACKER_FIELD_LAYER
-                   and (path in trackers or path in exact_trackers or parts[1] in full_owners.get(parts[0], ())))
+                   and (path in trackers or path in exact_trackers or legacy in original_problems or legacy in layer_problems
+                        or parts[1] in full_owners.get(parts[0], ())))
         if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle
                 or relationship or is_facts or is_quick_replies or tracker):
-            continue
-        legacy = entry.get("legacy_id")
-        if not legacy:
-            continue
-        if legacy in selection.skip:
             continue
         row = {"sha256": entry["sha256"], "uses": []}
         before = previous.get(path)
@@ -293,14 +293,15 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                          and item["level"] != "unassigned-scene"]
             retained = exact_trackers[path]
             original_problem = original_problems.get(legacy)
-            if not available and not retained and not original_problem and before and before["sha256"] == row["sha256"]:
+            layer_problem = layer_problems.get(legacy)
+            if not (available or retained or original_problem or layer_problem) and before and before["sha256"] == row["sha256"]:
                 continue
-            row["uses"] = _tracker_uses(legacy, available, retained, original_problem)
+            row["uses"] = _tracker_uses(legacy, available, retained, original_problem, layer_problem)
         reviewed[path] = row
     return reviewed
 
 
-def _tracker_uses(legacy, available, retained, original_problem):
+def _tracker_uses(legacy, available, retained, original_problem, layer_problem):
     uses = [{"operation": "read_tracker_original", "status": "planned", "target": item["target"],
              "legacy_id": legacy,
              "level": "campaign" if item["level"] == "world-dependency" else item["level"]}
@@ -315,7 +316,10 @@ def _tracker_uses(legacy, available, retained, original_problem):
                      for operation in ("read_tracker_directives", "open_tracker_fields"))
         if item["level"] != "world-dependency":
             typed.append({"operation": "edit_tracker_fields", "status": "planned", **coordinates})
-    return [*uses, *(typed or [{"operation": "open_tracker_fields", "status": "pending", "reason": "tracker_layer_unavailable"}]),
+    if layer_problem or not typed:
+        typed.extend({"operation": operation, "status": "pending", "reason": layer_problem or "tracker_layer_unavailable"}
+                     for operation in ("read_tracker_directives", "open_tracker_fields"))
+    return [*uses, *typed,
             {"operation": "use_tracker_snapshots", "status": "pending", "reason": "tracker_snapshot_audiences_pending"},
             {"operation": "run_tracker_updates", "status": "pending", "reason": "tracker_updates_pending"}]
 

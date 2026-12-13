@@ -576,19 +576,22 @@ def test_optional_tracker_manifest_limit_preserves_reviewed_original_and_scene(t
             page.close()
 
 
-@pytest.mark.parametrize(("blocked_as_link", "campaign_only"), ((False, False), (True, False), (True, True)))
-def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkeypatch, blocked_as_link, campaign_only):
+@pytest.mark.parametrize(("blocked_as_link", "campaign_only", "block_typed"), (
+    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+))
+def test_tracker_original_and_typed_storage_coverage(tmp_path, monkeypatch, blocked_as_link, campaign_only, block_typed):
     from hashlib import sha256
 
     from grimoire.app.appapi import AppApi
     from grimoire.history_original import OriginalUnavailable
     from grimoire.import_v1.catalog import Catalog
+    from grimoire.import_v1.tracker_layer_records import address
     from grimoire.import_v1.tracker_layer_view import original, view
     from image_fixtures import handle
     from import_fixtures import SALTMARCH
     from grimoire.migrate_v1._layout import TRACKER_FIELD_LAYER
     from grimoire.scene_material import SourceFile
-    from grimoire.store import LinkRefused, UnstorableIdentifier
+    from grimoire.store import LibraryStore, LinkRefused, UnstorableIdentifier
     from grimoire.store.guard import Guard
     from grimoire.store.layout import address_parts, conflict_parts
     from scene_fixtures import V1_CHAT, secure
@@ -603,6 +606,11 @@ def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkey
     source = SourceFile(ARCHIVE, SALTMARCH if campaign_only else scope, path, TRACKER_FIELD_LAYER, digest, len(raw))
     blocked = conflict_parts(address_parts(source.pin), "0" * 64)
     check = Guard.check_write
+    typed_source = address(ARCHIVE, "world-dependency", scope).source
+    manifest_fits = LibraryStore.manifest_fits
+
+    def manifest_available(store, source_id):
+        return source_id != typed_source and manifest_fits(store, source_id)
 
     def check_path(guard, parts, *, staging_device):
         if parts == blocked:
@@ -617,12 +625,19 @@ def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkey
         shown = catalog.refresh(env.v1, ARCHIVE)
         selection = {"campaigns": [CAMPAIGN_ID]} if campaign_only else {"whole_library": True}
         monkeypatch.setattr(Guard, "check_write", check_path)
+        if block_typed:
+            monkeypatch.setattr(LibraryStore, "manifest_fits", manifest_available)
         plan = catalog.plan(ARCHIVE, shown["generation"], selection, handle=handle(), owner=OWNER)
         reason = "tracker_original_destination_unavailable" if blocked_as_link else "tracker_original_path_unstorable"
         assert any(row["reason"] == reason for row in plan.review()["unresolved"])
+        if block_typed:
+            assert any(row["reason"] == "tracker_layer_path_unstorable" for row in plan.review()["unresolved"])
         plan.apply()
         after = view(env.store, OWNER, ARCHIVE, "campaign", scope)
-        assert after["effective"][-1]["label"] == "Typed badge"
+        if block_typed:
+            assert not any(field["label"] == "Typed badge" for field in after["effective"] or [])
+        else:
+            assert after["effective"][-1]["label"] == "Typed badge"
         with pytest.raises(OriginalUnavailable):
             original(env.store, OWNER, ARCHIVE, "campaign", scope, path, digest, 1)
         assert env.store.read(V1_CHAT).record.address == V1_CHAT
@@ -632,7 +647,12 @@ def test_optional_tracker_original_limit_preserves_typed_fields(tmp_path, monkey
         app = AppApi(device.api)
         row, = app.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": path})["rows"]
         operations = {use["operation"]: use for use in row["uses"]}
-        assert operations["read_tracker_directives"]["status"] == operations["open_tracker_fields"]["status"] == "verified"
+        for operation in ("read_tracker_directives", "open_tracker_fields"):
+            if block_typed:
+                assert operations[operation] == {"operation": operation, "status": "pending",
+                                                 "reason": "tracker_layer_path_unstorable"}
+            else:
+                assert operations[operation]["status"] == "verified"
         assert operations["read_tracker_original"] == {"operation": "read_tracker_original", "status": "pending", "reason": reason}
 
 
