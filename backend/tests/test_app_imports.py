@@ -161,6 +161,127 @@ def test_catalog_refresh_reports_a_binding_change_without_guessing_a_file(import
     assert "private" not in console and console.rstrip().endswith("] refused")
 
 
+def test_catalog_preview_reports_bounded_saved_inventory_differences(import_request, tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    source = build_two_npc_library(tmp_path / "private-preview-root")
+    removed = source / "a-remove.md"
+    removed.write_text("old", encoding="utf-8")
+    record = source / "worlds" / "saltmarch" / "world.md"
+    inventory, _ = import_request("v1_catalog_refresh", source=str(source), archive_id="private-preview-archive")
+    args = {"archive_id": "private-preview-archive", "generation": inventory["generation"],
+            "selection": {"whole_library": True}}
+    removed.unlink()
+    hostile = "b-escaped-" + "\u202e" * 35 + ".md"
+    (source / hostile).write_text("new", encoding="utf-8")
+    before = sha256(record.read_bytes()).hexdigest()
+    record.write_bytes(record.read_bytes() + b"\nprivate-preview-content\n")
+
+    body, console = import_request("v1_catalog_preview", status=409, **args)
+    assert body == {"error": "source_changed",
+                    "message": "The selected V1 evidence changed. Refresh the inventory and preview again."}
+    evidence, = (line for line in console.splitlines() if "source_changed" in line)
+    assert "Preview inventory comparison" in evidence and "3 differing entries" in evidence
+    assert "'a-remove.md' (removed)" in evidence
+    assert "b-escaped-\\u202e" in evidence and " ... " in evidence and "(added)" in evidence
+    assert "'worlds/saltmarch/world.md' (size, content)" in evidence
+    assert all(value not in console for value in (str(source), args["archive_id"], args["generation"],
+                                                   "private-preview-content", before, "\u202e"))
+    for number in range(10):
+        (source / f"e-{number:02}.md").write_text("new", encoding="utf-8")
+    _, console = import_request("v1_catalog_preview", status=409, **args)
+    evidence, = (line for line in console.splitlines() if "source_changed" in line)
+    assert "13 differing entries" in evidence and "5 more" in evidence
+    assert all(f"'e-{number:02}.md' (added)" in evidence for number in range(6))
+    assert "'e-06.md'" not in evidence and "world.md" not in evidence
+    assert console.rstrip().endswith("] refused") and len({line.split()[0] for line in console.splitlines()}) == 1
+
+
+@pytest.mark.parametrize("moment", ["take", "read", "verify"])
+def test_catalog_preview_keeps_scanner_race_details_in_the_console(import_request, tmp_path, monkeypatch, moment):
+    from grimoire.migrate_v1 import SourceChanged
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    source = build_two_npc_library(tmp_path / "private-preview-root")
+    inventory, _ = import_request("v1_catalog_refresh", source=str(source), archive_id=ARCHIVE)
+
+    def changing(*args, **kwargs):
+        raise SourceChanged.during_read("worlds/realm/world.md", "file identity changed")
+
+    replaces = {"take": classmethod(changing), "read": changing, "verify": changing}
+    method = moment if moment != "verify" else "verify_unchanged"
+    monkeypatch.setattr(Snapshot, method, replaces[moment])
+    body, console = import_request("v1_catalog_preview", status=409, archive_id=ARCHIVE,
+                                   generation=inventory["generation"], selection={"whole_library": True})
+    assert body["error"] == "source_changed" and "world.md" not in body["message"]
+    assert "source_changed - V1 Preview" in console and "worlds/realm/world.md" in console
+    assert "file identity changed" in console and console.rstrip().endswith("] refused")
+
+
+@pytest.mark.parametrize(("condition", "reason", "detail"), [
+    ("early_root", "archive_source_conflict", "registered source root identity changed"),
+    ("opened_root", "source_changed", "0 differing entries; source root identity changed"),
+    ("blocked", "source_changed", "source interpretation became blocked"),
+    ("group", "source_changed", "selected campaign group identity changed"),
+])
+def test_catalog_preview_reports_root_and_interpretation_without_guessing_filenames(
+        import_request, tmp_path, monkeypatch, condition, reason, detail):
+    from grimoire.import_v1 import catalog
+    from import_fixtures import CAMPAIGN_ID
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    source = build_two_npc_library(tmp_path / "private-preview-root")
+    inventory, _ = import_request("v1_catalog_refresh", source=str(source), archive_id=ARCHIVE)
+    if condition == "early_root":
+        identity = catalog.identity
+
+        def moved(path):
+            device, inode = identity(path)
+            return (device, inode + 1) if path == source else (device, inode)
+
+        monkeypatch.setattr(catalog, "identity", moved)
+    elif condition == "opened_root":
+        take = Snapshot.take
+
+        def moved_snapshot(cls, *args, **kwargs):
+            snapshot = take(*args, **kwargs)
+            device, inode = snapshot._root_identity
+            snapshot._root_identity = device, inode + 1
+            return snapshot
+
+        monkeypatch.setattr(Snapshot, "take", classmethod(moved_snapshot))
+    else:
+        interpret = catalog._interpret
+
+        def changed(ctx):
+            result = interpret(ctx)
+            if condition == "blocked":
+                result["status"] = "blocked"
+            else:
+                result["campaigns"][0]["group_identity"] = "changed-group"
+            return result
+
+        monkeypatch.setattr(catalog, "_interpret", changed)
+    body, console = import_request("v1_catalog_preview", status=409, archive_id=ARCHIVE,
+                                   generation=inventory["generation"], selection={"campaigns": [CAMPAIGN_ID]})
+    assert body["error"] == reason and detail not in body["message"]
+    assert reason + " - V1 Preview" in console and detail in console and console.rstrip().endswith("] refused")
+    assert all(value not in console for value in (str(source), CAMPAIGN_ID, "world.md", "campaign.md"))
+
+
+def test_catalog_preview_scoped_verification_leaves_unselected_edits_out_of_the_console(
+        import_request, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    source = build_two_npc_library(tmp_path / "private-preview-root")
+    inventory, _ = import_request("v1_catalog_refresh", source=str(source), archive_id=ARCHIVE)
+    record = source / "worlds" / "saltmarch" / "world.md"
+    record.write_bytes(record.read_bytes() + b"\nother scope changed\n")
+    body, console = import_request("v1_catalog_preview", archive_id=ARCHIVE, generation=inventory["generation"],
+                                   selection={"worlds": ["realm"]})
+    assert body["writes"] > 0 and "source_changed" not in console and "world.md" not in console
+
+
 def test_v1_terminal_progress_reports_only_the_paths_actually_committed(import_request, tmp_path):
     source = build_two_npc_library(tmp_path / "private-source")
     scan, scan_log = import_request("v1_scan", source=str(source), archive_id=ARCHIVE)
