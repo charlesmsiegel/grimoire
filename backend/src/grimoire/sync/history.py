@@ -319,6 +319,8 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
     original once, hashing its bounded chunks incrementally. A claimed page range stops at its
     first missing file, even when its untrusted declared count vastly exceeds the real library.
     """
+    from . import scheduled_events
+
     changed = set(writes) | set(removals) | set(inspect)
     indexes, chats, archives = defaultdict(set), defaultdict(set), set()
     direction_changes = defaultdict(set)
@@ -346,7 +348,8 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
             chats[ref].add(path)
         elif kind == "transcript":
             chats[ChatRef(ref.campaign_id, ref.chat_id)].add(path)
-    if not (indexes or chats or archives or direction_changes or response_archives or scopes):
+    if not (indexes or chats or archives or direction_changes or response_archives or scopes
+            or any(scheduled_events.manifest_candidate(path) for path in changed)):
         return {}
     files = current
     if writes or removals:
@@ -364,7 +367,7 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
             kind, ref = _kind(path)
             if kind == "transcript":
                 physical[ChatRef(ref.campaign_id, ref.chat_id)].append(ref)
-    problems = {}
+    problems = scheduled_events.invalid_changes(current, files, changed)
     checked = {}
     manifests = {}
 

@@ -11,9 +11,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from grimoire.calendars import CALENDAR_KEY, CalendarError, CalendarState, Duration
-from grimoire.calendars import state_from_payload as calendar_from_payload
-from grimoire.calendars import state_to_payload as calendar_to_payload
+from grimoire.calendars import CalendarError, CalendarState, Duration
+from grimoire.calendarstore import scheduled
 from grimoire.chats import scope_from_payload
 from grimoire.core.identity import InstanceRef, ScopeRef, paired_instances
 from grimoire.downtime import (
@@ -34,6 +33,7 @@ class DowntimeView:
     state: DowntimeState
     calendar: CalendarState | None
     etag: str
+    _schedule: scheduled.Projection = field(repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,8 @@ class DowntimeChange:
     already_applied: bool
     _envelope: ScopeRecord | None = field(repr=False)
     _expected: str = field(repr=False)
+    _schedule_proof: tuple = field(default=(), repr=False)
+    _committed_review: str | None = field(default=None, repr=False)
 
     def _transaction(self):
         txn = self.library.store.transaction()
@@ -58,6 +60,12 @@ class DowntimeChange:
 
     def preview(self) -> dict[str, bytes]:
         return {} if self.already_applied else self._transaction().preview()
+
+    @property
+    def schedule_review(self):
+        if self.already_applied:
+            return self._committed_review
+        return scheduled.review_token(self._expected, self._schedule_proof)
 
     def commit(self, approvals: Mapping[str, str] | None = None) -> DowntimeView:
         library = self.library
@@ -69,9 +77,14 @@ class DowntimeChange:
             if old is not None:
                 if old != self.receipt:
                     raise DowntimeError("operation receipt changed since planning", "operation_mismatch")
+                if (isinstance(self.receipt.operation, Pursue)
+                        and self.schedule_review != view._schedule.advance_review(self.receipt.operation.operation_id)):
+                    raise DowntimeError("The committed event schedule differs from this review.", "scheduled_events_changed")
                 return view
             if self.already_applied:
                 raise DowntimeError("operation no longer belongs to the retained history", "history_changed")
+            if view._schedule.proof != self._schedule_proof:
+                raise DowntimeError("The approved event schedule changed after review.", "scheduled_events_changed")
             self._transaction().commit(library.handle, approvals=approvals)
             return library.read(self.scope)
 
@@ -98,14 +111,14 @@ class DowntimeLibrary:
         record = stored.record
         scope_from_payload(scope, record.schema, record.payload)
         try:
-            calendar = None if CALENDAR_KEY not in record.payload else calendar_from_payload(
-                scope.campaign_id, record.payload[CALENDAR_KEY])
+            schedule = scheduled.read(self.store, record)
         except CalendarError as error:
             # Callers handle one refusal type; the calendar's reason (e.g. invalid_history) is kept.
             raise DowntimeError(f"campaign calendar is unreadable: {error}", error.reason) from None
+        calendar = schedule.state
         state = empty(scope.campaign_id) if DOWNTIME_KEY not in record.payload else state_from_payload(
             scope.campaign_id, record.payload[DOWNTIME_KEY], calendar)
-        return DowntimeView(scope, state, calendar, stored.etag), record
+        return DowntimeView(scope, state, calendar, stored.etag, schedule), record
 
     def read(self, scope: ScopeRef) -> DowntimeView:
         with self.store.lock:
@@ -139,7 +152,8 @@ class DowntimeLibrary:
     def _plan(self, view: DowntimeView, record: ScopeRecord, operation, expected: str) -> DowntimeChange:
         state, calendar, receipt, already_applied = apply(view.state, view.calendar, operation)
         if already_applied:
-            return DowntimeChange(self, view.scope, receipt, True, None, view.etag)
+            review = view._schedule.advance_review(operation.operation_id)
+            return DowntimeChange(self, view.scope, receipt, True, None, view.etag, _committed_review=review)
         if isinstance(operation, Begin):
             self._require_actor(operation.activity.actor)
         if expected != view.etag:
@@ -147,9 +161,10 @@ class DowntimeLibrary:
         payload = thaw(record.payload)
         payload[DOWNTIME_KEY] = state_to_payload(state)
         if calendar is not view.calendar:
-            payload[CALENDAR_KEY] = calendar_to_payload(calendar)
+            scheduled.write(payload, calendar, view._schedule,
+                            review=scheduled.review_token(view.etag, view._schedule.proof))
         envelope = ScopeRecord(view.scope, record.schema, payload, owner=record.owner, extra=record.extra)
-        change = DowntimeChange(self, view.scope, receipt, False, envelope, view.etag)
+        change = DowntimeChange(self, view.scope, receipt, False, envelope, view.etag, view._schedule.proof)
         # Preview enforces the native size/encoding limits before a plan is returned. Never evict an old
         # receipt to make a full record fit: a forgotten id would let an old retry study and travel twice.
         change.preview()

@@ -223,6 +223,7 @@ class DirectorBrief:
     private_dossiers: tuple[str, ...] = ()
     _seal: InitVar[object] = None
     standing: Instructions | None = None
+    schedule: tuple[str, ...] = ()
 
     def __post_init__(self, _seal: object) -> None:
         if _seal is not _SEAL:
@@ -681,7 +682,7 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
                    lore: LorePack | None = None, snapshot: EffectiveSnapshot | None = None,
                    direction: str | None = None, directory: Sequence[str] = (),
                    private_dossiers: Sequence[str] = (), standing: Instructions | None = None,
-                   states: Sequence[tuple[str, str]] = (), fit_states=None) -> DirectorBrief:
+                   states: Sequence[tuple[str, str]] = (), fit_states=None, schedule: Sequence[str] = ()) -> DirectorBrief:
     """The scene-level reply's sealed brief: authored scenario text, lore and table-visible lines only.
 
     The player characters are derived here from ``controls``, never passed in: every ``present``
@@ -762,6 +763,7 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
     table = (lore.table_text,) if lore is not None and has_words(lore.table_text) else ()
     if any(leaks(line, tuple(hidden), (scenario, *common, *table)) for line in directory):
         raise GenerationError("directory_leak", "The off-scene directory contains a hidden fact.")
+    schedule = tuple(line for line in schedule if not leaks(line, tuple(hidden), (scenario, *common, *table)))
     # On-stage characters' standing state: an entry that states a hidden fact is dropped, never fatal.
     # Each state is ``(entry, unclipped source)``: both are screened, only the entry is sent.
     kept = [entry for entry, source in states
@@ -770,7 +772,7 @@ def director_brief(scenario: str, *, campaign_id: str, present: Iterable[str],
         directory = (*directory, block)
     return DirectorBrief(campaign_id, frozenset(players), "\n\n".join(parts), heard, tuple(hidden),
                          (scenario, *labels, *common, *table) + tuple(line.text for line in heard),
-                         tuple(unscreened), tuple(directory), tuple(private_dossiers), _SEAL, standing)
+                         tuple(unscreened), tuple(directory), tuple(private_dossiers), _SEAL, standing, schedule)
 
 
 def _transcript(lines: Sequence[HeardLine], names: Mapping[InstanceRef, str], hidden: tuple[SecretFact, ...],
@@ -825,12 +827,23 @@ def director_messages(brief: DirectorBrief, spoken: Sequence[HeardLine] = ()) ->
     """The (role, content) messages of the scene-level call."""
     if not isinstance(brief, DirectorBrief):
         raise GenerationError("bad_brief", "director_messages needs a DirectorBrief")
-    system = "\n\n".join((brief.system, *brief.directory))
+    system = "\n\n".join((brief.system, *brief.directory, *brief.schedule))
     if brief.standing:
         return _directed_messages(brief, spoken, {}, "Narrate what happens next.", system=system)
     lines = brief.heard + _spoken(spoken)
     said = f"What was just said:\n{_transcript(lines, {}, brief.hidden, brief.exposed)}\n\n" if lines else ""
     return (("system", system), ("user", f"{said}Narrate what happens next."))
+
+
+def fit_director_schedule(brief: DirectorBrief, spoken: Sequence[HeardLine]):
+    """Render against the final dialogue and report whether the request uses the schedule."""
+    while True:
+        try:
+            return director_messages(brief, spoken), bool(brief.schedule)
+        except GenerationError as error:
+            if error.reason != "budget_too_small" or not brief.schedule:
+                raise
+            brief = replace(brief, schedule=brief.schedule[:-1], _seal=_SEAL)
 
 
 def fit_director_group_state(brief: DirectorBrief, block: str, token_budget: int) -> DirectorBrief | None:

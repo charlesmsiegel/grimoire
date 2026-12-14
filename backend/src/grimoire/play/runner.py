@@ -827,7 +827,7 @@ class SceneRunner:
 
                     prepared_groups = group_context(self.store, self.owner, scene, heard_turns,
                                                     director_view[0], self.budget)
-                    director_view = prepared_groups.brief, director_view[1]
+                    director_view = (prepared_groups.brief, *director_view[1:])
                 if full_plan is not plan:
                     captured = continuity_snapshot(self, context, choices=tuple(
                         brief.intention for brief in briefs if brief.intention is not None))
@@ -884,6 +884,11 @@ class SceneRunner:
                     if any(line.pictures for brief in history_briefs for line in brief.heard):
                         from .heard_pictures import HeardPictures
                         provider_options["picture_reader"] = lambda listener: HeardPictures(self, chat, listener)
+                    if director_view and director_view[2][0]:
+                        from grimoire.import_v1.scheduled_event_context import event_send_guard
+
+                        provider_options["director_schedule_guard"] = event_send_guard(self.store, self.owner, chat, director_view[2],
+                                                                            provider_options.get("send_guard"))
                     with observe_npc_prompts(meter, observe_prompt if ticket is not None else None):
                         outcome = self.runtime.run_turn(meter, briefs, controls=scene.controls,
                                                         director=director_view[0] if director_view else None,
@@ -1173,7 +1178,7 @@ class SceneRunner:
                 raise _refuse("not_authorized", "Campaign group context is available to the owner.")
             self._ready(scene)
             check_presented(self, chat, _table_audience(scene, principal), complete=_table_known(scene))
-            brief, _ = self._director(context, scene.records)
+            brief = self._director(context, scene.records)[0]
             current = group_context(self.store, self.owner, scene, scene.records, brief, self.budget)
             return {"groups": current.groups, "pending": current.pending}
 
@@ -1196,7 +1201,7 @@ class SceneRunner:
                         or context.captured.scope_etag != original.captured.scope_etag
                         or scene.controls != original.scene.controls):
                     raise RequestNotSent("group_state_changed")
-                brief, _ = self._director(context, scene.records)
+                brief = self._director(context, scene.records)[0]
                 actual = group_context(self.store, self.owner, scene, scene.records, brief, self.budget)
                 if actual.basis != expected.basis or director_messages(actual.brief) != director_messages(expected.brief):
                     raise RequestNotSent("group_state_changed")
@@ -1235,28 +1240,44 @@ class SceneRunner:
         directory, private_dossiers = cast_directory(self, context)
         from grimoire.context.model import estimate_tokens
         from grimoire.import_v1.play_state import director_states, fit_director
-        room = self.budget.max_tokens - lore.tokens - sum(estimate_tokens(section) for section in directory)
+        from grimoire.import_v1.scheduled_event_context import director_events
+
+        prepared = director_events(self.store, self.owner, chat)
+        schedule = prepared[0]
+        budget = self.budget.max_tokens - lore.tokens
+        while schedule and sum(estimate_tokens(line) for line in schedule) > budget:
+            schedule = schedule[:-1]
+        room = budget - sum(estimate_tokens(section) for section in directory)
+        standing = fresh_instructions(self, scene, turns, opener=opener is not None)
+
         def build(states):
+            remaining = room - sum(estimate_tokens(line) for line in schedule)
             return director_brief(scenario, campaign_id=chat.campaign_id, present=here,
                                   controls=scene.controls, names=names, heard=table, secrets=self.secrets, lore=lore,
                                   snapshot=context.captured.snapshot, direction=direction,
-                                  directory=directory, private_dossiers=private_dossiers, states=states,
-                                  fit_states=lambda entries: fit_director(entries, room, estimate_tokens)[0],
-                                  standing=fresh_instructions(self, scene, turns, opener=opener is not None))
+                                  directory=directory, private_dossiers=private_dossiers, states=states, schedule=schedule,
+                                  fit_states=lambda entries: fit_director(entries, remaining, estimate_tokens)[0],
+                                  standing=standing)
 
         states = director_states(self.store, self.owner, scene)
         brief = build(states)
         if brief.standing:
             from grimoire.generation.brief import director_messages
-            try:
-                director_messages(brief)
-            except GenerationError as error:
-                # Character state is optional: leave it out before letting it cost the turn.
-                if error.reason != "budget_too_small" or len(brief.directory) == len(directory):
-                    raise
-                brief = build(())
-                director_messages(brief)
-        return brief, tuple(f"{ref}#{name}" for ref, name in brief.unscreened)
+
+            while True:
+                try:
+                    director_messages(brief)
+                    break
+                except GenerationError as error:
+                    if error.reason != "budget_too_small" or not (states or schedule):
+                        raise
+                    # Give Today priority over Upcoming and both priority over optional carried state.
+                    if states:
+                        states = ()
+                    else:
+                        schedule = schedule[:-1]
+                    brief = build(states)
+        return brief, tuple(f"{ref}#{name}" for ref, name in brief.unscreened), prepared if brief.schedule else ((), ())
 
     def _finished(self, record: TurnRecord, running: Take, plan, meter: TurnMeter, outcome, failure: str | None,
                   scene: Scene, unscreened: tuple[str, ...],

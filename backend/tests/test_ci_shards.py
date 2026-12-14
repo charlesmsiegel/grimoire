@@ -142,6 +142,7 @@ def test_the_workflow_applies_only_the_bounded_compat_timeout_overrides():
     overrides = {(os_name, python, shard): timeout for os_name, python, shard, timeout in _compat_cells()
                  if timeout is not None}
     assert overrides == {("macos-latest", "3.11", "stores+scenes+app+app-late"): 45,
+                         ("windows-latest", "3.11", "scenes"): 45,
                          ("windows-latest", "3.11", "app-late"): 45,
                          ("windows-latest", "3.11", "rest"): 45,
                          ("windows-latest", "3.11", "rest-late"): 90}, "unexpected compat timeout overrides"

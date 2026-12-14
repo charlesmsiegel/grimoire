@@ -11,8 +11,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from grimoire.calendars import CALENDAR_KEY, CalendarError, CalendarState
-from grimoire.calendars import state_from_payload as calendar_from_payload
+from grimoire.calendars import CalendarError, CalendarState
+from grimoire.calendarstore import scheduled
 from grimoire.chats import scope_from_payload
 from grimoire.core.identity import ScopeRef
 from grimoire.institutions import InstitutionState
@@ -44,6 +44,7 @@ class OffscreenView:
     state: OffscreenState | None
     pending: tuple[str, ...]
     etag: str
+    _schedule_proof: tuple = field(default=(), repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,7 @@ class OffscreenChange:
     already_applied: bool
     _envelope: ScopeRecord | None = field(repr=False)
     _expected: str = field(repr=False)
+    _schedule_proof: tuple = field(default=(), repr=False)
 
     def _transaction(self):
         txn = self.library.store.transaction()
@@ -69,6 +71,10 @@ class OffscreenChange:
 
     def preview(self) -> dict[str, bytes]:
         return {} if self.already_applied else self._transaction().preview()
+
+    @property
+    def schedule_review(self):
+        return scheduled.review_token(self._expected, self._schedule_proof)
 
     def commit(self, approvals: Mapping[str, str] | None = None) -> OffscreenView:
         library = self.library
@@ -81,6 +87,8 @@ class OffscreenChange:
                 return view
             if self.already_applied:
                 raise OffscreenError("history_changed", "operation no longer belongs to the retained history")
+            if view._schedule_proof != self._schedule_proof:
+                raise OffscreenError("scheduled_events_changed", "The approved event schedule changed after review.")
             self._transaction().commit(library.handle, approvals=approvals)
             return library.read(self.scope)
 
@@ -104,13 +112,13 @@ class OffscreenLibrary:
         record = stored.record
         scope_from_payload(scope, record.schema, record.payload)
         try:
-            calendar = (None if CALENDAR_KEY not in record.payload
-                        else calendar_from_payload(scope.campaign_id, record.payload[CALENDAR_KEY]))
+            schedule = scheduled.read(self.store, record)
         except CalendarError as error:
             raise OffscreenError("calendar_mismatch", f"the campaign calendar is unreadable ({error.reason})") from None
+        calendar = schedule.state
         state = (None if OFFSCREEN_KEY not in record.payload
                  else state_from_payload(scope.campaign_id, record.payload[OFFSCREEN_KEY], calendar))
-        view = OffscreenView(scope, calendar, state, pending_skips(state, calendar), stored.etag)
+        view = OffscreenView(scope, calendar, state, pending_skips(state, calendar), stored.etag, schedule.proof)
         return view, record
 
     def read(self, scope: ScopeRef) -> OffscreenView:
@@ -146,7 +154,7 @@ class OffscreenLibrary:
         payload = thaw(record.payload)
         payload[OFFSCREEN_KEY] = state_to_payload(state)
         envelope = ScopeRecord(view.scope, record.schema, payload, owner=record.owner, extra=record.extra)
-        change = OffscreenChange(self, view.scope, receipt, False, envelope, view.etag)
+        change = OffscreenChange(self, view.scope, receipt, False, envelope, view.etag, view._schedule_proof)
         # Preview enforces native size limits now. Never prune a receipt to fit: a forgotten skip id
         # would let a retry flag the same steps twice.
         change.preview()

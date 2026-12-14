@@ -10,6 +10,7 @@
 // span is the exact number of days and hours given. Where every Wave 9 slice is on screen is listed at the end.
 
 import { campaignName, chatName, count } from "../campaign/logic.js";
+import { eventPanel } from "./imported-events.js";
 import {
   activityStatus, at, commitmentLines, coverageRows, deadlineState, downtimeLines, names, newOperationId, offscreenLines,
   outcomeText, parseTime, raceText, recordId, recordable, spanMinutes, spanText, statusText, who,
@@ -67,8 +68,11 @@ export async function mount(root, ctx) {
     return;
   }
   const board = el("div", { class: "time-board" });
+  if (ctx.has?.("time.imported_events")) cards.append(eventPanel(ctx, campaign));
   cards.append(board, coverage);
-  await Promise.all([showBoard(board, ctx, { campaign, chat }), showCoverage(coverage, ctx, { campaign, chat, audience })]);
+  await Promise.all([showBoard(board, ctx, { campaign, chat }).catch(error => {
+    if (error?.reason !== "left") board.replaceChildren(ui.errorBox(error));
+  }), showCoverage(coverage, ctx, { campaign, chat, audience })]);
 }
 
 function card(ui, title, ...children) {
@@ -214,7 +218,9 @@ async function showBoard(slot, ctx, { campaign, chat }) {
     // a decision is made only under the controls it was reviewed under
     const controlled = reviewed.plan.reviewed_controls ? { reviewed_controls: reviewed.plan.reviewed_controls } : {};
     try {
-      const answer = await ctx.api("time." + reviewed.domain + "_commit", { ...reviewed.args, ...controlled, ...extra });
+      const answer = await ctx.api("time." + reviewed.domain + "_commit", {
+        ...reviewed.args, ...controlled, ...extra, schedule_review: reviewed.plan.schedule_review,
+      });
       if (reviewed.context.clear) reviewed.context.clear();
       if (reviewed.context.form) forget(reviewed.context.form);
       review = null;

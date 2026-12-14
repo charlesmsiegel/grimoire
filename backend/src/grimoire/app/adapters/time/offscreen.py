@@ -301,13 +301,15 @@ def _answer(ctx: AdapterContext, scope, kind, change, decision, names) -> dict: 
 def plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """What adopting the plan, or applying the skip, would do; nothing is written."""
     scope, kind, change, decision, names = _planned(ctx, args)
-    return {"plan": {**_answer(ctx, scope, kind, change, decision, names), "files": sorted(change.preview())},
+    return {"plan": {**_answer(ctx, scope, kind, change, decision, names), **common.schedule_review(change),
+                     "files": sorted(change.preview())},
             "etag": library(ctx).read(scope).etag}
 
 
 def commit(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """The adoption or skip reviewed with ``offscreen_plan``, built again as reviewed and committed once."""
     scope, kind, change, decision, names = _planned(ctx, args)
+    common.schedule_review(change, args)
     change.commit()
     return {"done": _answer(ctx, scope, kind, change, decision, names)}
 

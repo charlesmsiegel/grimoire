@@ -53,11 +53,12 @@ TRACKER_KEY = re.compile(r"(?:p-[0-9a-f]{32}|r-[0-9a-f]{32}-[0-9a-f]{32})")
 RELATIONSHIP_FILES = {"relationships.json": "relationship_standing",
                       "relationship_history.json": "relationship_history"}
 CAMPAIGN_FACTS = "campaign_facts"
+CAMPAIGN_EVENTS = "scheduled_campaign_events"
 #: Campaign-local state the first importer does not carry (V1 overlay docstring).
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
     "climate.json", "changes.json",
     "sheet_baselines.json", "proposals.json", "plot.json",
-    "commitments.json", "events.json",
+    "commitments.json",
     "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json",
     "weather.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
     "commits.json", "provenance.json", "played.json", "attempts.json", "replay.json",
@@ -173,6 +174,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return Layout(HASHED, TRACKER_FIELD_LAYER, scope)
         if campaign and name.casefold() in CAMPAIGN_CLOCK_FILES:
             return _interpreted(CAMPAIGN_CLOCK_FILES[name.casefold()], **scope)
+        if campaign and name.casefold() == "events.json":
+            return _interpreted(CAMPAIGN_EVENTS, **scope)
         if campaign and name in CAMPAIGN_UNSUPPORTED_FILES:
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:

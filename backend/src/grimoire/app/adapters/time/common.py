@@ -79,6 +79,13 @@ def guarded(handler: Handler) -> Handler:
     return run
 
 
+def schedule_review(change, args=None, *, strict=False):
+    token = change.schedule_review
+    if args is not None and (strict or token is not None) and args.get("schedule_review") != token:
+        raise ApiRefused("changed", "The approved scheduled events changed. Review this change again.")
+    return {"schedule_review": token} if token is not None else {}
+
+
 # -- request fields ---------------------------------------------------------------------------------------------
 def director(args: Mapping[str, object], what: str = "time and commitments") -> None:
     audience = parse.field(args, "audience", str, required=False, default="table")

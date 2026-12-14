@@ -391,7 +391,8 @@ def _answer(ctx: AdapterContext, scope, operation, change, keys, names: common.N
 def plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """What the offer, step or void would record; nothing is written."""
     scope, operation, change, keys, names, extra = _planned(ctx, args)
-    return {"plan": {**_answer(ctx, scope, operation, change, keys, names, extra), "files": sorted(change.preview())},
+    return {"plan": {**_answer(ctx, scope, operation, change, keys, names, extra), **common.schedule_review(change),
+                     "files": sorted(change.preview())},
             "etag": library(ctx).read(scope, requested_by=DIRECTOR).etag}
 
 
@@ -403,6 +404,7 @@ def commit(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     decision is committed only with the controls it was reviewed under (``reviewed_controls``, as the plan answered
     them), and a key given for a step that no longer rests on it is refused, both as ``changed``."""
     scope, operation, change, keys, names, extra = _planned(ctx, args)
+    common.schedule_review(change, args)
     if not change.already_applied:
         op = change.operation
         if type(op) is Transition and op.status in DECISIONS:

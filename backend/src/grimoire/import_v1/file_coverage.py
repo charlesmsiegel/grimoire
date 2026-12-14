@@ -6,7 +6,7 @@ from collections.abc import Mapping
 
 from grimoire.core.identity import ChatRef, InstanceRef, LegacyId, SourceRef
 from grimoire.history_original import read_original
-from grimoire.migrate_v1._layout import effective_file_spelling
+from grimoire.migrate_v1._layout import CAMPAIGN_EVENTS, effective_file_spelling
 from grimoire.recovered_history import page_set_gap, verified_page
 from grimoire.store import StoreError, StoredDefinition
 from grimoire.textapi.errors import ApiRefused
@@ -78,7 +78,7 @@ def _relationship_uses(legacy, family, source):
 def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=()):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT
-    from ._instruction_sources import clock_file_spelling
+    from ._instruction_sources import EVENT_FILE, literal_file_spelling
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
     from .tracker_layer_input import _lookup
@@ -111,6 +111,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                                            "tracker_layer_conflict", "tracker_layer_scope_unverified"}}
     clocks = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] in CAMPAIGN_CLOCK_FILES.values()}
     tracker_files = {path: row for row in mapping.get("tracker_history", ()) for path in row["inputs"]}
+    schedules = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == EVENT_FILE}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -144,6 +145,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         journal = (parts[0] == "campaigns" and len(parts) == 3 and parts[1] in selected_campaigns
                    and parts[2].casefold() == "journal.json")
         is_facts = entry["family"] == CAMPAIGN_FACTS and parts[1] in selected_campaigns
+        scheduled_events = entry["family"] == CAMPAIGN_EVENTS and parts[1] in selected_campaigns
         state = _play_state(parts, selected_campaigns)
         group_state = entry["family"] == "campaign_group_state" and parts[1] in selected_campaigns
         is_knowledge = entry["family"] == "campaign_knowledge" and parts[1] in selected_campaigns
@@ -157,8 +159,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                         or parts[1] in full_owners.get(parts[0], ())))
         is_clock = entry["family"] in CAMPAIGN_CLOCK_FILES.values() and parts[1] in selected_campaigns
         tracker_history = entry["family"] in (TRACKER_INDEX, TRACKER_SNAPSHOT) and parts[1] in selected_campaigns
-        if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle
-                or relationship or is_clock or is_facts or is_quick_replies or tracker or tracker_history):
+        if not (is_scene or is_authored or journal or scheduled_events or state or group_state or is_knowledge
+                or imported_chronicle or relationship or is_clock or is_facts or is_quick_replies or tracker or tracker_history):
             continue
         row = {"sha256": entry["sha256"], "uses": []}
         before = previous.get(path)
@@ -303,7 +305,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                 continue
             row["uses"] = _tracker_uses(legacy, available, retained, original_problem, layer_problem)
         elif is_clock:
-            if not clock_file_spelling(path, entry, entries):
+            if not literal_file_spelling(path, entry, entries):
                 row["uses"].append({"operation": "read_clock_history", "status": "excluded",
                                     "reason": "filename_not_effective"})
                 reviewed[path] = row
@@ -348,6 +350,30 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                 {"operation": "use_tracker_history_in_play", "status": "pending", "reason": "tracker_snapshot_audiences_pending"},
                 {"operation": "run_tracker_updates", "status": "pending", "reason": "tracker_updates_pending"},
             ]
+        elif scheduled_events:
+            source = schedules.get(path)
+            if not literal_file_spelling(path, entry, entries):
+                row["uses"].append({"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"})
+            elif source is None:
+                if before and before["sha256"] == row["sha256"]:
+                    continue
+                row["uses"].append({"operation": "read_scheduled_event_original", "status": "pending",
+                                    "reason": "scheduled_event_source_unavailable"})
+            else:
+                locate = {"scope": source["scope"], "family": source["family"], "legacy_id": legacy}
+                row["uses"].append({"operation": "read_scheduled_event_original", "status": "planned", **locate})
+                if source["family"] == EVENT_FILE:
+                    edition = source.get("native_scheduled_events")
+                    for operation in ("read_scheduled_events", "advance_scheduled_events", "director_today", "director_upcoming"):
+                        use = {"operation": operation, "status": "planned" if edition else "pending", **locate}
+                        if edition:
+                            use["edition"] = edition
+                        else:
+                            use["reason"] = "scheduled_event_edition_unavailable"
+                        row["uses"].append(use)
+                    for operation in ("create_scheduled_event", "delete_scheduled_event", "unfire_scheduled_event",
+                                      "observe_scene_date_for_event", "rewind_scheduled_events"):
+                        row["uses"].append({"operation": operation, "status": "pending", "reason": "scheduled_event_operation_pending"})
         reviewed[path] = row
     return reviewed
 
@@ -553,6 +579,12 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
         elif use["operation"] in ("read_tracker_history", "read_tracker_history_original"):
             from .tracker_history_view import coverage
             return coverage(store, owner, archive, key, digest, use)
+        elif use["operation"] in ("read_scheduled_event_original", "read_scheduled_events", "advance_scheduled_events",
+                                  "director_today", "director_upcoming"):
+            from grimoire.core.identity import ScopeRef
+            from .scheduled_event_view import coverage
+
+            return coverage(store, owner, ScopeRef.parse(use["scope"]), archive, key, digest, use)
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 
