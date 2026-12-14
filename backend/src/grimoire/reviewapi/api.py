@@ -962,7 +962,11 @@ def _selection(value: object, manifest: Mapping) -> Selection:
     standalone = value.get("standalone", False)
     if type(standalone) is not bool:
         raise ReviewRefused("invalid_field", "selection.standalone must be a boolean")
-    return Selection(dict(worlds), dict(campaigns), frozenset(skip), standalone=standalone)
+    try:
+        return Selection(dict(worlds), dict(campaigns), frozenset(skip), standalone=standalone,
+                         replay_bindings=value.get("replay_bindings", ()))
+    except V1Refused as error:
+        raise _refused(error) from None
 
 
 def _authored_report(records: list, omissions: list) -> dict:
@@ -1012,6 +1016,7 @@ def _v1_review_view(review: Mapping) -> dict:
             "outcomes": bounded([{"path": path, "outcome": outcome} for path, outcome in outcomes.items()], MAX_ROWS),
             "mapping": {key: bounded(list(rows), MAX_ROWS) for key, rows in review.get("mapping", {}).items()},
             "knowledge_sources": bounded(list(review.get("knowledge_sources", ())), MAX_ROWS),
+            "replay_candidates": bounded(list(review.get("replay_candidates", ())), MAX_ROWS),
             "unresolved": bounded(list(review.get("unresolved", [])), MAX_ROWS),
             **_authored_report(list(review.get("mapping", {}).get("records", [])), list(review.get("not_imported", []))),
             "skipped": review.get("skipped", []), "flags": bounded(list(review.get("flags", [])), MAX_ROWS),

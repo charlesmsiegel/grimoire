@@ -78,7 +78,7 @@ def _relationship_uses(legacy, family, source):
 def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=()):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT
-    from ._instruction_sources import EVENT_FILE, literal_file_spelling
+    from ._instruction_sources import EVENT_FILE, literal_file_spelling, replay_candidates
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
     from .tracker_layer_input import _lookup
@@ -94,7 +94,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
               for row in mapping.get("actors", ()) if "v1_ref" in row}
     knowledge = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == "history_knowledge"}
     history_files = {row["path"]: row for row in mapping.get("instruction_sources", ())
-                     if row["family"] in ("chronicle_source", "search_timeline_source", "commitments_source")}
+                     if row["family"] in ("chronicle_source", "search_timeline_source", "commitments_source", "replay_source")}
     journals = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == JOURNAL}
     relationships = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] in FILES.values()}
     facts = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == CAMPAIGN_FACTS}
@@ -127,6 +127,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     for path in entries:
         names[path.casefold()].append(path)
     seen = {entry["path"] for entry in manifest["entries"] if entry["kind"] == "file"}
+    replay_entries = {entry["path"]: entry for entry in manifest["entries"] if entry["family"] == "campaign_replay"}
+    replays = {campaign: replay_candidates(replay_entries, campaign) for campaign in selected_campaigns}
     reviewed = {}
     for path, evidence in previous.items():
         family, _, remainder = path.partition("/")
@@ -158,10 +160,11 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                    and (path in trackers or path in exact_trackers or legacy in original_problems or legacy in layer_problems
                         or parts[1] in full_owners.get(parts[0], ())))
         is_clock = entry["family"] in CAMPAIGN_CLOCK_FILES.values() and parts[1] in selected_campaigns
+        replay = entry["family"] == "campaign_replay" and parts[1] in selected_campaigns
         tracker_history = entry["family"] in (TRACKER_INDEX, TRACKER_SNAPSHOT) and parts[1] in selected_campaigns
         commitments = entry["family"] == "campaign_commitments" and parts[1] in selected_campaigns
         if not (is_scene or is_authored or journal or scheduled_events or state or group_state or is_knowledge
-                or commitments or imported_chronicle or relationship or is_clock or is_facts or is_quick_replies or tracker or tracker_history):
+                or commitments or imported_chronicle or relationship or is_clock or is_facts or is_quick_replies or tracker or tracker_history or replay):
             continue
         row = {"sha256": entry["sha256"], "uses": []}
         before = previous.get(path)
@@ -233,6 +236,27 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                                                  "absorb_commitments", "adopt_commitment", "undo_commitment"))
             row["uses"].extend({"operation": operation, "status": "pending", "reason": "commitment_scene_lifetime_unverified"}
                                for operation in ("link_commitment_scene", "date_commitment_beats"))
+        elif replay:
+            if path not in replays[parts[1]]:
+                row["uses"].append({"operation": "read_replay_original", "status": "excluded",
+                                    "reason": "filename_not_effective"})
+                reviewed[path] = row
+                continue
+            source = history_files.get(path)
+            if not source and before and before["sha256"] == row["sha256"]:
+                continue
+            for operation, flag in (("read_replay_original", None), ("open_imported_replay", "native_replay"),
+                                    ("use_replay_prefix", "replay_binding")):
+                blocked = source.get("replay_projection_problem") if source and flag == "replay_binding" else None
+                if source and not blocked and (flag is None or source.get(flag)):
+                    row["uses"].append({"operation": operation, "status": "planned", "scope": source["scope"],
+                                        "legacy_id": legacy, "edition": source.get("native_replay")})
+                else:
+                    row["uses"].append({"operation": operation, "status": "pending",
+                                        "reason": blocked or ("replay_source_unavailable" if not source else "replay_review_needed")})
+            row["uses"] += [{"operation": operation, "status": "pending", "reason": "replay_consumer_pending"}
+                            for operation in ("restore_replay", "resume_replay_generation", "accept_replay",
+                                              "transfer_replay_proposals", "validate_replay_rolls", "replay_effects")]
         elif imported_chronicle:
             source = history_files.get(path)
             if source is None:
@@ -426,6 +450,8 @@ def _tracker_uses(legacy, available, retained, original_problem, layer_problem):
 
 
 def _check_history(store, path, digest, use, archive, owner):
+    from .replay_safety import original_requires_director, visibility
+
     chat = ChatRef.parse(use["chat"])
     found = find_history(store, chat)
     if found is None:
@@ -436,8 +462,16 @@ def _check_history(store, path, digest, use, archive, owner):
             or str(history.source.original_ref(chat)) != use["original"]):
         raise ValueError("The imported scene does not match this file")
     if use["operation"] == "read_original":
-        read_original(store, chat, history.source, owner)
+        if original_requires_director(store, stored, history):
+            from .replay_archive import verify_scene_original
+
+            verify_scene_original(store, chat, history.source, owner)
+        else:
+            read_original(store, chat, history.source, owner)
         return
+
+    if visibility(store, stored, history).accepted is not None:
+        raise ValueError("Only the approved replay prefix is eligible for ordinary history")
     if history.status in {"transcript_unrepresentable", "scene_played_or_referenced", "scene_edited_in_v2",
                           "scene_transcript_changed", "scene_page_provenance_unverified", "scene_state_unreadable"}:
         raise ValueError("The scene has no verified native transcript")
@@ -539,6 +573,33 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                         editable_in_edition(store, coords, owner, identity, picked, member)
                         for identity, member in members.items()):
                     raise ValueError("The selected edition has no editable current commitment")
+        elif use["operation"] in ("read_replay_original", "open_imported_replay", "use_replay_prefix"):
+            from grimoire.core.identity import ScopeRef
+            from .replay_archive import review_view, verify_edition, verify_original
+            from .replay_safety import visibility
+
+            scope = ScopeRef.parse(use["scope"])
+            if use["operation"] == "read_replay_original":
+                source = verify_original(store, scope.campaign_id, owner, key, digest)
+                if source.archive != archive:
+                    raise ValueError("The original replay belongs to a different V1 archive.")
+                return
+            if use["operation"] == "open_imported_replay":
+                file = verify_edition(store, scope.campaign_id, owner, use["edition"])
+                if (file["path"], file["sha256"]) != (key, digest):
+                    raise ValueError("The reviewed replay edition belongs to a different file.")
+                return
+            opened = review_view(store, scope.campaign_id, owner, edition=use["edition"])
+            if not opened["available"] or opened["file"]["sha256"] != digest or opened["file"]["path"] != key:
+                raise ValueError("The reviewed replay edition is unavailable")
+            if use["operation"] == "use_replay_prefix":
+                binding = opened["binding"]
+                if not binding:
+                    raise ValueError("The replay no longer has a verified scene assignment")
+                history, current = find_history(store, ChatRef.parse(binding["chat"]))
+                visible = visibility(store, current, history)
+                if not visible.qualified or visible.projection_problem or visible.accepted != opened["counts"]["mark"]:
+                    raise ValueError("The accepted replay prefix could not be verified")
         elif use["operation"] == "inspect_knowledge":
             from grimoire.core.identity import ScopeRef
             from .history_knowledge import campaign_ledger

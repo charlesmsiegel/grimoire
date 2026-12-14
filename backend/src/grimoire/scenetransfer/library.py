@@ -40,6 +40,7 @@ from grimoire.effective import chat_snapshot
 from grimoire.import_v1.history_knowledge import guard_basis, scoped_policy
 from grimoire.play.historical_pages import history_record
 from grimoire.play.history import history_pages, imported_cast, imported_voices
+from grimoire.import_v1.replay_safety import dispatch_basis as replay_basis
 from grimoire.scenestore import SceneLibrary
 from grimoire.store import InvalidEnvelope, LibraryStore, RecordNotFound, ScopeRecord, StaleWrite, StoreError
 from grimoire.store.jsonfmt import render
@@ -450,13 +451,17 @@ class SceneTransfer:
         turns = self._scenes.turns(origin)
         played = tuple(sorted((stored.record.turn_id, stored.etag) for stored in (*turns.turns, *turns.set_aside)))
         problems = (tuple(str(problem) for problem in found.problems), turns.problems, turns.conflicted)
-        return chat, pages, played, problems, guard_basis(self.store, origin)
+        return chat, pages, played, problems, guard_basis(self.store, origin), replay_basis(self.store, origin)
 
 
 # -- helpers -------------------------------------------------------------------------------------
 
 def _visibility_blocks_copy(store, record, chat):
+    from grimoire.import_v1.replay_safety import visibility
+
     history = history_record(record, chat)
+    if visibility(store, store.read(chat), history).accepted is not None:
+        return True
     if history is None:
         return False
     policy = scoped_policy(store, record, history)

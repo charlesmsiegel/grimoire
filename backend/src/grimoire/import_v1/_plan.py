@@ -195,7 +195,8 @@ def _report_of(fields: Mapping) -> dict:
     """The newest run's report from its receipt payload: each ``REPORT_KEYS`` list, and when it was applied."""
     report: dict = {"run": fields.get("run")}
     for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope",
-                "reference_evidence", "scene_identities", "scene_mechanics", "group_activation"):
+                "reference_evidence", "scene_identities", "scene_mechanics", "group_activation",
+                "replay_scope_attestations"):
         if key in fields:
             report[key] = thaw(fields[key])
     selection = fields.get("selection", {})
@@ -317,6 +318,10 @@ class ImportPlan:
     tracker_history_heads: dict[str, tuple[str | None, tuple[str, ...]]] = field(default_factory=dict)
     tracker_history_guard: Callable[[], object] | None = None
     commitment_watch: dict[str, str | None] = field(default_factory=dict)
+    replay_watch: dict[str, str | None] = field(default_factory=dict)
+    replay_candidates: list[dict] = field(default_factory=list)
+    replay_bound: set[str] = field(default_factory=set)
+    replay_scope_attestations: dict[str, str] = field(default_factory=dict)
     chronicle_admission_etags: dict[str, str] = field(default_factory=dict)
     chronicle_mapping: list[dict] = field(default_factory=list)
     quick_reply_heads: set[str] = field(default_factory=set)
@@ -456,6 +461,7 @@ class ImportPlan:
         from ._tracker_layers_publish import publish_tracker_layers
         from ._tracker_history_publish import publish as publish_tracker_history
         from ._commitment_publish import publish_commitments
+        from ._replay_publish import publish_replay
         publish_files(self, admitted)
         publish_quick_replies(self, mapper, admitted)
         for campaign, taken in admitted.values():
@@ -471,6 +477,9 @@ class ImportPlan:
             publish_tracker_history(self, mapper, campaign)
             publish_events(self, mapper, campaign)
             publish_commitments(self, mapper, campaign)
+            publish_replay(self, mapper, campaign)
+        if any(row["campaign"] not in self.replay_bound for row in mapper.sel.replay_bindings):
+            raise ImportRefused("The selected replay did not qualify for an assignment.", "stale_replay_binding")
 
         publish_tracker_layers(self, mapper, admitted)
         stage_sources = self.plan_stages(mapper, admitted, cast)
@@ -1468,6 +1477,7 @@ class ImportPlan:
             "selection": self.selection.describe(), "writes": writes, "outcomes": outcomes,
             "mapping": self._mapping(), "unresolved": self.desired.unresolved + self.unresolved,
             "knowledge_sources": self.knowledge_sources,
+            "replay_candidates": self.replay_candidates,
             "not_imported": self.desired.not_imported, "skipped": sorted(self.desired.skipped),
             "flags": self.desired.flags, "manifest_unresolved": list(manifest.get("unresolved", ())),
             "losses": [pending_consumers(loss) for loss in manifest.get("losses", ())],
@@ -1506,6 +1516,11 @@ class ImportPlan:
         if reviewed_files:
             self._review["file_coverage"] = reviewed_files
         coverage_changed |= reviewed_files != prior_files
+        prior_replay_scopes = self.receipts.report.get("replay_scope_attestations", {})
+        replay_scopes = {**prior_replay_scopes, **self.replay_scope_attestations}
+        if replay_scopes:
+            self._review["replay_scope_attestations"] = replay_scopes
+            coverage_changed |= replay_scopes != prior_replay_scopes
         previous_mechanics = self.receipts.report.get("scene_mechanics", {})
         scene_mechanics = dict(previous_mechanics)
         for campaign in self.desired.campaigns:
@@ -1752,6 +1767,13 @@ class ImportPlan:
                     raw = store.read_exact(path)
                     if held(store, path) or (etag(raw) if raw is not None else None) != expected:
                         raise StaleWrite([(path, "The commitment revision changed or was held during review.")])
+            if self.replay_watch:
+                from .chronicle_view import held
+
+                for path, expected in sorted(self.replay_watch.items()):
+                    value = store.read_exact(path)
+                    if held(store, path) or (etag(value) if value is not None else None) != expected:
+                        raise StaleWrite([(path, "Replay evidence changed or gained a held revision during review.")])
             for path, expected in self.chronicle_admission_etags.items():
                 current = store.read_exact(path)
                 if current is None or etag(current) != expected:

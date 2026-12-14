@@ -7,8 +7,9 @@ previous_state_and_history=afca6660803f0c3d9b32f1f3491313fa1362bfc1
 previous_tracker=b8c2db88ce5cd8c9a96282a1b38d6c13e572c1d8
 previous_scheduled_calendar=91be0d6b5bf4020b1d9ea6fe1ba92b24a52ca95e
 previous_group_editor=84719f55dd21c8ee2f1ed891df0b34a2e9354297
+previous_replay=4ea35c4e977ee75fe165c33d072f8bc74426573b
 previous_tracker_history=42525e8004d18450e9f443ec56e7510fcf5ec9a9
-for revision in "$release" "$previous" "$previous_state_and_history" "$previous_tracker" "$previous_group_editor" "$previous_tracker_history" "$previous_scheduled_calendar"; do
+for revision in "$release" "$previous" "$previous_state_and_history" "$previous_tracker" "$previous_group_editor" "$previous_tracker_history" "$previous_replay" "$previous_scheduled_calendar"; do
   if ! git cat-file -e "$revision^{commit}"; then
     git fetch --no-tags --depth=1 origin "$revision"
   fi
@@ -46,7 +47,8 @@ python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_v1_chronicle_release.py backend/tests/test_v1_scheduled_events.py \
   backend/tests/test_v1_quick_reply_release.py \
   backend/tests/test_v1_group_state_play.py \
-  backend/tests/test_v1_commitment_release.py
+  backend/tests/test_v1_commitment_release.py \
+  backend/tests/test_v1_replay_release.py
 python - "$scratch/comparisons.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
@@ -57,7 +59,15 @@ required.update({"test_v1_group_state_release", "test_v1_group_state_browser"})
 required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge_browser",
                  "test_variant_reader_compatibility", "test_v1_chronicle_release", "test_v1_journal_transfer",
                  "test_v1_relationship_standing", "test_v1_campaign_facts",
-                 "test_v1_quick_reply_release", "test_v1_campaign_clock", "test_v1_group_state_play", "test_v1_tracker_layers", "test_v1_tracker_history", "test_import_v1_stage_art", "test_v1_scheduled_events", "test_v1_commitment_release"})
+                 "test_v1_quick_reply_release",
+                 "test_v1_campaign_clock",
+                 "test_v1_group_state_play",
+                 "test_v1_tracker_layers",
+                 "test_v1_tracker_history",
+                 "test_import_v1_stage_art",
+                 "test_v1_scheduled_events",
+                 "test_v1_commitment_release",
+                 "test_v1_replay_release"})
 required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_variants",
                   "test_tracker_history_upgrades_exact_predecessor_writer_and_reader",
                   "test_tracker_upgrade_uses_a_receipt_from_the_actual_previous_v2_importer",
@@ -83,7 +93,46 @@ required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_va
                   "test_imported_commitment_scope_and_private_rows_share_one_read_during_sync",
                   "test_general_sources_cannot_bypass_commitment_history_scope[fixture]",
                   "test_general_sources_cannot_bypass_commitment_history_scope[cmt]",
-                  "test_commitment_edits_and_reimport_keep_the_native_source_title"}
+                  "test_commitment_edits_and_reimport_keep_the_native_source_title",
+                  "test_first_replay_assignment_requires_tagged_generation_boundary[forged]",
+                  "test_first_replay_assignment_requires_tagged_generation_boundary[multipart]",
+                  "test_first_replay_assignment_requires_tagged_generation_boundary[splits_group]",
+                  "test_first_replay_assignment_requires_tagged_generation_boundary[untracked]",
+                  "test_first_replay_assignment_requires_tagged_generation_boundary[cut_through]",
+                  "test_first_replay_assignment_requires_tagged_generation_boundary[waiting_player_post]",
+                  "test_replay_split_response_uses_only_exact_active_approved_parts[accepted]",
+                  "test_replay_split_response_uses_only_exact_active_approved_parts[earlier-different-part]",
+                  "test_replay_split_response_uses_only_exact_active_approved_parts[gap]",
+                  "test_replay_split_response_uses_only_exact_active_approved_parts[forged-group-tail]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[resolved]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[declined]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[declined-no-origin]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[no-intro-declined]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[no-intro-resolved]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[no-intro-fake-roll]",
+                  "test_waiting_response_originals_require_director_in_the_affected_campaign",
+                  "test_empty_replay_scope_can_be_reapproved_when_a_deleted_scene_returns",
+                  "test_returning_scene_after_replay_cancellation_holds_waiting_history[current]",
+                  "test_returning_scene_after_replay_cancellation_holds_waiting_history[previous]",
+                  "test_outside_replay_scene_requires_evidence_for_each_observed_queue[direct]",
+                  "test_outside_replay_scene_requires_evidence_for_each_observed_queue[unreadable]",
+                  "test_outside_replay_scene_requires_evidence_for_each_observed_queue[unlinked]",
+                  "test_outside_replay_scene_requires_evidence_for_each_observed_queue[skipped]",
+                  "test_a_late_paired_receipt_hold_refuses_outside_replay_reapproval",
+                  "test_paired_unreadable_queue_refuses_prepared_outside_request",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[roll-tier]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[duplicated-roll]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[fake-slot]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[wrong-origin]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[nonplayer-origin]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[nonexistent-origin]",
+                  "test_replay_uses_the_actual_tagged_proposal_continuation_prefix[forged-roll-role]",
+                  "test_paired_split_response_approval_hold_refuses_the_prepared_request[initial]",
+                  "test_paired_split_response_approval_hold_refuses_the_prepared_request[retry]",
+                  "test_paired_split_response_approval_hold_refuses_the_prepared_request[fallback]",
+                  "test_paired_split_response_approval_hold_refuses_the_prepared_request[initial-proposal]",
+                  "test_paired_split_response_approval_hold_refuses_the_prepared_request[initial-roll]",
+                  "test_cold_replay_reader_withholds_legacy_approval_without_grouped_evidence"}
 executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
 skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
 passed = {case.attrib["name"] for case in cases if all(case.find(tag) is None for tag in ("failure", "error", "skipped"))}

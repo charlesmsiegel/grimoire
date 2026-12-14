@@ -10,6 +10,7 @@ from dataclasses import replace
 from grimoire import history_directions as directions
 from grimoire.chats import CHAT_SCHEMA
 from grimoire.core.identity import LegacyId, TranscriptRef
+from grimoire.import_v1.replay_safety import original_requires_director, refusal as refuse_replay, visibility as replay_visibility
 from grimoire.play.historical_pages import history_record
 from grimoire.recovered_history import (
     RECOVERED_CHAT_SCHEMA, HistorySource, RecoveredChat, history_page_from_payload,
@@ -75,9 +76,10 @@ def _reconciled(store, record):
     return None
 
 
-def summary(history, etag, *, playable=False):
-    return {"status": history.status, "pages": history.page_count, "etag": etag, "path": history.source.path,
+def summary(store, history, current, *, playable=False):
+    return {"status": history.status, "pages": history.page_count, "etag": current.etag, "path": history.source.path,
             "sha256": history.source.sha256, "size": history.source.size, "future_reviewed": history.future is not None, "playable": playable,
+            "original_requires_director": original_requires_director(store, current, history),
             "cast": [{"ref": entry.ref, "role": entry.role, "version": entry.version,
                       "availability": entry.availability} for entry in history.appearances]}
 
@@ -97,13 +99,13 @@ def presented_history(store, history, current, read_turns):
     return history, None
 
 
-def pending_scene(history, etag, problem=None):
+def pending_scene(store, history, current, problem=None):
     problems = [problem] if problem else []
     return {"chat": str(history.ref), "label": history.label, "scope": {"campaign": history.ref.campaign_id},
             "launch": None, "persona": None, "cast": [], "history": [], "turns": [], "drafts": [], "set_aside": [],
             "fork": None, "problems": [{"code": history.status, "detail": ""}, *problems],
             "state": {"waiting": "history", "seated": False, "open_turn": None, "keepable": [], "unscreened": [],
-                      "conflicted_turns": [], "conflicts": []}, "recovered_history": summary(history, etag)}
+                      "conflicted_turns": [], "conflicts": []}, "recovered_history": summary(store, history, current)}
 
 
 def _required(api, args):
@@ -208,12 +210,17 @@ def page(api, args):
         raise ApiRefused("invalid_field", "Choose whether to reveal stage directions.")
     with api.store.read_pass():
         history, number, block, etag = _page(api, args)
+        current = api.store.read(history.ref)
+        replay = replay_visibility(api.store, current, history)
+        if replay.accepted == 0 or replay.projection_problem:
+            return {"page": number, "pages": history.page_count, "etag": current.etag, "posts": [],
+                    "replay_review_required": not replay.qualified or replay.projection_problem is not None,
+                    "replay_projection_reason": replay.projection_problem}
         posts = []
         manifest = None
         view, visuals, pictures = None, {}, None
         page_stages = stage_lookup(api.store, history, api.owner)
-        current = api.store.read(history.ref)
-        if has_response_projection(current.record):
+        if replay.accepted is None and has_response_projection(current.record):
             groups, selected = selected_rows(api.store, history, current, api.owner)
             span = {p.ordinal: p for p in block.posts}
             for ordinal, part in enumerate(selected):
@@ -248,6 +255,8 @@ def page(api, args):
                 posts.append(row)
             return {"page": number, "pages": history.page_count, "etag": current.etag, "posts": posts}
         for p in block.posts:
+            if not replay.permits(p.ordinal):
+                continue
             if (p.kind == "note" and not show_notes) or (p.kind == "comment" and not p.text.strip()):
                 continue
             row = {"ordinal": p.ordinal, "original_id": p.original_id, "role": p.role, "kind": p.kind,
@@ -277,6 +286,7 @@ def edit_direction(api, args):
         raise ApiRefused("invalid_field", "Choose a stage direction and enter its text.")
     with api.store.read_pass():
         history, _, block, _ = _page(api, args)
+        refuse_replay(api.store, api.store.read(history.ref), history)
         post = next((p for p in block.posts if p.ordinal == ordinal and p.kind == "note"), None)
         if post is None:
             raise ApiRefused("invalid_field", "The selected historical post is not a stage direction.")
@@ -300,14 +310,19 @@ def edit_direction(api, args):
 
 def original(api, args):
     from grimoire.history_original import original_page
+    from grimoire.import_v1.replay_archive import scene_original_page
 
     with api.store.read_pass():
-        chat, history, _ = _required(api, args)
+        chat, history, current = _required(api, args)
+        protected = original_requires_director(api.store, current, history)
+        if args.get("audience") != "director" and protected:
+            raise ApiRefused("original_requires_director", "Open the Director history to download this scene's original Markdown.")
         number = args.get("page", 1)
         if type(number) is not int or number < 1:
             raise ApiRefused("invalid_field", "Choose a positive original-file page.")
         try:
-            data, count = original_page(api.store, chat, history.source, api.owner, number)
+            read_page = scene_original_page if protected else original_page
+            data, count = read_page(api.store, chat, history.source, api.owner, number)
         except (ValueError, StoreError) as error:
             raise ApiRefused("original_unavailable", "The original Markdown file could not be verified.") from error
         return {"page": number, "pages": count, "size": history.source.size, "sha256": history.source.sha256,
@@ -323,6 +338,7 @@ def edit_stage(api, args):
         if type(ordinal) is not int or ordinal < 0 or args.get("source") != history.source.sha256:
             raise ApiRefused("invalid_field", "Choose an existing post in this scene revision.")
         current = api.store.read(history.ref)
+        refuse_replay(api.store, current, history)
         if has_response_projection(current.record):
             if args.get("selection") != current.etag:
                 raise ApiRefused("changed", "The selected response changed. Reopen the post before editing.")

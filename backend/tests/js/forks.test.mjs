@@ -47,6 +47,7 @@ function mounted(answers, { campaign = "c1", drafts = new Map(), notes = [] } = 
   const ctx = {
     ui, path: [campaign], query: new URLSearchParams({ audience: "director" }),
     href: (route, segments = []) => "#/" + [route, ...segments.map(encodeURIComponent)].join("/"),
+    has: (op) => Object.hasOwn(answers, op.replace("forks.", "")),
     registered: () => false, setTitle() {}, setCrumb() {}, styles() {}, layout() {}, navigate() {},
     notify: (text) => notes.push(text),
     draft: (key) => ({ key, get: () => drafts.get(key), set: (text) => drafts.set(key, text), clear: () => drafts.delete(key) }),

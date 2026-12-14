@@ -147,7 +147,7 @@ def read_flat_records(ctx: Context, lib: Library) -> None:
     for entry in ctx.snap.files("campaign_group_state"):
         ctx.read(entry)
     for family in ("campaign_chronicle", "campaign_search_timeline", _layout.CHANGE_JOURNAL,
-                   _layout.CAMPAIGN_FACTS, "quick_replies", "campaign_commitments", *_layout.CAMPAIGN_CLOCK_FILES.values(),
+                   _layout.CAMPAIGN_FACTS, "quick_replies", "campaign_replay", "campaign_commitments", *_layout.CAMPAIGN_CLOCK_FILES.values(),
                    _layout.CAMPAIGN_EVENTS):
         for entry in ctx.snap.files(family):
             ctx.read(entry)

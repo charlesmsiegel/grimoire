@@ -99,6 +99,12 @@ class Selection:
     unproposed: tuple[tuple[str, str], ...] = ()  # ("world" | "campaign", V1 id) no V2 id could be proposed for
     standalone: bool = False
     packs: frozenset[str] = frozenset()
+    replay_bindings: tuple[Mapping[str, str], ...] = ()
+
+    def __post_init__(self):
+        from ._replay_binding import selection_bindings
+
+        object.__setattr__(self, "replay_bindings", selection_bindings(self.replay_bindings, self.campaigns))
 
     @classmethod
     def proposed(cls, manifest: Mapping) -> Selection:
@@ -130,7 +136,8 @@ class Selection:
     def describe(self) -> dict:
         return {"worlds": dict(sorted(self.worlds.items())), "campaigns": dict(sorted(self.campaigns.items())),
                 "skip": sorted(self.skip), "unproposed": [list(row) for row in self.unproposed],
-                "standalone": self.standalone, **({"packs": sorted(self.packs)} if self.packs else {})}
+                "standalone": self.standalone, **({"packs": sorted(self.packs)} if self.packs else {}),
+                **({"replay_bindings": list(self.replay_bindings)} if self.replay_bindings else {})}
 
 
 @dataclass

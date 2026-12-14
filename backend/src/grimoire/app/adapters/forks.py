@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from base64 import b64encode
 from collections.abc import Callable, Mapping
 
 from grimoire.app.adapter import Adapter, AdapterContext, Handler
@@ -597,6 +598,49 @@ _OPS: dict[str, Callable[[AdapterContext, Mapping[str, object]], dict]] = {
     "divergent": _divergent, "scenes": _scenes, "preview": _preview,
     "declare_plan": _declare_plan, "declare_commit": _declare_commit,
 }
+
+
+def _imported_replay(ctx, args):
+    from grimoire.import_v1.replay_archive import FAILURES, review_view
+
+    campaign = _campaign(ctx, args)
+    if ctx.api.player != ctx.owner:
+        raise ApiRefused("not_authorized", "The owner reviews imported replay history.")
+    page, waiting_page, edition = args.get("page", 1), args.get("waiting_page", 1), args.get("edition")
+    if (type(page) is not int or page < 1
+            or type(waiting_page) is not int or waiting_page < 1
+            or edition is not None and (not isinstance(edition, str) or len(edition) > 256)):
+        raise ApiRefused("invalid_field", "Choose an existing replay edition and page.")
+    try:
+        return review_view(ctx.store, campaign, ctx.owner, edition=edition, page=page, waiting_page=waiting_page)
+    except FAILURES as error:
+        raise ApiRefused("replay_unavailable", "The approved replay history could not be verified.") from error
+
+
+def _replay_original(ctx, args):
+    from grimoire.import_v1.replay_archive import FAILURES, exact_original, original_versions
+
+    campaign = _campaign(ctx, args)
+    if ctx.api.player != ctx.owner:
+        raise ApiRefused("not_authorized", "The owner downloads the original replay history.")
+    if "path" not in args and "sha256" not in args and "page" not in args:
+        with ctx.store.read_pass():
+            try:
+                return {"files": list(original_versions(ctx.store, campaign, ctx.owner))}
+            except FAILURES as error:
+                raise ApiRefused("replay_original_unavailable", "The approved original replay files could not be verified.") from error
+    path, digest, page = args.get("path"), args.get("sha256"), args.get("page", 1)
+    if not isinstance(path, str) or not isinstance(digest, str) or type(page) is not int or page < 1:
+        raise ApiRefused("invalid_field", "Choose a reviewed replay original and page.")
+    try:
+        data, count, source = exact_original(ctx.store, campaign, ctx.owner, path, digest, page)
+    except FAILURES as error:
+        raise ApiRefused("replay_original_unavailable", "The approved original replay file could not be verified.") from error
+    return {"page": page, "pages": count, "size": source.size, "sha256": source.sha256,
+            "data": b64encode(data).decode("ascii")}
+
+
+_OPS.update(imported_replay=_imported_replay, imported_replay_original=_replay_original)
 
 ADAPTER = Adapter("forks", owner="115", ops={name: _guarded(op) for name, op in _OPS.items()})
 

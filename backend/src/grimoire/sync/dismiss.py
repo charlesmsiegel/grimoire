@@ -155,6 +155,11 @@ def dismiss(store: LibraryStore, peer: str, path: str, kept: str, handle: object
     if unreadable:  # it might hold anything, a hold even: never name the others safe to delete beside it
         raise DismissRefused(f"a kept-version file of {path} cannot be read here ({', '.join(unreadable)}); "
                              "dismiss it once every one reads again")
+    if kind in ("chat", "scope"):
+        from .history import replay_downgrade
+
+        if any(replay_downgrade(path, store.read_exact(slot), mine) for slot in slots):
+            raise DismissRefused("This version supplies V1 replay protection. Resolve with the protected version.")
     # Each slot named safe to delete is authorized on its own address (one-to-one with the slot, as a keep
     # is): a grant on one slot never makes another slot's file deletable. The record's own write takes
     # the first slot's address (slot 0's when none stands); each other slot is authorized first by a

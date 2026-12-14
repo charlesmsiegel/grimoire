@@ -277,6 +277,7 @@ def test_real_director_editor_and_player_composer_keep_draft_boundaries(tmp_path
             toolbar = page.get_by_role("toolbar", name="Quick replies")
             insert = toolbar.get_by_role("button", name="Wait at door")
             ask = toolbar.get_by_role("button", name="Ask")
+            ask.wait_for(state="visible")
             expect(ask).to_be_disabled()
             page.get_by_role("button", name="Take your seat").click()
             expect(ask).to_be_enabled()

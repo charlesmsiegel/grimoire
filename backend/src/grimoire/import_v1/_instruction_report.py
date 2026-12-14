@@ -66,6 +66,13 @@ def _describe(row, data, scenes):
         row["pending_consumers"] = ["effective_commitment_merges", "actor_commitment_context", "age_commitments",
                                     "absorb_commitments", "adopt_commitment", "undo_commitment"]
         return
+    if family == "replay_source":
+        row["consumers"] = ["forks.imported_replay_original"]
+        if row.get("native_replay"):
+            row["consumers"].append("forks.imported_replay")
+        row["pending_consumers"] = ["restore_replay", "resume_replay_generation", "accept_replay",
+                                    "transfer_replay_proposals", "validate_replay_rolls", "replay_effects"]
+        return
     if family in ("chronicle_source", "search_timeline_source"):
         row["consumers"] = ["chronicle.imported_original"]
         if row.get("native_projection"):

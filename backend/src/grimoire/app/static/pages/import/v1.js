@@ -109,6 +109,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     scan.textContent = "Refresh full inventory";
     source.input.value = found.source;
     const choices = { worlds: [], campaigns: [], standalone: [], packs: [] };
+    const replayBindings = new Map();
     const whole = check("Whole library");
     const parent = check("Include the whole parent world");
     const full = check("Verify the entire source for this selection");
@@ -162,6 +163,9 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
           if (included && override) selection.overrides[family][choice.id] = override;
         }
       }
+      const selectedBindings = [...replayBindings.values()].filter(row =>
+        selection.whole_library || selection.campaigns.includes(row.campaign));
+      if (selectedBindings.length) selection.replay_bindings = selectedBindings;
       const proposal = await ctx.api("imports.v1_catalog_preview", { archive_id: found.archive_id, generation: found.generation,
         selection, verification: full.input.checked ? "full" : "scoped" });
       if (version !== sequence) return;
@@ -169,10 +173,20 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       const dependencies = Object.entries(r.reviewed_scope.dependencies).map(([campaign, paths]) =>
         el("details", {}, el("summary", {}, "Parent dependencies for " + campaign + " (" + paths.length + ")"),
           el("ul", {}, paths.map(path => el("li", {}, path)))));
+      const replay = r.replay_candidates?.rows?.length ? el("details", { open: true },
+        el("summary", {}, "Review replay scene assignments"),
+        el("p", {}, "Choose the exact scene to associate with this V1 replay. Unassigned replay history stays private."),
+        el("ul", {}, r.replay_candidates.rows.map(row => el("li", {},
+          button("Use " + row.scene_path + " for this replay", async () => {
+            replayBindings.set(row.campaign, row);
+            await previewIt();
+          }))))) : null;
+      const assigned = selectedBindings.length ? el("ul", {}, selectedBindings.map(row =>
+        el("li", {}, row.scene_path + " is assigned in this preview."))) : null;
       show(review(proposal, {
         title: "V1 library " + found.archive_id,
         summary: facts([["Archive", found.archive_id], ["Outcomes", r.outcome_counts], ["Model calls", r.provider_calls]]),
-        notes: present(...dependencies,
+        notes: present(replay, assigned, ...dependencies,
           rows("Portrayal guidance", r.mapping?.portrayal_sidecars, portrayalFile),
           rows("Imported visibility files", r.knowledge_sources, knowledgeFile),
           r.file_coverage_total && proposal.proposal

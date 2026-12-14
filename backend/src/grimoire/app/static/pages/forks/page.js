@@ -10,6 +10,7 @@
 // reviewed (forks.declare_commit, with the same operation id and the snapshot revision as reviewed).
 
 import { campaignName } from "../campaign/logic.js";
+import { showImportedReplay } from "./imported-replay.js";
 import {
   actionText, certaintyText, clip, count, declaration, declarationText, declaredText, kindText, latest,
   newOperationId, reasonText, recordText, syncText, takingText,
@@ -58,7 +59,9 @@ export async function mount(root, ctx) {
   const cards = el("div", { class: "forks-cards" });
   root.append(cards);
   const divergentSlot = el("div", {}), retconSlot = el("div", {});
-  cards.append(divergentSlot, retconSlot);
+  const replaySlot = el("div", {});
+  cards.append(replaySlot, divergentSlot, retconSlot);
+  if (ctx.has("forks.imported_replay")) showImportedReplay(replaySlot, ctx, campaign);
   const retcon = await showRetcon(retconSlot, ctx, campaign, chatNames);
   await showDivergent(divergentSlot, ctx, campaign, chatNames, retcon);
 }
