@@ -105,8 +105,10 @@ def test_the_page_registers_hidden_on_its_own_route_and_needs_its_ops():
     assert set(page.requires) == {"campaign.chats", "time.overview", "time.coverage"}
     adapter = next(item for item in ADAPTERS if item.name == "time")
     assert adapter.owner == "116"
+    imported = {"imported_commitments", "imported_commitment_beats", "imported_commitment_findings", "imported_commitment_original",
+                "imported_commitment_review", "imported_commitment_plan", "imported_commitment_apply"}
     assert {"overview", "coverage", "imported_events", "imported_event_original", "imported_event_plan",
-            "imported_event_commit", *WRITES} == set(adapter.ops)
+            "imported_event_commit", *WRITES, *imported} == set(adapter.ops)
 
 
 def test_every_wave_9_slice_is_on_a_registered_screen_or_named_with_why():

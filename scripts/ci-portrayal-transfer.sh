@@ -45,7 +45,8 @@ python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_variant_reader_compatibility.py::test_played_response_choice_upgrade_refuses_the_preceding_v2_reader \
   backend/tests/test_v1_chronicle_release.py backend/tests/test_v1_scheduled_events.py \
   backend/tests/test_v1_quick_reply_release.py \
-  backend/tests/test_v1_group_state_play.py
+  backend/tests/test_v1_group_state_play.py \
+  backend/tests/test_v1_commitment_release.py
 python - "$scratch/comparisons.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
@@ -56,7 +57,7 @@ required.update({"test_v1_group_state_release", "test_v1_group_state_browser"})
 required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge_browser",
                  "test_variant_reader_compatibility", "test_v1_chronicle_release", "test_v1_journal_transfer",
                  "test_v1_relationship_standing", "test_v1_campaign_facts",
-                 "test_v1_quick_reply_release", "test_v1_campaign_clock", "test_v1_group_state_play", "test_v1_tracker_layers", "test_v1_tracker_history", "test_import_v1_stage_art", "test_v1_scheduled_events"})
+                 "test_v1_quick_reply_release", "test_v1_campaign_clock", "test_v1_group_state_play", "test_v1_tracker_layers", "test_v1_tracker_history", "test_import_v1_stage_art", "test_v1_scheduled_events", "test_v1_commitment_release"})
 required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_variants",
                   "test_tracker_history_upgrades_exact_predecessor_writer_and_reader",
                   "test_tracker_upgrade_uses_a_receipt_from_the_actual_previous_v2_importer",
@@ -78,7 +79,11 @@ required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_va
                   "test_tagged_event_days_and_numeric_holiday_rules_survive_transfer[weekday]",
                   "test_saved_scheduled_correction_expires_with_campaign_origin",
                   "test_native_event_retirement_after_correction_keeps_earlier_crossing_visible",
-                  "test_time_reads_clock_and_schedule_in_one_pass_during_inbound_sync"}
+                  "test_time_reads_clock_and_schedule_in_one_pass_during_inbound_sync",
+                  "test_imported_commitment_scope_and_private_rows_share_one_read_during_sync",
+                  "test_general_sources_cannot_bypass_commitment_history_scope[fixture]",
+                  "test_general_sources_cannot_bypass_commitment_history_scope[cmt]",
+                  "test_commitment_edits_and_reimport_keep_the_native_source_title"}
 executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
 skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
 passed = {case.attrib["name"] for case in cases if all(case.find(tag) is None for tag in ("failure", "error", "skipped"))}

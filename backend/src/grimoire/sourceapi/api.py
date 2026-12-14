@@ -96,7 +96,7 @@ def _ref(args: Mapping[str, object], key: str = "ref") -> SourceRef:
     except (ValueError, TypeError):
         raise ApiRefused("invalid_field", f"{key} is not a definition reference") from None
     if is_attachment_kind(ref.source, ref.kind):
-        raise ApiRefused("history_attachment", "open this attachment from the imported scene")
+        raise ApiRefused("history_attachment", "Open this attachment from its imported history view.")
     return ref
 
 

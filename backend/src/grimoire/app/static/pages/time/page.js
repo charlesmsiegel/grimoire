@@ -11,6 +11,7 @@
 
 import { campaignName, chatName, count } from "../campaign/logic.js";
 import { eventPanel } from "./imported-events.js";
+import { importedCommitments } from "./imported-commitments.js";
 import {
   activityStatus, at, commitmentLines, coverageRows, deadlineState, downtimeLines, names, newOperationId, offscreenLines,
   outcomeText, parseTime, raceText, recordId, recordable, spanMinutes, spanText, statusText, who,
@@ -69,9 +70,14 @@ export async function mount(root, ctx) {
   }
   const board = el("div", { class: "time-board" });
   if (ctx.has?.("time.imported_events")) cards.append(eventPanel(ctx, campaign));
+  if (ctx.has?.("time.imported_commitments")) {
+    const imported = el("div", {});
+    cards.append(imported);
+    importedCommitments(imported, ctx, campaign);
+  }
   cards.append(board, coverage);
   await Promise.all([showBoard(board, ctx, { campaign, chat }).catch(error => {
-    if (error?.reason !== "left") board.replaceChildren(ui.errorBox(error));
+    if (!ctx.signal.aborted && error?.reason !== "left") board.replaceChildren(ui.errorBox(error));
   }), showCoverage(coverage, ctx, { campaign, chat, audience })]);
 }
 

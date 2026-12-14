@@ -276,6 +276,18 @@ Choose **Reviewed Tracker originals** to download an eligible index or snapshot 
 
 An approval for part of the cast retains history supported by the selected actors and post evidence. A mixed original stays in V1 when some of its members were declined. Large index histories open in pages. Oversized change values remain in an eligible exact index download, while the other changes and snapshot values remain visible.
 
+### Imported V1 commitments
+
+In the **Time** page's Director view, open **Imported V1 commitments** to browse the original promises, threats and foreshadowing. The panel shows V1's physical authored rows, including both entries of a pair V1 merged in its effective ledger. Open and resolved filters follow the released physical reader. Expand a commitment to see its recorded beats, including slots that need review. Its due text and last-scene label are available independently of the native clock and its objective-event ledger. Scene filenames on commitments and beats remain readable as recorded. A scene link or historical calendar date requires independent evidence that the referenced scene and commitment belonged to the same lifetime.
+
+Review a commitment to correct its current title or due text. A title edit leaves the due text alone, and clearing due text is an explicit correction. A changed V1 row can be reviewed as the same lifetime with its earlier corrections. An approved removal ends the lifetime. A later reuse of the same V1 ID needs review as a new lifetime. Earlier editions remain readable with their original values and separately recorded corrections. Exact source downloads use the reviewed original file receipt.
+
+The imported records and corrections travel with the campaign through paired sync. A held version keeps current editing on hold. Applying effective aliases, adopting a commitment into the cited ledger, dating source beats, supplying actor context and running legacy undo or aging remain separate migration uses.
+
+When the same bytes from an earlier edition return, the original remains browsable. The newer current entries and any pending identity decisions are preserved.
+
+**Review source findings** lists unreadable commitment entries by their recorded ID or a shortened label. Findings open in pages alongside the readable entries and the exact original download.
+
 ### Downloading original artwork
 
 Open **Art**, choose the source or campaign, then **Original files**. A download returns the verified original encoding. An unreadable or damaged picture with recoverable bytes appears as an inert download and has no renderable image slot. A campaign-only review keeps selected originals and scoped descriptions. An explicit **Whole library** review can additionally retain raw global picture sidecars, including source attributions, conflicts and extension data, under the import archive. These files and their integrity checks travel through the regular paired library sync.
