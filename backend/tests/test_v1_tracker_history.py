@@ -415,6 +415,48 @@ def test_tracker_partial_cast_approval_rechecks_connected_portrayal_sources(tmp_
             assert change != "unrelated"
 
 
+@pytest.mark.parametrize("edit_required", [False, True])
+def test_tracker_catalog_approval_checks_only_reviewed_parent_versions(tmp_path, edit_required):
+    from grimoire.reviewapi import ReviewRefused
+    from import_fixtures import ARCHIVE, CAMPAIGN_ID, SALTMARCH, build_two_npc_library
+    from review_fixtures import Desk, secured
+    from test_reviewapi import files_of
+    from v1_fixture import CAMPAIGN, write
+
+    source = build_two_npc_library(tmp_path / "v1")
+    home = tmp_path / "review"
+    home.mkdir()
+    key = "p-00000000000000000000000000000011"
+    snapshot = f"{CAMPAIGN}/tracker/00000000000000000000000000000001/{key}.json"
+    values = {"characters:mara": {"present": True, "fields": {"motive": {"value": "Before", "aware": []}}}}
+    write(source, snapshot, json.dumps({"version": 1, "snapshot": values}))
+    selection = {"worlds": {"saltmarch": SALTMARCH}, "campaigns": {CAMPAIGN_ID: CAMPAIGN_ID},
+                 "skip": [f"v1:{ARCHIVE}:worlds/saltmarch/characters/seraphine/default.json"]}
+    required = "worlds/saltmarch/characters/mara/default.json"
+    unused = "worlds/saltmarch/characters/mara/ceremonial.json"
+    with Desk(secured(tmp_path / "library"), home=home) as desk:
+        inventory = desk("v1.scan", source=str(source), archive_id=ARCHIVE)
+        initial = desk("v1.preview", scan=inventory["scan"], selection=selection)
+        assert desk("proposal.apply", proposal=initial["proposal"], digest=initial["digest"])["state"] == "applied"
+        (source / unused).write_bytes((source / required).read_bytes())
+        values["characters:mara"]["fields"]["motive"]["value"] = "Updated"
+        write(source, snapshot, json.dumps({"version": 1, "snapshot": values}))
+        catalog = desk("v1.catalog_refresh", source=str(source), archive_id=ARCHIVE)
+        proposed = desk("v1.catalog_preview", archive_id=ARCHIVE, generation=catalog["generation"],
+                        selection={"campaigns": [CAMPAIGN_ID]})
+        approval = {"proposal": proposed["proposal"], "digest": proposed["digest"]}
+        if edit_required:
+            before = files_of(desk.folder)
+            write(source, required, "{invalid portrayal")
+            with pytest.raises(ReviewRefused) as caught:
+                desk("proposal.apply", **approval)
+            assert caught.value.reason == "source_changed" and required in str(caught.value)
+            assert unused not in str(caught.value)
+            assert files_of(desk.folder) == before
+        else:
+            assert desk("proposal.apply", **approval)["state"] == "applied"
+
+
 @pytest.mark.parametrize("decline", ["actor", "scene", "snapshot"])
 def test_tracker_history_partial_manifest_defers_declined_data(tmp_path, decline):
     from hashlib import sha256

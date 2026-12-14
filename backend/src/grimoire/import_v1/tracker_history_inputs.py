@@ -307,7 +307,7 @@ def _cast_watches(mapper, bindings):
     return prefixes, actors
 
 
-def approval_guard(mapper, root, root_identity, *, reviewed_lifetimes):
+def approval_guard(mapper, root, root_identity, *, reviewed_lifetimes, reviewed_visits=None):
     """Refuse stale Tracker evidence while V1 remains attached."""
     from grimoire.migrate_v1._fs import NotADirectory, Options, Snapshot, SourceChanged
 
@@ -325,6 +325,8 @@ def approval_guard(mapper, root, root_identity, *, reviewed_lifetimes):
     expected_root = tuple(root_identity)
 
     def visits(parts):
+        if reviewed_visits is not None and not reviewed_visits(parts):
+            return False
         folded = tuple(part.casefold() for part in parts)
         if folded in cast_paths or (folded[:-1] in cast_actors and
                                    classify(folded, False).family in ("actor_meta", "card", "persona")):

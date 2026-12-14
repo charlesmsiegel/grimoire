@@ -1853,7 +1853,8 @@ def plan_import(store: LibraryStore, source, manifest: Mapping, *, handle: objec
 
 
 def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, reviewed_scope=None,
-                  source_origin=None, guard=None, scope_evidence=None, expected_receipts=None, instruction_origin=None):
+                  source_origin=None, guard=None, scope_evidence=None, expected_receipts=None, instruction_origin=None,
+                  reviewed_visits=None):
     phase("Mapping verified V1 records")
     mapper = map_verified(manifest, chosen, read, owner)
     desired = mapper.out
@@ -1886,7 +1887,7 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
             whole = (reviewed_scope or {}).get("whole_library", manifest.get("reviewed_whole_library", False))
             plan.tracker_source_guard = layer_approval_guard(mapper, *instruction_origin, whole=whole)
             plan.tracker_history_guard = history_approval_guard(
-                mapper, *instruction_origin, reviewed_lifetimes=plan.tracker_history_mapping)
+                mapper, *instruction_origin, reviewed_lifetimes=plan.tracker_history_mapping, reviewed_visits=reviewed_visits)
         from ._mechanics import plan_packs
         plan_packs(plan, manifest, read)
         phase("Planning V1 images and placements", len(desired.placings), "total placements")
