@@ -125,7 +125,6 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     for path in entries:
         names[path.casefold()].append(path)
     seen = {entry["path"] for entry in manifest["entries"] if entry["kind"] == "file"}
-    entries = {entry["path"] for entry in manifest["entries"]}
     reviewed = {}
     for path, evidence in previous.items():
         family, _, remainder = path.partition("/")
