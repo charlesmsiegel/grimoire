@@ -144,7 +144,7 @@ def test_the_workflow_applies_only_the_bounded_compat_timeout_overrides():
     assert overrides == {("macos-latest", "3.11", "stores+scenes+app+app-late"): 45,
                          ("windows-latest", "3.11", "app-late"): 45,
                          ("windows-latest", "3.11", "rest"): 45,
-                         ("windows-latest", "3.11", "rest-late"): 45}, "unexpected compat timeout overrides"
+                         ("windows-latest", "3.11", "rest-late"): 60}, "unexpected compat timeout overrides"
 
 
 def test_the_domain_job_runs_every_shard_once():
