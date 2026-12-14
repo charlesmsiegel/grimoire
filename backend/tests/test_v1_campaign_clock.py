@@ -605,6 +605,43 @@ print(json.dumps({"now": moment, "fixed": calendars.fixed_of(provider, moment) i
         _verify_skipped_clock_alias_leaves_an_existing_native_clock_untouched(tmp_path / "skip", names[1])
 
 
+def test_literal_clock_and_calendar_win_when_case_aliases_name_the_same_file(tmp_path, tagged):  # noqa: F811
+    env = Env(tmp_path)
+    clock = f"{CAMPAIGN}/clock.json"
+    calendar = f"{CAMPAIGN}/calendar.json"
+    with closing(env.store):
+        write(env.v1, clock, '{"now":"5784-Adar-03"}')
+        write(env.v1, calendar, '{"primary":{"provider":"hebrew"}}')
+        inert = []
+        for path in (clock, calendar):
+            literal = env.v1 / path
+            alias = literal.with_name(literal.name.upper())
+            if not alias.exists():
+                alias.hardlink_to(literal)
+                inert.append(f"{CAMPAIGN}/{alias.name}")
+        expected = run_tagged(tagged, env, """
+import json, sys
+from grimoire.store import calendars, clock
+from grimoire.store.campaigns.paths import campaign_root
+cid = sys.argv[2]
+print(json.dumps(calendars.fixed_of(calendars.primary_provider(campaign_root(cid)), clock.read(cid)["now"])))
+""")
+        catalog = Catalog(env.store, home=env.home, environ={})
+        scan = catalog.refresh(env.v1, ARCHIVE)
+        plan = catalog.plan(ARCHIVE, scan["generation"], {"campaigns": [CAMPAIGN_ID]}, handle=handle(), owner=OWNER)
+        reviewed = plan.review()["file_coverage"]
+        for path in inert:
+            assert reviewed[path]["uses"] == [
+                {"operation": "read_clock_history", "status": "excluded", "reason": "filename_not_effective"}]
+        assert any(use["operation"] == "use_imported_clock" and use["status"] == "planned"
+                   for use in reviewed[clock]["uses"])
+        plan.apply()
+        root = env.store.root
+    secure(root)
+    with Device(root, runtime=False) as device:
+        assert AppApi(device.api).call("chronicle.clock", DIRECTOR)["now"]["fixed_day"] == expected
+
+
 def _verify_skipped_clock_alias_leaves_an_existing_native_clock_untouched(root, alias):
     root.mkdir()
     env = Env(root)

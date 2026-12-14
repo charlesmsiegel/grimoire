@@ -61,6 +61,16 @@ def partial_campaign(mapper, cid):
         for skip in mapper.sel.skip)
 
 
+def clock_file_spelling(path, row, entries):
+    directory, _, filename = path.rpartition("/")
+    lowered = filename.casefold()
+    if filename != lowered and f"{directory}/{lowered}" in entries:
+        # The tagged reader opens its literal coordinate. A differently cased
+        # hardlink can name the same bytes without owning that lookup.
+        return False
+    return effective_file_spelling(filename, lowered, row.get("flat_lower_alias"))
+
+
 def _clock_files(mapper, campaigns):
     by_scope = {cid: {} for cid in campaigns}
     for path, row in mapper.entries.items():
@@ -68,7 +78,7 @@ def _clock_files(mapper, campaigns):
         if len(parts) != 3 or parts[0] != "campaigns" or parts[1] not in by_scope:
             continue
         name = parts[2].casefold()
-        if name in CAMPAIGN_CLOCK_FILES and effective_file_spelling(parts[2], name, row.get("flat_lower_alias")):
+        if name in CAMPAIGN_CLOCK_FILES and clock_file_spelling(path, row, mapper.entries):
             by_scope[parts[1]].setdefault(name, []).append(path)
     return by_scope
 

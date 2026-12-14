@@ -78,6 +78,7 @@ def _relationship_uses(legacy, family, source):
 def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=()):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER
+    from ._instruction_sources import clock_file_spelling
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
     from .tracker_layer_input import _lookup
@@ -124,6 +125,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     for path in entries:
         names[path.casefold()].append(path)
     seen = {entry["path"] for entry in manifest["entries"] if entry["kind"] == "file"}
+    entries = {entry["path"] for entry in manifest["entries"]}
     reviewed = {}
     for path, evidence in previous.items():
         family, _, remainder = path.partition("/")
@@ -300,7 +302,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                 continue
             row["uses"] = _tracker_uses(legacy, available, retained, original_problem, layer_problem)
         elif is_clock:
-            if not effective_file_spelling(parts[2], parts[2].casefold(), entry.get("flat_lower_alias")):
+            if not clock_file_spelling(path, entry, entries):
                 row["uses"].append({"operation": "read_clock_history", "status": "excluded",
                                     "reason": "filename_not_effective"})
                 reviewed[path] = row
