@@ -12,6 +12,7 @@
 
 import { scopeEditor } from "../chat/scoped-instructions.js";
 import { quickReplyEditor } from "../chat/quick-reply-editor.js";
+import { trackerPanel } from "../tracker-fields.js";
 import { campaignName, count } from "../campaign/logic.js";
 import {
   heldAt, latest, replacedBy, replacementProblem, newOperationId, nextHypothesisId, parseConditions, parseConfidence, pathPlanText, pathText, percent,
@@ -59,6 +60,7 @@ export async function mount(root, ctx) {
   }
   if (found?.world && ctx.has("instructions.scope_read")) root.append(scopeEditor(ctx, {source:found.world, level:"world_default"}, "World default prompt"));
   if (found?.world && ctx.has("quick_replies.read")) root.append(quickReplyEditor(ctx, found.world));
+  if (found?.world && ctx.has("tracker.scopes")) root.append(trackerPanel(ctx, "world", found.world));
   const cards = el("div", { class: "world-cards" });
   root.append(cards);
   const placesCard = el("div", {}), rumorsCard = el("div", {}), factionCard = el("div", {}), mindsCard = el("div", {});

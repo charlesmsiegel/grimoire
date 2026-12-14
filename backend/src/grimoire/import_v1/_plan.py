@@ -48,7 +48,7 @@ from grimoire.store import (
     StoredDefinition, StoreError, TakenIdsUnlisted, UnstorableIdentifier, etag,
 )
 from grimoire.store.import_publication import ImportOperation, PreparedPreview, review_digest
-from grimoire.store.jsonfmt import thaw
+from grimoire.store.jsonfmt import render, thaw
 from grimoire.store.media import ImageBlob
 from grimoire.transcripts import TRANSCRIPT_SCHEMA
 from grimoire.recovered_history import HISTORY_PAGE_SCHEMA, RECOVERED_CHAT_SCHEMA
@@ -305,6 +305,10 @@ class ImportPlan:
     instruction_mapping: list[dict] = field(default_factory=list)
     knowledge_sources: list[dict] = field(default_factory=list)
     relationship_heads: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+    tracker_heads: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+    tracker_layers: list[dict] = field(default_factory=list)
+    tracker_source_guard: Callable[[], object] | None = None
+    tracker_originals: list[dict] = field(default_factory=list)
     visibility_only: set[ChatRef] = field(default_factory=set)
     chronicle_heads: set[str] = field(default_factory=set)
     chronicle_admission_etags: dict[str, str] = field(default_factory=dict)
@@ -441,6 +445,7 @@ class ImportPlan:
         from ._chronicle_publish import publish_chronicle
         from ._relationship_publish import publish_relationships
         from ._quick_reply_publish import publish_quick_replies
+        from ._tracker_layers_publish import publish_tracker_layers
         publish_files(self, admitted)
         publish_quick_replies(self, mapper, admitted)
         for campaign, taken in admitted.values():
@@ -453,6 +458,7 @@ class ImportPlan:
             publish_relationships(self, mapper, campaign)
             publish_facts(self, mapper, campaign)
 
+        publish_tracker_layers(self, mapper, admitted)
         stage_sources = self.plan_stages(mapper, admitted, cast)
         self.extend_sources({**cast, **stage_sources})
 
@@ -1385,6 +1391,10 @@ class ImportPlan:
             mapping["instruction_sources"] = self.instruction_mapping
         if self.chronicle_mapping:
             mapping["chronicle_admissions"] = self.chronicle_mapping
+        if self.tracker_layers:
+            mapping["tracker_layers"] = self.tracker_layers
+        if self.tracker_originals:
+            mapping["tracker_originals"] = self.tracker_originals
         metadata = [{"ref": str(ref), "scope": picture.metadata_scope, "legacy_id": picture.legacy_id,
                      "metadata": picture.metadata,
                      **({"definition": str(picture.metadata_ref)} if picture.metadata_ref
@@ -1470,10 +1480,13 @@ class ImportPlan:
         sidecars_changed = any(prior_sidecars.get(file_key(row)) != row for row in reviewed_sidecars)
         coverage_changed = (overlays_changed or evidence != previous or sidecars_changed
                             or identities != self.receipts.report.get("scene_identities", {}))
+        old_tracker_rows = {render(row) for row in self.receipts.mapping.get("tracker_layers", ())}
+        coverage_changed |= any(render(row) not in old_tracker_rows for row in self.tracker_layers)
         from .file_coverage import review_files
         prior_files = self.receipts.report.get("file_coverage", {})
         reviewed_files = review_files(manifest, self.selection, self._review["mapping"],
-                                      self._review["not_imported"], prior_files, self.reviewed_scope)
+                                      self._review["not_imported"], prior_files, self.reviewed_scope,
+                                      unresolved=self.unresolved)
         if reviewed_files:
             self._review["file_coverage"] = reviewed_files
         coverage_changed |= reviewed_files != prior_files
@@ -1627,6 +1640,8 @@ class ImportPlan:
         with store.lock:
             if self.catalog_guard:
                 self.catalog_guard()
+            if self.tracker_source_guard:
+                self.tracker_source_guard()
             if not self._preview:
                 phase("No V1 changes to apply", 0, "paths")
                 return ImportResult({}, None, review)
@@ -1724,6 +1739,13 @@ class ImportPlan:
                     current = store.read_exact(path)
                     if held(store, source) or (etag(current) if current is not None else None) != expected:
                         raise StaleWrite([(path, "reviewed relationship heads changed since the plan")])
+            if self.tracker_heads:
+                from .tracker_layer_records import held as tracker_held
+
+                for path, (expected, destination) in self.tracker_heads.items():
+                    current = store.read_exact(path)
+                    if tracker_held(store, path, (destination,)) or (etag(current) if current is not None else None) != expected:
+                        raise StaleWrite([(path, "reviewed tracker layers changed since the plan")])
             for source, keys in self.direction_absences.items():
                 if keys.intersection(store.source_entities(source)):
                     raise StaleWrite([(source, "a historical direction changed since the plan")])
@@ -1799,7 +1821,7 @@ def plan_import(store: LibraryStore, source, manifest: Mapping, *, handle: objec
         def guard():
             return catalog.check_origin(manifest["archive_id"], src, key)
         guard()
-        selected_manifest = {**manifest, "artwork_whole_library": selection is None}
+        selected_manifest = {**manifest, "artwork_whole_library": selection is None, "reviewed_whole_library": selection is None}
         return plan_verified(store, selected_manifest, verified.read, chosen, handle=handle, owner=owner, clock=clock,
                              source_origin=origin(src, key), guard=guard, instruction_origin=(src, key))
 
@@ -1831,6 +1853,11 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
         library = ImageLibrary(store, handle, owner=owner)
         plan.select_collection_images(library)
         plan.plan_records(mapper, library)
+        if instruction_origin is not None:
+            from .tracker_layer_input import approval_guard
+
+            whole = (reviewed_scope or {}).get("whole_library", manifest.get("reviewed_whole_library", False))
+            plan.tracker_source_guard = approval_guard(mapper, *instruction_origin, whole=whole)
         from ._mechanics import plan_packs
         plan_packs(plan, manifest, read)
         phase("Planning V1 images and placements", len(desired.placings), "total placements")

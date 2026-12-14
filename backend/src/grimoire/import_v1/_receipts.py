@@ -13,6 +13,7 @@ from grimoire.recovered_history import HistorySource
 from grimoire.store import InvalidEnvelope, LibraryStore, RecordEnvelope, StoredDefinition
 from grimoire.store.envelope import record_document
 from grimoire.store.jsonfmt import DocumentTooLarge, MAX_FILE_BYTES, etag, is_etag, parse_segments, render, thaw
+from grimoire.store.layout import address_parts, manifest_parts
 from grimoire.store.replica import definition_payload_pins
 
 from ._map import MARKER, ImportRefused
@@ -244,3 +245,27 @@ def read_receipt_payload(store: LibraryStore, ref: SourceRef) -> dict:
         receipts = ReceiptHistory(archive, source.manifest, store.source_entities(ref.source), store.check_definition)
         _, head = receipts.read(receipts.head)
         return thaw(head if ref.revision == receipts.head else receipts.read(ref.revision)[1])
+
+
+def reviewed_head(store, archive, owner):
+    """Return the cumulative approval and the exact files on which that read depends."""
+    from grimoire.peersync.pairing import pairing_ended
+    from grimoire.sync.turns import open_conflicts
+
+    with store.read_pass():
+        source_name = f"import:{archive}"
+        source = store.read_source(source_name)
+        if source.manifest.owner != owner:
+            raise unavailable()
+        receipt = ReceiptHistory(archive, source.manifest, store.source_entities(source_name), store.check_definition)
+        head, fields = receipt.read(receipt.head)
+        anchor = "/".join(manifest_parts(source_name))
+        proof = {anchor: source.etag, "/".join(address_parts(head.ref)): head.etag}
+        if head.envelope.extra.get("schema") == INDEX_SCHEMA:
+            for page in head.envelope.payload["pages"]:
+                proof["/".join(address_parts(SourceRef.parse(page["ref"])))] = page["etag"]
+        conflicts, complete = open_conflicts(store, anchor, (anchor,), additional_paths=proof, require_kept=True,
+                                             ended=lambda peer: pairing_ended(store, peer))
+        if conflicts or not complete:
+            raise unavailable()
+        return fields, tuple(proof.items())

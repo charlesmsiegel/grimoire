@@ -19,7 +19,7 @@ from pathlib import Path
 from .. import progress
 from ..core.identity import validate_segment
 from ..library import check_migration_paths, resolve_library
-from . import _campaigns, _identity, _images, _records, _report, _layout, _mechanics
+from . import _campaigns, _identity, _images, _records, _report, _layout, _mechanics, _tracker
 from ._context import Context
 from ._fs import NotADirectory, Options, Snapshot, SourceChanged, TooLarge
 from ._report import SCHEMA, render_json, render_summary
@@ -238,6 +238,7 @@ def _interpret(ctx: Context) -> dict:
     _records.read_flat_records(ctx, lib)
     _records.read_actors(ctx, lib)
     campaigns = _campaigns.read_campaigns(ctx, lib)
+    tracker_settings = _tracker.settings(ctx, campaigns)
     scenes = _campaigns.scene_rows(ctx, lib, campaigns)
     _campaigns.count_unsupported(ctx)
     views = {cid: (c.world if c.inherits else None, frozenset(c.deleted | c.detached))
@@ -286,6 +287,7 @@ def _interpret(ctx: Context) -> dict:
         "mechanics_sheets": mechanics_sheets,
         "actors": _records.actor_rows(lib),
         "campaigns": campaign_rows,
+        "tracker_settings": tracker_settings,
         "scenes": scenes,
         "images": images,
         "identity_candidates": identity,

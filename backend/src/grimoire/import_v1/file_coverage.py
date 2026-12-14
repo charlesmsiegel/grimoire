@@ -75,11 +75,12 @@ def _relationship_uses(legacy, family, source):
     ]
 
 
-def review_files(manifest, selection, mapping, not_imported, previous, scope):
+def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=()):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
-    from grimoire.migrate_v1._layout import CAMPAIGN_FACTS
+    from grimoire.migrate_v1._layout import CAMPAIGN_FACTS, TRACKER_FIELD_LAYER
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
+    from .tracker_layer_input import _lookup
 
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
     selected_campaigns = set(selection.campaigns)
@@ -96,6 +97,17 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
     journals = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == JOURNAL}
     relationships = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] in FILES.values()}
     facts = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == CAMPAIGN_FACTS}
+    trackers = defaultdict(list)
+    exact_trackers = defaultdict(list)
+    for row in mapping.get("tracker_layers", ()):
+        trackers[row["path"]].append(row)
+    for row in mapping.get("tracker_originals", ()):
+        exact_trackers[row["path"]].append(row)
+    original_problems = {row["legacy_id"]: row["reason"] for row in unresolved
+                         if row["reason"] in {"tracker_original_path_unstorable", "tracker_original_destination_unavailable"}}
+    layer_problems = {row["legacy_id"]: row["reason"] for row in unresolved
+                      if row["reason"] in {"tracker_layer_path_unstorable", "tracker_layer_destination_unavailable",
+                                           "tracker_layer_conflict", "tracker_layer_scope_unverified"}}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -106,6 +118,10 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
                      if row["family"] == "quick_replies"}
     deferred_quick_replies = {omission["legacy_id"]: omission["entries"] for omission in not_imported
                               if omission.get("reason") == "quick_reply_actions_pending"}
+    entries = {entry["path"]: entry for entry in manifest["entries"]}
+    names = defaultdict(list)
+    for path in entries:
+        names[path.casefold()].append(path)
     seen = {entry["path"] for entry in manifest["entries"] if entry["kind"] == "file"}
     reviewed = {}
     for path, evidence in previous.items():
@@ -117,7 +133,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
     for entry in manifest["entries"]:
         path = entry["path"]
         parts = path.split("/")
-        if entry["kind"] != "file":
+        legacy = entry.get("legacy_id")
+        if entry["kind"] != "file" or not legacy or legacy in selection.skip:
             continue
         is_scene = path in scene_paths
         is_authored = path in authored_paths
@@ -132,13 +149,11 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
         relationship = (len(parts) == 3 and parts[0] == "campaigns" and parts[1] in selected_campaigns
                         and FILES.get(parts[2].casefold()))
         is_quick_replies = entry["family"] == "quick_replies" and parts[1] in full_owners.get(parts[0], ())
-        if not (is_scene or is_authored or journal or state or group_state or is_knowledge
-                or imported_chronicle or relationship or is_facts or is_quick_replies):
-            continue
-        legacy = entry.get("legacy_id")
-        if not legacy:
-            continue
-        if legacy in selection.skip:
+        tracker = (entry["family"] == TRACKER_FIELD_LAYER
+                   and (path in trackers or path in exact_trackers or legacy in original_problems or legacy in layer_problems
+                        or parts[1] in full_owners.get(parts[0], ())))
+        if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle
+                or relationship or is_facts or is_quick_replies or tracker):
             continue
         row = {"sha256": entry["sha256"], "uses": []}
         before = previous.get(path)
@@ -267,8 +282,46 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope):
             if legacy in deferred_quick_replies:
                 row["uses"].append({"operation": "run_deferred_quick_replies", "status": "pending",
                                     "reason": "quick_reply_actions_pending", "entries": deferred_quick_replies[legacy]})
+        elif tracker:
+            canonical = "/".join([*parts[:2], *(part.casefold() for part in parts[2:])])
+            status, effective = _lookup(entries, names, canonical)
+            if status == "absent" or status == "present" and effective != path:
+                row["uses"] = [{"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"}]
+                reviewed[path] = row
+                continue
+            available = [item for item in trackers[path] if item["status"] in ("available", "malformed")
+                         and item["level"] != "unassigned-scene"]
+            retained = exact_trackers[path]
+            original_problem = original_problems.get(legacy)
+            layer_problem = layer_problems.get(legacy)
+            if not (available or retained or original_problem or layer_problem) and before and before["sha256"] == row["sha256"]:
+                continue
+            row["uses"] = _tracker_uses(legacy, available, retained, original_problem, layer_problem)
         reviewed[path] = row
     return reviewed
+
+
+def _tracker_uses(legacy, available, retained, original_problem, layer_problem):
+    uses = [{"operation": "read_tracker_original", "status": "planned", "target": item["target"],
+             "legacy_id": legacy,
+             "level": "campaign" if item["level"] == "world-dependency" else item["level"]}
+            for item in retained]
+    if original_problem or not uses:
+        uses.append({"operation": "read_tracker_original", "status": "pending",
+                     "reason": original_problem or "tracker_original_unavailable"})
+    typed = []
+    for item in available:
+        coordinates = {"target": item["target"], "level": item["level"], "ref": item["ref"], "legacy_id": legacy}
+        typed.extend({"operation": operation, "status": "planned", **coordinates}
+                     for operation in ("read_tracker_directives", "open_tracker_fields"))
+        if item["level"] != "world-dependency":
+            typed.append({"operation": "edit_tracker_fields", "status": "planned", **coordinates})
+    if layer_problem or not typed:
+        typed.extend({"operation": operation, "status": "pending", "reason": layer_problem or "tracker_layer_unavailable"}
+                     for operation in ("read_tracker_directives", "open_tracker_fields"))
+    return [*uses, *typed,
+            {"operation": "use_tracker_snapshots", "status": "pending", "reason": "tracker_snapshot_audiences_pending"},
+            {"operation": "run_tracker_updates", "status": "pending", "reason": "tracker_updates_pending"}]
 
 
 def _check_history(store, path, digest, use, archive, owner):
@@ -405,6 +458,24 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                 source = {"path": key, "sha256": digest, "size": use["size"], "family": FAMILY}
                 if not layer or layer["source"] != source or layer["state"] != "admitted" or conflicted:
                     raise ValueError("The native quick-reply set does not match this file")
+        elif use["operation"] in ("read_tracker_original", "read_tracker_directives", "open_tracker_fields", "edit_tracker_fields"):
+            from .tracker_layer_records import address
+            from .tracker_layer_view import edition, original, view
+
+            level, target = use["level"], use["target"]
+            if use["operation"] == "read_tracker_original":
+                original(store, owner, archive, level, target, key, digest, 1)
+            elif use["operation"] == "read_tracker_directives":
+                edition(store, owner, archive, level, target, use["ref"], source_file=(key, digest))
+            else:
+                shown = view(store, owner, archive, "campaign" if level == "world-dependency" else level, target)
+                entry = shown["inherited_revision"] if level == "world-dependency" else shown["revision"]
+                if shown["effective"] is None or entry != use["ref"]:
+                    raise ValueError("The active tracker layer differs from this edition.")
+                if use["operation"] == "edit_tracker_fields":
+                    edit = address(archive, level, shown["layer_target"], edited=True).at("r-" + "0" * 26)
+                    if not store.definition_fits(edit) or not store.manifest_fits(edit.source):
+                        raise ValueError("The tracker correction cannot fit this library.")
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 

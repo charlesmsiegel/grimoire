@@ -29,6 +29,7 @@ from functools import cached_property
 from .. import progress
 from . import _layout
 from ._layout import Layout
+from ._text import HEX32
 
 #: Largest file an interpreter reads into memory; larger ones are only hashed.
 READ_CAP = 16 << 20
@@ -161,6 +162,16 @@ def _is_reparse(info: os.stat_result) -> bool:
 
 def errno_name(error: OSError) -> str:
     return errno.errorcode.get(error.errno or 0, "EIO")
+
+
+def _tracker_coordinate(parts, info, layout):
+    """Tracker keys and fixed filenames are looked up by their ASCII spellings."""
+    final = parts[-1].casefold()
+    if stat.S_ISDIR(info.st_mode) and parts[0] == "campaigns":
+        return (len(parts) == 3 and final == "tracker"
+                or len(parts) == 4 and parts[2].casefold() == "tracker" and bool(HEX32.fullmatch(final)))
+    return stat.S_ISREG(info.st_mode) and (len(parts) == 1 and final == "config.md"
+                                          or layout.family == _layout.TRACKER_FIELD_LAYER)
 
 
 @dataclass
@@ -336,7 +347,7 @@ class Snapshot:
             return os.stat(parts[-1], dir_fd=dfd, follow_symlinks=False)
         return os.lstat(self._path(parts))
 
-    def _flat_lower_alias(self, parts: tuple[str, ...], dfd: int | None, info: os.stat_result) -> bool:
+    def _flat_lower_alias(self, parts: tuple[str, ...], dfd: int | None, info: os.stat_result, layout: Layout) -> bool:
         """Observe whether the tagged lowercase coordinate reaches this exact file or directory."""
         observed = parts[-1]
         records = len(parts) == 4 and parts[0] in ("worlds", "campaigns") and parts[2] in _layout.FLAT_KINDS
@@ -346,8 +357,9 @@ class Snapshot:
                     and observed.casefold() in ("facts.json", *_layout.RELATIONSHIP_FILES))
         quick_replies = (len(parts) == 3 and parts[0] in ("worlds", "campaigns")
                          and observed.lower() == "quick_replies.json" and stat.S_ISREG(info.st_mode))
-        name = observed.casefold() if journal or standing else observed.lower()
-        if not (records or journal or standing or quick_replies) or name == observed or not name.isascii():
+        tracker = _tracker_coordinate(parts, info, layout)
+        name = observed.casefold() if journal or standing or tracker else observed.lower()
+        if not (records or journal or standing or quick_replies or tracker) or name == observed or not name.isascii():
             return False
         try:
             alias = self._lstat((*parts[:-1], name), dfd)
@@ -388,7 +400,7 @@ class Snapshot:
         if device != self._root_device:
             return self._refuse(entry, "mount_point")
         try:
-            entry.flat_lower_alias = self._flat_lower_alias(parts, dfd, info)
+            entry.flat_lower_alias = self._flat_lower_alias(parts, dfd, info, layout)
         except OSError as error:
             self._unreadable(entry, error)
             return None

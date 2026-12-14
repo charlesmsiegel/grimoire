@@ -52,6 +52,7 @@ class Proposal:
     total: int = 0
     cleanup: Callable[[], None] | None = None
     v1_file_coverage: dict | None = None
+    authorize: Callable[[], None] | None = None
 
     def describe(self, offset: int = 0) -> dict:
         files = self.files if self.page is None else self.page(offset)
@@ -77,9 +78,9 @@ class Proposals:
         return proposal_id
 
     def add(self, kind: str, *, preview: Callable[[], dict[str, bytes]], commit: Callable[[], dict], view: dict,
-            files: list[dict], reject: Callable[[], None] | None = None) -> Proposal:
+            files: list[dict], reject: Callable[[], None] | None = None, authorize: Callable[[], None] | None = None) -> Proposal:
         return self.hold(Proposal(self.new_id(), kind, preview, commit, view, preview_digest(kind, preview()),
-                                  files, reject))
+                                  files, reject, authorize=authorize))
 
     def hold(self, proposal: Proposal) -> Proposal:
         while len(self._held) >= self._limit and self._held:

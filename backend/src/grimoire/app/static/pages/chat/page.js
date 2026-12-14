@@ -5,6 +5,7 @@
 // only once posted. Everything shown from the library (card text, model output) is set as text, never as markup.
 
 import { historicalChat } from "./recovered.js";
+import { trackerSceneSetup } from "../tracker-fields.js";
 import { makeReferenceIntent } from "./reference-intent.js";
 import { makeDirection } from "./direction.js";
 import { makeQuickReplies } from "./quick-replies.js";
@@ -718,6 +719,7 @@ export async function mount(root, ctx) {
       ctx.has("sync") ? ui.button("Sync", () => run(sync), { size: "small" }) : null,
       scope && scope.title && ctx.registered("campaign") ? ui.buttonLink("Campaign hub", "campaign", [scope.campaign], undefined, { size: "small" }) : null);
     return [el("section", { class: "chat-section" }, facts, actions), directorSection(), voiceReview,
+      scene.recovered_history ? trackerSceneSetup(ctx, chat) : null,
       boundSection(), mending(scene), notesSection(scene)];
   }
 
