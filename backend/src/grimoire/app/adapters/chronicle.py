@@ -320,6 +320,46 @@ def _clock(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
         raise _clock_failure(error) from None
 
 
+def _imported_clock(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from grimoire.import_v1.clock_archive import FAILURES, view
+    from grimoire.store.jsonfmt import is_etag
+
+    _director(args, "The imported campaign clock")
+    scope = _campaign(args)
+    selected, expected = args.get("edition"), args.get("expected")
+    if selected is not None and (type(selected) is not str or len(selected) > 220):
+        raise ApiRefused("invalid_field", "Choose an approved clock edition.")
+    if expected is not None and not is_etag(expected):
+        raise ApiRefused("invalid_field", "Choose a valid reviewed clock revision.")
+    offset = _whole(args, "offset", 0, 100_000_000, default=0)
+    limit = _whole(args, "limit", 1, 100, default=100)
+    try:
+        return view(ctx.store, ctx.owner, scope, selected=selected, expected=expected, offset=offset, limit=limit)
+    except FAILURES as error:
+        raise ApiRefused("clock_history_unavailable", "The approved clock history could not be opened.") from error
+
+
+def _imported_clock_originals(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from base64 import b64encode
+
+    from grimoire.import_v1.clock_archive import FAILURES, originals
+    from grimoire.store.jsonfmt import is_etag
+
+    _director(args, "The imported campaign clock")
+    scope = _campaign(args)
+    path, sha = args.get("path"), args.get("sha256")
+    if (path is not None or sha is not None) and (type(path) is not str or type(sha) is not str
+                                                 or not is_etag("sha256:" + sha)):
+        raise ApiRefused("invalid_field", "Choose an approved clock original.")
+    try:
+        value = originals(ctx.store, ctx.owner, scope, path=path, sha=sha)
+    except FAILURES as error:
+        raise ApiRefused("clock_original_unavailable", "The approved clock original could not be verified.") from error
+    if path is None:
+        return {"originals": value}
+    return {"path": path, "sha256": sha, "original": b64encode(value).decode("ascii")}
+
+
 def _planned(ctx: AdapterContext, args: Mapping[str, object]):  # type: ignore[no-untyped-def]
     """The 055 plan the request names, built against its ``expected`` etag (nothing is written)."""
     _director(args, "the campaign clock")
@@ -617,6 +657,7 @@ def _imported_journal_originals(ctx, args):
 
 ADAPTER = Adapter("chronicle", owner="115",
                   ops={"clock": _calendar(_clock), "clock_plan": _calendar(_clock_plan),
+                       "imported_clock": _imported_clock, "imported_clock_originals": _imported_clock_originals,
                        "clock_commit": _calendar(_clock_commit),
                        "memory": _memory, "remember": _remember, "coverage": _coverage,
                        "imported_history": _imported_history, "correct_imported_recap": _correct_imported_recap,

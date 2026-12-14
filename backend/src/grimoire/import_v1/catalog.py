@@ -274,7 +274,7 @@ class Catalog:
                                             "full_verification_required")
             phase("Planning selected V1 items", len(scope.worlds) + len(scope.campaigns), "items")
             description = scope.describe()
-            description["scope_digest"] = digest(encoded([description, sorted(observed.items())]))
+            description["scope_digest"] = digest(encoded([description, sorted(named.items())]))
             plan = plan_verified(self.store, projected, snap.read, scope.selection, handle=handle, owner=owner,
                                  clock=self.clock, reviewed_scope=description, source_origin=origin(src, b["source_key"]),
                                  instruction_origin=(src, b["source_key"]),

@@ -13,6 +13,7 @@ import { campaignName, count } from "../campaign/logic.js";
 import { advanceMinutes, newOperationId, parseTime, planText, statusText, topicId } from "./logic.js";
 import { showImported } from "./imported.js";
 import { journalPanel } from "./journal.js";
+import { importedClockPanel } from "./v1-clock.js";
 
 const AUDIENCES = [{ value: "table", label: "Table view" }, { value: "director", label: "Director view" }];
 const KINDS = [{ value: "deadline", label: "Deadline" }, { value: "reminder", label: "Reminder" }, { value: "trigger", label: "Trigger" }];
@@ -94,6 +95,7 @@ async function showClock(slot, ctx, campaign) {
   slot.replaceWith(node);
   const body = el("div", { class: "g-stack" });
   node.append(body);
+  if (ctx.has("chronicle.imported_clock")) node.append(importedClockPanel(ctx, campaign));
   // The plan under review, if any: { args, plan }. It is committed exactly as reviewed, with its own operation id,
   // so a commit retried after a lost answer finds the operation it already made.
   let review = null;

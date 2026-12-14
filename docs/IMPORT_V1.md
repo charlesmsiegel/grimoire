@@ -138,6 +138,12 @@ Player text shortcuts appear near the composer. Insert appends to a Speech draft
 
 Director notes, rolls, scene tasks, openers and future action kinds remain with their source data. The import report tracks the actions that still need V2 consumers. Authored revisions and original downloads travel with the library through paired sync. Edits require the current revision, and repeat review preserves local changes.
 
+### Campaign clock
+
+The Director's **Campaign clock** can start from an explicit V1 moment on a verified Gregorian or Hebrew calendar. Review the whole campaign to approve its clock and calendar files. The **Imported clock history** panel keeps the stored V1 moment, each available movement and its source row, approved earlier editions and exact original downloads. A date-only source stays marked as date-only in its history. V2 starts computation at midnight that day.
+
+An already initialized V2 clock keeps its changes and deadlines while another reviewed V1 edition is added to the history. A custom provider, a possible V1 plugin override or uncertain clock information appears with the reason the saved moment needs review. The V1 Chronicle-date fallback, secondary calendars, holidays, weather and context use keep their pending coverage.
+
 ## Scene history and original files
 
 Open the scene from Chats. The historical view retains the source label, order, excluded text, rolls and transitions. **Show stage directions** reveals inline V1 Note posts to the owner. An owner can edit a direction at its original position and save the original Markdown, including comments and line endings. Both the verified file and current authored directions travel through normal paired-device sync.

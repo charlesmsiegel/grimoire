@@ -23,6 +23,7 @@ SEVERITY = {
     "invalid_scene_name": "warning", "missing_scene_identity": "warning",
     "duplicate_scene_identity": "warning", "unknown_fields": "info", "dangling_ref": "warning",
     "case_variant_name": "blocking",
+    "calendar_lookup_unavailable": "warning",
     # campaigns
     "invalid_ledger": "blocking", "invalid_ledger_entry": "warning", "world_missing": "warning",
     "world_case_variant": "warning", "missing_locked_version": "warning",

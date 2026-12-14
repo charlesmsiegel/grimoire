@@ -320,7 +320,7 @@ def _with_response_files(plan, scene, record):
         family, path = item["family"], item["path"]
         if family in (
             "history_knowledge", "change_journal", "campaign_facts", "relationship_standing", "relationship_history",
-            QUICK_REPLIES, TRACKER_FIELD_LAYER,
+            QUICK_REPLIES, TRACKER_FIELD_LAYER, "campaign_clock", "campaign_calendar",
         ) or family in CHRONICLE_FILES:
             continue
         if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):

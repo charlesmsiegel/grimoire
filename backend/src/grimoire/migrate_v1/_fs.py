@@ -22,7 +22,7 @@ import hashlib
 import os
 import stat
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -44,6 +44,13 @@ FD_WALK = (os.scandir in os.supports_fd and os.open in os.supports_dir_fd
            and os.stat in os.supports_dir_fd and hasattr(os, "O_DIRECTORY")
            and hasattr(os, "O_NOFOLLOW"))
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def calendar_plugin_lookup(parts: Sequence[str]) -> bool:
+    """Match the released calendar glob using this filesystem's filename rules."""
+    return (parts[0].casefold() == "calendars" and
+            (len(parts) == 1 or len(parts) == 2 and not parts[1].startswith("_")
+             and os.path.normcase(parts[1]).endswith(".py")))
 
 
 class SourceChanged(RuntimeError):
@@ -355,17 +362,19 @@ class Snapshot:
 
     def _flat_lower_alias(self, parts: tuple[str, ...], dfd: int | None, info: os.stat_result, layout: Layout) -> bool:
         """Observe whether the tagged lowercase coordinate reaches this exact file or directory."""
-        observed = parts[-1]
-        records = len(parts) == 4 and parts[0] in ("worlds", "campaigns") and parts[2] in _layout.FLAT_KINDS
-        journal = (len(parts) == 3 and parts[0] == "campaigns" and observed.casefold() == "journal.json"
+        actual = parts[-1]
+        flat = len(parts) == 4 and parts[0] in ("worlds", "campaigns") and parts[2] in _layout.FLAT_KINDS
+        plugin_directory = len(parts) == 1 and actual.casefold() == "calendars" and stat.S_ISDIR(info.st_mode)
+        clock_path = len(parts) == 3 and parts[0] == "campaigns" and actual.casefold() in _layout.CAMPAIGN_CLOCK_FILES
+        journal = (len(parts) == 3 and parts[0] == "campaigns" and actual.casefold() == "journal.json"
                    and stat.S_ISREG(info.st_mode))
         standing = (len(parts) == 3 and parts[0] == "campaigns" and stat.S_ISREG(info.st_mode)
-                    and observed.casefold() in ("facts.json", *_layout.RELATIONSHIP_FILES))
+                    and actual.casefold() in ("facts.json", *_layout.RELATIONSHIP_FILES))
         quick_replies = (len(parts) == 3 and parts[0] in ("worlds", "campaigns")
-                         and observed.lower() == "quick_replies.json" and stat.S_ISREG(info.st_mode))
+                         and actual.lower() == "quick_replies.json" and stat.S_ISREG(info.st_mode))
         tracker = _tracker_coordinate(parts, info, layout)
-        name = observed.casefold() if journal or standing or tracker else observed.lower()
-        if not (records or journal or standing or quick_replies or tracker) or name == observed or not name.isascii():
+        name = actual.casefold() if plugin_directory or clock_path or journal or standing or tracker else actual.lower()
+        if not (flat or plugin_directory or clock_path or journal or standing or quick_replies or tracker) or name == actual or not name.isascii():
             return False
         try:
             alias = self._lstat((*parts[:-1], name), dfd)
@@ -428,15 +437,21 @@ class Snapshot:
         entry.disposition = _layout.REFUSED
         entry.reason = reason
         entry.size = None
-        code = "mount_point" if reason == "mount_point" else "refused_entry"
-        self.notes.append(WalkNote(code, "blocking", entry.path, reason))
+        if calendar_plugin_lookup(entry.path.split("/")):
+            self.notes.append(WalkNote("calendar_lookup_unavailable", "warning", entry.path, reason))
+        else:
+            code = "mount_point" if reason == "mount_point" else "refused_entry"
+            self.notes.append(WalkNote(code, "blocking", entry.path, reason))
         return None
 
     def _unreadable(self, entry: Entry, error: OSError) -> None:
         entry.disposition = _layout.UNREADABLE
         entry.reason = errno_name(error)
         entry.sha256 = None
-        self.notes.append(WalkNote("unreadable", "blocking", entry.path, entry.reason))
+        if calendar_plugin_lookup(entry.path.split("/")):
+            self.notes.append(WalkNote("calendar_lookup_unavailable", "warning", entry.path, entry.reason))
+        else:
+            self.notes.append(WalkNote("unreadable", "blocking", entry.path, entry.reason))
 
     # ---- descriptor helpers ---------------------------------------------------------
 

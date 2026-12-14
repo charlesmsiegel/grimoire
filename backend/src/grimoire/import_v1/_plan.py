@@ -276,6 +276,7 @@ class ImportPlan:
     source_expected: dict = field(default_factory=dict)
     journal_heads: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     fact_heads: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+    clock_watch: dict[str, str | None] = field(default_factory=dict)
     source_components: dict = field(default_factory=dict)
     targets: dict[str, _Target] = field(default_factory=dict)
     unresolved: list[dict] = field(default_factory=list)
@@ -441,6 +442,7 @@ class ImportPlan:
         from ._instruction_sources import publish_files
         from ._journal_publish import publish_journal
         from ._fact_publish import publish_facts
+        from ._clock_publish import publish_clock
         from ._knowledge_publish import protect_campaign
         from ._chronicle_publish import publish_chronicle
         from ._relationship_publish import publish_relationships
@@ -449,6 +451,7 @@ class ImportPlan:
         publish_files(self, admitted)
         publish_quick_replies(self, mapper, admitted)
         for campaign, taken in admitted.values():
+            publish_clock(self, mapper, campaign)
             for actor in campaign.actors:
                 self._plan_actor(campaign, actor, taken)
             self._plan_chats(campaign)
@@ -1665,6 +1668,13 @@ class ImportPlan:
                     current = store.read_exact(path)
                     if (etag(current) if current is not None else None) != expected or held(store, source):
                         raise StaleWrite([(path, "fact approval changed or has a held revision")])
+            if self.clock_watch:
+                from .clock_archive import held
+
+                for path, expected in self.clock_watch.items():
+                    current = store.read_exact(path)
+                    if (etag(current) if current is not None else None) != expected or held(store, path):
+                        raise StaleWrite([(path, "clock approval or native scope changed or has a held revision")])
             prepared = self._preview if isinstance(self._preview, PreparedPreview) else None
             spent = frozenset((approval, address, prepared.etags[address] if prepared is not None
                                else payload_digest(self._preview[address]))
