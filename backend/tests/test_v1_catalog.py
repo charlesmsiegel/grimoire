@@ -139,7 +139,12 @@ def test_campaign_then_whole_parent_adds_link_and_repeat_is_empty(fixture):
     assert repeated.preview() == {}
 
 
-def test_receipt_only_when_campaign_already_supplied_all_supported_world_content(fixture):
+def test_full_world_review_records_empty_shortcut_layer_without_rewriting_campaign_dependencies(fixture):
+    from grimoire.import_v1.quick_reply_records import address
+    from grimoire.import_v1.quick_reply_view import open_layer
+    from grimoire.store.layout import manifest_parts
+    from store_helpers import OWNER
+
     env, catalog = fixture
     world = env.v1 / "worlds/saltmarch/characters/mara"
     for family in ("locations", "groups", "lore", "greetings"):
@@ -150,10 +155,16 @@ def test_receipt_only_when_campaign_already_supplied_all_supported_world_content
         (world / name).unlink()
     gen = catalog.refresh(env.v1, ARCHIVE)["generation"]
     preview(catalog, gen, campaigns=[CAMPAIGN_ID]).apply()
+    world_scope = "world:saltmarch"
+    assert open_layer(env.store, OWNER, ARCHIVE, world_scope)[0] is None
     whole = preview(catalog, gen, worlds=["saltmarch"])
-    assert whole.preview()
-    assert all(p.startswith("sources/import/fixture/") for p in whole.preview()), whole.preview().keys()
+    written = set(whole.preview())
+    native = {path for path in written if not path.startswith(f"sources/import/{ARCHIVE}/")}
+    source = "/".join(manifest_parts(address(ARCHIVE, world_scope).source))
+    assert len(native) == 2 and source in native
+    assert all(path.startswith(source.rpartition("/")[0] + "/") for path in native)
     whole.apply()
+    assert open_layer(env.store, OWNER, ARCHIVE, world_scope)[0]["state"] == "empty"
     assert preview(catalog, gen, worlds=["saltmarch"]).preview() == {}
 
 

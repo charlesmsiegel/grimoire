@@ -53,7 +53,7 @@ CAMPAIGN_UNSUPPORTED_FILES = frozenset({
     "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json", "clock.json",
     "weather.json", "tracker.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
     "commits.json", "provenance.json", "played.json", "attempts.json", "replay.json",
-    "authors_notes.json", "quick_replies.json", "membership_review_tokens.json", "revision.txt",
+    "authors_notes.json", "membership_review_tokens.json", "revision.txt",
     "activity.txt", "plotmap.json"})
 CAMPAIGN_UNSUPPORTED_DIRS = frozenset({"response-prompts", "tracker", "rewrites", "prompts",
                                        "scene-history", "sheets"})
@@ -159,6 +159,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(RELATIONSHIP_FILES[name.casefold()], **scope)
         if campaign and name.casefold() == "facts.json":
             return _interpreted(CAMPAIGN_FACTS, **scope)
+        if name.casefold() == "quick_replies.json":
+            return _interpreted("quick_replies", **scope)
         if campaign and name in CAMPAIGN_UNSUPPORTED_FILES:
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:

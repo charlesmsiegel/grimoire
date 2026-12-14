@@ -34,7 +34,7 @@ from grimoire.comms import TransmissionError, Unread, read_message
 from grimoire.core import DIRECTOR
 from grimoire.core.authority import AuthorityError, ControlAssignment, PlayerContribution, submit_contribution
 from grimoire.core.identity import ChatRef, InstanceRef
-from grimoire.intent import RoutingContext, Utterance, route
+from grimoire.intent import Intent, RoutingContext, Utterance, route
 from grimoire.intent.text import wrapped
 from grimoire.ledgers.codec import ControlChange
 from grimoire.play.scene import Scene, _audience, _follows, _name_index, _refuse, _seen
@@ -76,14 +76,15 @@ class Contribution:
 
 
 def read_post(scene: Scene, chat: ChatRef, principal: str, actor: InstanceRef, text: object, mode: str, *,
-              tid: str, number: int, contribution_id: str) -> Post:
+              tid: str, number: int, contribution_id: str, literal_speech: bool = False) -> Post:
     """``text`` as ``principal``'s post for ``actor``, read as a post of turn ``tid`` would be: 008 routes it, 003
     accepts it only from the actor's controller, and 032 says who hears it. Writes nothing; refusals name why."""
     if not isinstance(text, str) or not text.strip():
         raise _refuse("no_content", "a post needs text")
     try:
         utterance = Utterance(text, mode)
-        intent = route(utterance, RoutingContext(active_pc=actor.instance_id, can_direct=False))
+        intent = (Intent("pc_speech", text.strip(), "quoted", "", actor_id=actor.instance_id) if literal_speech
+                  else route(utterance, RoutingContext(active_pc=actor.instance_id, can_direct=False)))
     except ValueError as error:
         raise _refuse("invalid_field", str(error)[:200]) from None
     if intent.kind == "uncertain":

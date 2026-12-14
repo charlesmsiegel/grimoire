@@ -309,6 +309,7 @@ class ImportPlan:
     chronicle_heads: set[str] = field(default_factory=set)
     chronicle_admission_etags: dict[str, str] = field(default_factory=dict)
     chronicle_mapping: list[dict] = field(default_factory=list)
+    quick_reply_heads: set[str] = field(default_factory=set)
     response_snapshots: dict = field(default_factory=dict)
     local_scene_state: dict[str, set[str] | None] = field(default_factory=dict)
     upgrading: set[ChatRef] = field(default_factory=set)
@@ -439,7 +440,9 @@ class ImportPlan:
         from ._knowledge_publish import protect_campaign
         from ._chronicle_publish import publish_chronicle
         from ._relationship_publish import publish_relationships
+        from ._quick_reply_publish import publish_quick_replies
         publish_files(self, admitted)
+        publish_quick_replies(self, mapper, admitted)
         for campaign, taken in admitted.values():
             for actor in campaign.actors:
                 self._plan_actor(campaign, actor, taken)
@@ -1677,6 +1680,12 @@ class ImportPlan:
                 current = store.read_exact(path)
                 if current is None or etag(current) != expected:
                     raise StaleWrite([(path, "the approved chronicle changed during review")])
+            if self.quick_reply_heads:
+                from .quick_reply_view import held
+
+                conflicts = sorted(path for path in self.quick_reply_heads if held(store, path))
+                if conflicts:
+                    raise StaleWrite([(path, "a quick-reply conflict arrived during review") for path in conflicts])
             for cid, scope_path in sorted(self.relied_scopes.items()):
                 if store.campaign_presence(cid) != "present" or store.read_exact(scope_path) is None:
                     raise StaleWrite([(scope_path, "removed")])  # never add to a campaign deleted since the plan

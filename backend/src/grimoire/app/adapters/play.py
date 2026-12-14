@@ -259,9 +259,55 @@ def _detach(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     return _scene(ctx, chat)
 
 
+def _quick_replies(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from grimoire.import_v1.quick_reply_view import QuickRepliesUnavailable, effective
+    from grimoire.store import StoreError
+
+    chat = _chat(args)
+    try:
+        return effective(ctx.store, ctx.owner, chat)
+    except (QuickRepliesUnavailable, KeyError, TypeError, ValueError, OSError, StoreError) as error:
+        raise ApiRefused("quick_replies_unavailable", "The reviewed quick-reply layers are unavailable.") from error
+
+
+def _insert_quick_reply(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from grimoire.play.quick_replies import select
+
+    chat = _chat(args)
+    selected = select(ctx.store, ctx.owner, chat, _text(args, "shortcut", limit=64),
+                      _text(args, "expected", limit=80), "insert")
+    return {"text": selected["text"]}
+
+
+def _send_quick_reply(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from grimoire.play.quick_replies import post
+
+    chat = _chat(args)
+    stored, posted = post(ctx.runner, chat, ctx.handle, _text(args, "shortcut", limit=64),
+                          _text(args, "expected", limit=80), _text(args, "activation", limit=80))
+    return {"scene": _scene(ctx, chat), "posted": posted, "turn": stored.record.turn_id, "revision": stored.etag}
+
+
+def _answer_quick_reply(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from grimoire.scene.model import SceneRefused
+
+    chat = _chat(args)
+    target = (_text(args, "turn", limit=128), _text(args, "revision", limit=80),
+              _text(args, "activation", limit=80))
+    try:
+        ctx.runner.generate(chat, ctx.handle, _quick_turn=target)
+    except SceneRefused as error:
+        if error.reason != "nothing_to_generate":
+            raise
+        ctx.runner.generate(chat, ctx.handle, director=True, speakers=(), _quick_turn=target)
+    return _scene(ctx, chat)
+
+
 ADAPTER = Adapter("play", owner="111", ops={
     "sources": _sources, "options": _options, "start": _start, "post": _post, "add_card": _add_card,
     "withdraw": _withdraw, "strike": _strike, "repairs": _repairs, "detach": _detach,
+    "quick_replies": _quick_replies, "quick_reply_insert": _insert_quick_reply, "quick_reply_send": _send_quick_reply,
+    "quick_reply_answer": _answer_quick_reply,
     **play_story.OPS,  # the recap, the Story timeline and bookmarks
     **play_compare.OPS,  # keeping chosen lines of several takes
     **play_imagine.OPS,  # 073: a hypothetical reply, saved nowhere

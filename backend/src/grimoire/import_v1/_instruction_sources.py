@@ -10,6 +10,7 @@ from grimoire.migrate_v1._layout import CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATION
 from grimoire.scene_material import SourceFile
 from grimoire.store.jsonfmt import etag
 from grimoire.store.layout import address_parts
+from .quick_reply_records import FAMILY as QUICK_REPLIES
 
 _CAMPAIGN_FILES = {"responses.json": "responses", "authors_notes.json": "authors_notes",
                    "default_prompt.md": "campaign_default", "regex.json": "campaign_regex",
@@ -33,6 +34,8 @@ def _campaign_file(rest, scenes, identities):
         return CHANGE_JOURNAL
     if len(rest) == 1 and rest[0].casefold() == "facts.json":
         return CAMPAIGN_FACTS
+    if len(rest) == 1 and rest[0].casefold() == "quick_replies.json":
+        return QUICK_REPLIES
     if len(rest) == 2 and rest[0] == "scenes":
         for suffix, family in ((".alts.json", "alternates"), (".steering.json", "steering"), (".review.json", "review_witness")):
             if rest[1].endswith(suffix) and rest[1].removesuffix(suffix) in scenes:
@@ -85,7 +88,12 @@ def map_files(mapper):
         if len(parts) < 3 or row.get("kind") != "file" or not row.get("sha256"):
             continue
         root, scope, *rest = parts
-        if root == "worlds" and scope in mapper.sel.worlds and rest in (["default_prompt.md"], ["regex.json"]):
+        if (root == "worlds" and scope in mapper.sel.worlds and len(rest) == 1
+                and rest[0].casefold() == "quick_replies.json"):
+            if scope not in mapper.m.get("reviewed_full_worlds", mapper.sel.worlds):
+                continue
+            family, dest = QUICK_REPLIES, mapper.sel.worlds[scope]
+        elif root == "worlds" and scope in mapper.sel.worlds and rest in (["default_prompt.md"], ["regex.json"]):
             family = "world_default" if rest[0] == "default_prompt.md" else "world_regex"
             dest = mapper.sel.worlds[scope]
         elif root == "campaigns" and scope in campaigns:
