@@ -471,7 +471,7 @@ print(json.dumps([config.tracker_enabled(), fields.effective({CAMPAIGN_ID!r}, {S
             # Root structural case variants are blocked by the general scanner even
             # when Tracker's literal config lookup was unambiguous in V1.
             assert env.manifest["status"] == "blocked"
-            assert any(row["code"] == "case_variant_name" and row["path"] == "Config.md"
+            assert any(row["code"] == "case_variant_name" and "Config.md" in row["paths"]
                        for row in env.manifest["findings"])
             (env.v1 / "Config.md").unlink()
             env.rescan()
