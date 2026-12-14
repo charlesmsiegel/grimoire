@@ -176,6 +176,21 @@ def _selected_snapshot(snapshot, actors):
     return replace(snapshot, body=body, original_allowed=snapshot.original_allowed and body == snapshot.body)
 
 
+def _partial_cast_campaigns(mapper):
+    """An explicit portrayal skip also protects values left by a departed actor."""
+    prefix = f"v1:{mapper.archive}:"
+    declined_scopes = set()
+    for skip in mapper.sel.skip:
+        if skip.startswith(prefix):
+            parts = tuple(skip.removeprefix(prefix).split("/"))
+            if classify(parts, False).family in ("card", "persona"):
+                declined_scopes.add(parts[:2])
+    partial = {cid for cid, _ in mapper.declined_appearances}
+    partial.update(row["id"] for row in mapper.m["campaigns"]
+                   if ("campaigns", row["id"]) in declined_scopes or ("worlds", row.get("world")) in declined_scopes)
+    return partial
+
+
 def capture(mapper):
     """Capture private Tracker evidence inside the reviewed owning campaign."""
     campaigns = {campaign.v1_id: campaign for campaign in mapper.out.campaigns}
@@ -190,6 +205,7 @@ def capture(mapper):
     for path in mapper.entries:
         names[path.casefold()].append(path)
     folders = _exact_inputs(mapper.entries, campaigns)
+    partial_cast = _partial_cast_campaigns(mapper)
     for cid, lifetime in selected:
         folders.setdefault((cid, lifetime), {})
     for (cid, lifetime), files in folders.items():
@@ -197,8 +213,8 @@ def capture(mapper):
         scope = str(ScopeRef(campaign.campaign_id))
         folder = f"campaigns/{cid}/tracker/{lifetime}"
         scene = selected.get((cid, lifetime)) if counts[cid, lifetime] == 1 else None
-        declined_cast = any(campaign == cid for campaign, _ in mapper.declined_appearances)
-        if scene is None and partial_campaign(mapper, cid):
+        declined_cast = cid in partial_cast
+        if scene is None and (declined_cast or partial_campaign(mapper, cid)):
             for named in files.values():
                 for path, _ in named:
                     mapper.unresolved(mapper.legacy(path), "tracker_snapshot_review_scope_pending")
@@ -272,7 +288,7 @@ def capture(mapper):
 
 def _cast_watches(mapper, bindings):
     """Capture the appearance and portrayal inputs used to exclude declined cast values."""
-    partial = {cid for cid, _ in mapper.declined_appearances} & bindings
+    partial = _partial_cast_campaigns(mapper) & bindings
     parents = {row["id"]: row.get("world") for row in mapper.m["campaigns"] if row["id"] in partial}
     files, actors = set(), set()
     for campaign in mapper.out.campaigns:

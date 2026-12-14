@@ -344,7 +344,7 @@ def test_tracker_history_approval_checks_connected_sources(tmp_path, entry, chan
             assert files_of(desk.folder) == before
 
 
-@pytest.mark.parametrize("change", ["appearance", "campaign_card", "world_card", "unrelated"])
+@pytest.mark.parametrize("change", ["appearance", "campaign_card", "world_card", "unrelated", "departed", "returned"])
 def test_tracker_partial_cast_approval_rechecks_connected_portrayal_sources(tmp_path, change):
     from grimoire.import_v1.tracker_history_view import detail, list_history
     from grimoire.reviewapi import ReviewRefused
@@ -369,6 +369,16 @@ def test_tracker_partial_cast_approval_rechecks_connected_portrayal_sources(tmp_
     paths = {"appearance": f"{CAMPAIGN}/appearances.json", "campaign_card": f"{CAMPAIGN}/characters/mara/default.json",
              "world_card": "worlds/saltmarch/characters/mara/default.json",
              "unrelated": "worlds/saltmarch/characters/unrelated/default.json"}
+    if change in ("departed", "returned"):
+        appearances_path = paths["appearance"]
+        paths[change] = appearances_path
+        full_roster = (source / appearances_path).read_bytes()
+        roster = json.loads(full_roster)
+        del roster["characters/seraphine"]
+        without_seraphine = json.dumps(roster)
+        write(source, appearances_path, without_seraphine)
+        values["characters:seraphine"] = {"present": True, "fields": {"motive": {"value": "Declined value", "aware": []}}}
+        write(source, snapshot, json.dumps({"version": 1, "snapshot": values}))
     affected = paths[change]
     with Desk(secured(tmp_path / "library"), home=home) as desk:
         def preview():
@@ -378,13 +388,15 @@ def test_tracker_partial_cast_approval_rechecks_connected_portrayal_sources(tmp_
 
         approval = preview()
         before = files_of(desk.folder)
-        if change == "appearance":
+        if change == "returned":
+            (source / affected).write_bytes(full_roster)
+        elif change == "appearance":
             appearances = json.loads((source / affected).read_bytes())
             del appearances["characters/mara"]
             write(source, affected, json.dumps(appearances))
-        else:
+        elif change != "departed":
             write(source, affected, "{invalid portrayal")
-        if change == "unrelated":
+        if change in ("unrelated", "departed"):
             assert desk("proposal.apply", **approval)["state"] == "applied"
         else:
             with pytest.raises(ReviewRefused) as caught:
@@ -394,9 +406,11 @@ def test_tracker_partial_cast_approval_rechecks_connected_portrayal_sources(tmp_
             assert desk("proposal.apply", **preview())["state"] == "applied"
         shown = list_history(desk.store, OWNER, V1_CHAT.scope, V1_CHAT)
         assert any(row["path"] == snapshot for row in shown["originals"]) == (change == "unrelated")
+        assert all(b"Declined value" not in data for data in files_of(desk.folder).values() if data is not None)
         if any(row["key"] == key for row in shown["rows"]):
             row = detail(desk.store, OWNER, V1_CHAT.scope, V1_CHAT, shown["lifetime"], shown["edition"], key)
-            assert ("Qualified value" in json.dumps(row)) == (change == "unrelated")
+            assert ("Qualified value" in json.dumps(row)) == (change in ("unrelated", "departed", "returned"))
+            assert "Declined value" not in json.dumps(row)
         else:
             assert change != "unrelated"
 
