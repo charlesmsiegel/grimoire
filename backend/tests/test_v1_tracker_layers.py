@@ -98,7 +98,7 @@ def test_malformed_tracker_layer_and_bad_sibling_have_distinct_outcomes():
         validate_layer({"change": {"clothing": {"type": "list"}}}, builtins(), scene=True)
 
 
-def test_inventory_tracks_only_portable_tracker_settings_and_layer_coordinates(tmp_path, tagged):  # noqa: F811
+def test_inventory_tracks_portable_tracker_settings_and_lifetime_coordinates(tmp_path, tagged):  # noqa: F811
     env = Env(tmp_path)
     campaign = f"{CAMPAIGN}/campaign.md"
     with closing(env.store):
@@ -107,8 +107,9 @@ def test_inventory_tracks_only_portable_tracker_settings_and_layer_coordinates(t
         write(env.v1, campaign, content.replace("---\n", "---\ntracker: off\n", 1))
         layer = f"{CAMPAIGN}/tracker/00000000000000000000000000000001/fields.json"
         snapshot = layer.replace("fields.json", "p-00000000000000000000000000000011.json")
-        for path in ("worlds/saltmarch/tracker.json", f"{CAMPAIGN}/tracker.json", layer, snapshot):
+        for path in ("worlds/saltmarch/tracker.json", f"{CAMPAIGN}/tracker.json", layer):
             write(env.v1, path, "{}")
+        write(env.v1, snapshot, '{"fixture-private-field":"SNAPSHOT-PRIVATE-VALUE"}')
         expected = run_tagged(tagged, env, f"""
 import json
 from grimoire.store.config import tracker_enabled
@@ -120,7 +121,7 @@ print(json.dumps([tracker_enabled(), enabled({CAMPAIGN_ID!r})]))
         manifest = env.rescan()
         rows = {entry["path"]: entry for entry in manifest["entries"]}
         assert rows[layer]["family"] == "tracker_field_layer"
-        assert rows[snapshot]["family"] == "campaign_state"
+        assert rows[snapshot]["family"] == "tracker_snapshot" and rows[snapshot]["sha256"]
         assert {rows[p]["family"] for p in ("worlds/saltmarch/tracker.json", f"{CAMPAIGN}/tracker.json")} == {"tracker_field_layer"}
         assert manifest["tracker_settings"] == {
             "library": {"path": "config.md", "status": "invalid", "value": "on"},

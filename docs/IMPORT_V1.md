@@ -264,7 +264,15 @@ Open **World tracker fields** in the World page's Director view, or **Campaign t
 
 A campaign field hidden by a new world definition can reappear when the world field is removed. V2 preserves the exact authored tracker layer JSON for download, including malformed or dormant directives. **Reviewed field editions** opens an earlier approved typed layer independently of its original download or the current settings. File coverage verifies each of these uses separately. A missing or held live dependency makes its settings unavailable until it is repaired. The owner can review competing versions in the Tracker panel when the paired device is reachable. A reused scene filename cannot take its predecessor's field layer. If the importer has yet to admit the new scene, the Director can inspect its pending field assignment and download the original under the campaign. Apply checks connected V1 Tracker evidence again and reports changed relative filenames, including a newly added layer. A complete source disconnection can still use the already reviewed snapshot.
 
-Historical Stage still uses its recorded presentation evidence. Per-post Tracker snapshots, actor-specific snapshot audiences and automated Tracker updates remain pending transfer uses. Import and settings review make zero provider calls.
+Historical Stage still uses its recorded presentation evidence. Actor-specific snapshot audiences and automated Tracker updates remain pending transfer uses. Import and settings review make zero provider calls.
+
+### Imported Tracker history
+
+Open a chat's **V1 scene history**, then **Open Tracker history in Director view**. An authenticated owner can inspect stored Tracker values per post or response variant, recorded status, changes, awareness and fields the user edited. V1's selected variant is labeled separately from inactive variants. A split response uses its final part. The Campaign hub's **Unassigned Tracker history** holds reviewed evidence whose scene or post could not be bound. An imported pending update appears interrupted, and a rebuilt V1 index identifies its synthetic status and unknown recorded result separately.
+
+Choose **Reviewed Tracker originals** to download an eligible index or snapshot exactly. Files containing unclassified process diagnostics receive an explicit custody finding, and their safely typed values can still be read. A deliberately declined scene, file or cast dependency does not gain new private custody. Typed records and exact originals have independent proofs and use regular paired sync. An earlier approved edition can be read while the current edition is held for device review. The importer rechecks connected Tracker sources at approval and can apply a frozen preview when V1 is disconnected. Actor context, live Tracker updates and editing recorded snapshots remain pending.
+
+An approval for part of the cast retains history supported by the selected actors and post evidence. A mixed original stays in V1 when some of its members were declined. Large index histories open in pages. Oversized change values remain in an eligible exact index download, while the other changes and snapshot values remain visible.
 
 ### Downloading original artwork
 

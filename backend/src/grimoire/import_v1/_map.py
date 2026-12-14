@@ -1203,6 +1203,8 @@ def map_verified(manifest: Mapping, selection: Selection, read: Callable[[str], 
     map_portrayals(mapper)
     from ._instruction_sources import map_files
     map_files(mapper)
+    from .tracker_history_inputs import capture as capture_tracker_history
+    mapper.tracker_history_inputs = capture_tracker_history(mapper)
     mapper.pictures()
     from ._placement_metadata import map_sidecars
     map_sidecars(mapper)

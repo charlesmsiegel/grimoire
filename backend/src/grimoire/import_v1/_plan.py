@@ -312,6 +312,9 @@ class ImportPlan:
     tracker_originals: list[dict] = field(default_factory=list)
     visibility_only: set[ChatRef] = field(default_factory=set)
     chronicle_heads: set[str] = field(default_factory=set)
+    tracker_history_mapping: list[dict] = field(default_factory=list)
+    tracker_history_heads: dict[str, tuple[str | None, tuple[str, ...]]] = field(default_factory=dict)
+    tracker_history_guard: Callable[[], object] | None = None
     chronicle_admission_etags: dict[str, str] = field(default_factory=dict)
     chronicle_mapping: list[dict] = field(default_factory=list)
     quick_reply_heads: set[str] = field(default_factory=set)
@@ -448,6 +451,7 @@ class ImportPlan:
         from ._relationship_publish import publish_relationships
         from ._quick_reply_publish import publish_quick_replies
         from ._tracker_layers_publish import publish_tracker_layers
+        from ._tracker_history_publish import publish as publish_tracker_history
         publish_files(self, admitted)
         publish_quick_replies(self, mapper, admitted)
         for campaign, taken in admitted.values():
@@ -460,6 +464,7 @@ class ImportPlan:
             publish_journal(self, mapper, campaign)
             publish_relationships(self, mapper, campaign)
             publish_facts(self, mapper, campaign)
+            publish_tracker_history(self, mapper, campaign)
 
         publish_tracker_layers(self, mapper, admitted)
         stage_sources = self.plan_stages(mapper, admitted, cast)
@@ -1398,6 +1403,8 @@ class ImportPlan:
             mapping["tracker_layers"] = self.tracker_layers
         if self.tracker_originals:
             mapping["tracker_originals"] = self.tracker_originals
+        if self.tracker_history_mapping:
+            mapping["tracker_history"] = self.tracker_history_mapping
         metadata = [{"ref": str(ref), "scope": picture.metadata_scope, "legacy_id": picture.legacy_id,
                      "metadata": picture.metadata,
                      **({"definition": str(picture.metadata_ref)} if picture.metadata_ref
@@ -1645,6 +1652,8 @@ class ImportPlan:
                 self.catalog_guard()
             if self.tracker_source_guard:
                 self.tracker_source_guard()
+            if self.tracker_history_guard:
+                self.tracker_history_guard()
             if not self._preview:
                 phase("No V1 changes to apply", 0, "paths")
                 return ImportResult({}, None, review)
@@ -1695,6 +1704,13 @@ class ImportPlan:
                         now_bytes = None
                     if now_bytes is None or etag(now_bytes) != target.etag:
                         raise StaleWrite([(path, "changed since the plan")])
+            if self.tracker_history_heads:
+                from .tracker_history_records import held
+
+                for path, (expected, required) in self.tracker_history_heads.items():
+                    current = store.read_exact(path)
+                    if (etag(current) if current is not None else None) != expected or held(store, path, required):
+                        raise StaleWrite([(path, "Tracker history approval changed or has a held revision")])
             if self.chronicle_heads:
                 from .chronicle_view import held
 
@@ -1837,7 +1853,8 @@ def plan_import(store: LibraryStore, source, manifest: Mapping, *, handle: objec
 
 
 def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, reviewed_scope=None,
-                  source_origin=None, guard=None, scope_evidence=None, expected_receipts=None, instruction_origin=None):
+                  source_origin=None, guard=None, scope_evidence=None, expected_receipts=None, instruction_origin=None,
+                  reviewed_visits=None):
     phase("Mapping verified V1 records")
     mapper = map_verified(manifest, chosen, read, owner)
     desired = mapper.out
@@ -1864,10 +1881,13 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
         plan.select_collection_images(library)
         plan.plan_records(mapper, library)
         if instruction_origin is not None:
-            from .tracker_layer_input import approval_guard
+            from .tracker_layer_input import approval_guard as layer_approval_guard
+            from .tracker_history_inputs import approval_guard as history_approval_guard
 
             whole = (reviewed_scope or {}).get("whole_library", manifest.get("reviewed_whole_library", False))
-            plan.tracker_source_guard = approval_guard(mapper, *instruction_origin, whole=whole)
+            plan.tracker_source_guard = layer_approval_guard(mapper, *instruction_origin, whole=whole)
+            plan.tracker_history_guard = history_approval_guard(
+                mapper, *instruction_origin, reviewed_lifetimes=plan.tracker_history_mapping, reviewed_visits=reviewed_visits)
         from ._mechanics import plan_packs
         plan_packs(plan, manifest, read)
         phase("Planning V1 images and placements", len(desired.placings), "total placements")

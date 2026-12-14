@@ -8,7 +8,9 @@ import re
 from grimoire.core.identity import ScopeRef
 from grimoire.library import LibraryPathError
 from grimoire.migrate_v1._layout import (
-    CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATIONSHIP_FILES, TRACKER_FIELD_LAYER, effective_file_spelling,
+    CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATIONSHIP_FILES, TRACKER_FIELD_LAYER,
+    TRACKER_INDEX, TRACKER_SNAPSHOT,
+    effective_file_spelling,
 )
 from grimoire.scene_material import SourceFile
 from grimoire.store import StoreError
@@ -251,7 +253,7 @@ def publish_files(plan, admitted):
         issue = "instruction_source_conflict"
         for record in source.records(data, plan.owner):
             path = "/".join(address_parts(record.address))
-            if source.family == TRACKER_FIELD_LAYER:
+            if source.family in (TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT):
                 try:
                     fits = plan.store.definition_fits(record.address)
                 except (LibraryPathError, StoreError, OSError):

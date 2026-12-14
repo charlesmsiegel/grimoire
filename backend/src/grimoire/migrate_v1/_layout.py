@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+import re
 
 from ._mechanics import member_role, sheet_coordinates
 
@@ -45,7 +46,10 @@ CAMPAIGN_LEDGERS = {"sync.md": "ledger_sync", "deleted.json": "ledger_deleted",
                     "detached.json": "ledger_detached", "appearances.json": "ledger_appearances"}
 CHANGE_JOURNAL = "change_journal"
 TRACKER_FIELD_LAYER = "tracker_field_layer"
-_TRACKER_SCENE_ID = re.compile(r"[0-9a-f]{32}")
+TRACKER_INDEX = "tracker_snapshot_index"
+TRACKER_SNAPSHOT = "tracker_snapshot"
+TRACKER_IDENTITY = re.compile(r"[0-9a-f]{32}")
+TRACKER_KEY = re.compile(r"(?:p-[0-9a-f]{32}|r-[0-9a-f]{32}-[0-9a-f]{32})")
 RELATIONSHIP_FILES = {"relationships.json": "relationship_standing",
                       "relationship_history.json": "relationship_history"}
 CAMPAIGN_FACTS = "campaign_facts"
@@ -176,9 +180,17 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
         return _UNKNOWN
     if head == "sheets" and (coords := sheet_coordinates(rest, scope)):
         return Layout(HASHED, "rules_sheet", coords)
-    if (campaign and len(rest) == 3 and head.casefold() == "tracker"
-            and _TRACKER_SCENE_ID.fullmatch(rest[1].casefold()) and name.casefold() == "fields.json"):
-        return Layout(HASHED, TRACKER_FIELD_LAYER, {**scope, "scene_identity": rest[1].casefold()})
+    if campaign and len(rest) == 3 and head.casefold() == "tracker":
+        identity = rest[1].casefold()
+        stem, _, extension = name.casefold().rpartition(".")
+        if TRACKER_IDENTITY.fullmatch(identity) and extension == "json":
+            coords = {**scope, "scene_identity": identity}
+            if stem == "fields":
+                return Layout(HASHED, TRACKER_FIELD_LAYER, coords)
+            if stem == "index":
+                return Layout(HASHED, TRACKER_INDEX, coords)
+            if TRACKER_KEY.fullmatch(stem):
+                return Layout(HASHED, TRACKER_SNAPSHOT, {**coords, "post_key": stem})
     if campaign and head in CAMPAIGN_UNSUPPORTED_DIRS:
         return _unsupported("campaign_state", **scope)
     if not campaign and head == "sheets":

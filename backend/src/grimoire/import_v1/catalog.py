@@ -280,6 +280,7 @@ class Catalog:
                                  instruction_origin=(src, b["source_key"]),
                                  expected_receipts=(receipts.manifest_etag, receipts.head_etag),
                                  scope_evidence=scope.coverage(observed),
+                                 reviewed_visits=options.includes,
                                  guard=lambda: self._approve(archive_id, generation))
             snap.verify_unchanged()
             self.check_current(archive_id, generation)

@@ -76,4 +76,8 @@ from . import prompt_history, quick_replies, tracker  # noqa: E402
 ADAPTERS = tuple(sorted((*ADAPTERS, prompt_history.ADAPTER, quick_replies.ADAPTER, tracker.ADAPTER),
                         key=lambda adapter: adapter.name))
 
+from . import tracker_history  # noqa: E402
+
+ADAPTERS = tuple(sorted((*ADAPTERS, tracker_history.ADAPTER), key=lambda adapter: adapter.name))
+
 __all__ = ["ADAPTERS"]

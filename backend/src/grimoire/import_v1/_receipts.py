@@ -269,3 +269,47 @@ def reviewed_head(store, archive, owner):
         if conflicts or not complete:
             raise unavailable()
         return fields, tuple(proof.items())
+
+
+def archived_receipts(store, archive, owner):
+    """Yield independently readable approvals for historical custody, newest first."""
+    from grimoire.peersync.pairing import pairing_ended
+    from grimoire.store import StoreError
+    from grimoire.store.replica import parse_exact
+    from grimoire.sync.turns import open_conflicts
+
+    source = f"import:{archive}"
+    manifest = store.read_source(source).manifest
+    if manifest.owner != owner or manifest.extra.get(MARKER) != {"archive_id": archive, "receipts": True}:
+        raise unavailable()
+    entity = RECEIPT_KIND, RECEIPT_ENTITY
+    head = SourceRef(source, *entity, manifest.heads.get("/".join(entity), ""))
+    _, limit = _identity(head)
+    anchor = "/".join(manifest_parts(source))
+
+    def held(path):
+        conflicts, complete = open_conflicts(store, path, (path,), require_kept=True,
+                                             ended=lambda peer: pairing_ended(store, peer))
+        return bool(conflicts) or not complete
+
+    def physical(ref):
+        parts = address_parts(ref)
+        path = "/".join(parts)
+        data = store.read_exact(path)
+        record = parse_exact(parts, data) if data is not None and not held(path) else None
+        if not isinstance(record, RecordEnvelope) or record.address != ref or record.owner != owner:
+            raise unavailable()
+        return StoredDefinition(ref, record.name, record, etag(data))
+
+    head_held = held(anchor)
+    names = store.source_entities(source).get(entity, ())
+    revisions = sorted((name for name in names if re.fullmatch(r"r[1-9][0-9]*", name)),
+                       key=lambda name: int(name[1:]), reverse=True)
+    for name in revisions:
+        try:
+            ref = head.at(name)
+            _, run = _identity(ref)
+            if run <= limit and (ref != head or not head_held):
+                yield resolved_payload(physical, physical(ref)), ref == head
+        except (KeyError, OSError, StoreError, TypeError, ValueError):
+            continue
