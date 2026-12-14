@@ -7,10 +7,10 @@ exactly one disposition. Interpreters later read every ``interpreted`` entry.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from ._mechanics import member_role, sheet_coordinates
-from ._text import HEX32
 
 DIRECTORY = "directory"
 INTERPRETED = "interpreted"
@@ -44,6 +44,7 @@ CAMPAIGN_LEDGERS = {"sync.md": "ledger_sync", "deleted.json": "ledger_deleted",
                     "detached.json": "ledger_detached", "appearances.json": "ledger_appearances"}
 CHANGE_JOURNAL = "change_journal"
 TRACKER_FIELD_LAYER = "tracker_field_layer"
+_TRACKER_SCENE_ID = re.compile(r"[0-9a-f]{32}")
 RELATIONSHIP_FILES = {"relationships.json": "relationship_standing",
                       "relationship_history.json": "relationship_history"}
 CAMPAIGN_FACTS = "campaign_facts"
@@ -173,7 +174,7 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
     if head == "sheets" and (coords := sheet_coordinates(rest, scope)):
         return Layout(HASHED, "rules_sheet", coords)
     if (campaign and len(rest) == 3 and head.casefold() == "tracker"
-            and HEX32.fullmatch(rest[1].casefold()) and name.casefold() == "fields.json"):
+            and _TRACKER_SCENE_ID.fullmatch(rest[1].casefold()) and name.casefold() == "fields.json"):
         return Layout(HASHED, TRACKER_FIELD_LAYER, {**scope, "scene_identity": rest[1].casefold()})
     if campaign and head in CAMPAIGN_UNSUPPORTED_DIRS:
         return _unsupported("campaign_state", **scope)

@@ -55,6 +55,10 @@ required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge
 executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
 skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
 missing = required - executed
+if "test_tracker_upgrade_uses_a_receipt_from_the_actual_previous_v2_importer" not in {
+    case.attrib["name"] for case in cases
+}:
+    missing.add("Tracker settings previous-writer comparison")
 if skipped or missing:
     raise SystemExit(f"Portrayal verification incomplete: skipped={skipped}, missing={missing}")
 PY

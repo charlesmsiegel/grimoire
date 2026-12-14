@@ -820,6 +820,8 @@ def test_tracker_upgrade_uses_a_receipt_from_the_actual_previous_v2_importer(tmp
 
     prior = "b8c2db88ce5cd8c9a96282a1b38d6c13e572c1d8"
     checkout = Path(__file__).resolve().parents[2]
+    if subprocess.run(["git", "cat-file", "-e", f"{prior}^{{commit}}"], cwd=checkout, capture_output=True).returncode:
+        pytest.skip("Fetch the exact preceding V2 writer used by the Tracker settings comparison.")
     previous = tmp_path / "previous"
     bundle = tmp_path / "previous.zip"
     state = tmp_path / "state"
