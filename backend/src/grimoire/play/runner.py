@@ -20,6 +20,7 @@ from .standing_instructions import fresh_instructions
 
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from functools import partial
 
@@ -42,6 +43,7 @@ from grimoire.core.perspective import actor_knowledge
 from grimoire.effective import chat_snapshot
 from grimoire.evidencestore import EvidenceLibrary
 from grimoire.generation import GenerationError, director_brief, npc_brief, plan_generation_turn, unrecognised
+from grimoire.generation.brief import director_messages
 from grimoire.generation.portrayal import PortrayalPolicy
 from grimoire.goals import Agenda, Choice, GoalError, check_agenda, choose, explain
 from grimoire.import_v1 import imported_voices
@@ -83,6 +85,7 @@ from grimoire.providers.meter import TurnMeter
 from grimoire.providers.request import freeze_messages
 from grimoire.runtime import GenerationRuntime, LabelRuntime, RunFence
 from grimoire.runtime.runtime import observe_npc_prompts
+from grimoire.providers.transport import RequestNotSent
 from grimoire.narration_review import ExtractionRuntime
 from . import continuity, steering
 from .context_view import context_view, pack_view
@@ -700,7 +703,8 @@ class SceneRunner:
 
     @traced("generate")
     def generate(self, chat: ChatRef, by, *, speakers: Iterable[InstanceRef] | None = None,
-                 director: bool = False, _direction=None, _opener=None, _offscreen=False, _quick_turn=None) -> Take:
+                 director: bool = False, _direction=None, _opener=None, _offscreen=False,
+                 _quick_turn=None, _director_groups=False) -> Take:
         """One new proposed take for the open turn (a turn with no post is opened when none is).
 
         Each speaker's call is briefed from its own knowledge and only what it heard; a director reply,
@@ -720,6 +724,8 @@ class SceneRunner:
                     or not isinstance(marker, Mapping) or marker.get("activation") != activation
                     or marker.get("principal") != principal):
                 raise _refuse("quick_reply_turn_changed", "The saved shortcut's turn changed before it could be answered.")
+        if _director_groups and (principal != self.owner or not director or speakers != ()):
+            raise _refuse("not_authorized", "Campaign group context requires an explicit owner Director request.")
         if _direction is not None:
             if (not director or speakers != () or _direction.author != principal or
                     steering.target(self, context, by) != {"turn": _direction.turn, "expected": _direction.expected}):
@@ -804,6 +810,7 @@ class SceneRunner:
                 prompts.append(frame)
 
         captured = None
+        prepared_groups = None
         try:
             with self.store.lock:
                 assemblies = {}
@@ -815,6 +822,12 @@ class SceneRunner:
                     director_view = (self._director_brief(context, (), opener=_opener) if _opener is not None
                                      else self._director_brief(context, heard_turns, offscreen=True) if _offscreen
                                      else self._director(context, heard_turns) if director else None)
+                if _director_groups:
+                    from .group_state import context as group_context
+
+                    prepared_groups = group_context(self.store, self.owner, scene, heard_turns,
+                                                    director_view[0], self.budget)
+                    director_view = prepared_groups.brief, director_view[1]
                 if full_plan is not plan:
                     captured = continuity_snapshot(self, context, choices=tuple(
                         brief.intention for brief in briefs if brief.intention is not None))
@@ -843,7 +856,7 @@ class SceneRunner:
                 raise _refuse("stale_direction", "The director turn changed before generation.")
 
         stored = self._write(record, stored, after=scene.turns.last if stored is None else None, unpaused=True,
-                             last=_quick_turn is not None,
+                             last=_quick_turn is not None or _director_groups,
                              cast_revision=scene.future_revision,
                              before_commit=checked_direction if _direction is not None else None,
                              on_commit=lambda: claimed.append(self.fence.claim(str(chat))))
@@ -862,16 +875,20 @@ class SceneRunner:
                         # pre-provider facts and freshness fence: a decision call must not refresh canon.
                         captured = replace(captured, facts=replace(captured.facts, intentions=tuple(
                             brief.intention for brief in briefs if brief.intention is not None)))
-                    picture_options = {}
+                    provider_options = generation_guard(self.store, scene)
+                    if prepared_groups is not None and prepared_groups.groups:
+                        provider_options["send_guard"] = partial(
+                            self._guard_group_state, chat, by, context, stored, number, token,
+                            prepared_groups, provider_options.get("send_guard"))
                     history_briefs = [*briefs, director_view[0]] if director_view else briefs
                     if any(line.pictures for brief in history_briefs for line in brief.heard):
                         from .heard_pictures import HeardPictures
-                        picture_options["picture_reader"] = lambda listener: HeardPictures(self, chat, listener)
+                        provider_options["picture_reader"] = lambda listener: HeardPictures(self, chat, listener)
                     with observe_npc_prompts(meter, observe_prompt if ticket is not None else None):
                         outcome = self.runtime.run_turn(meter, briefs, controls=scene.controls,
                                                         director=director_view[0] if director_view else None,
                                                         token=token, scene_voices=silent, hears=_hearing(scene, rooms),
-                                                        **picture_options, **generation_guard(self.store, scene))
+                                                        **provider_options)
             except Exception as error:
                 # Preserve every attempted decision/narration call after running was published.
                 outcome = None
@@ -1144,6 +1161,50 @@ class SceneRunner:
     def _director(self, context: _Context, turns: Sequence[TurnRecord]):
         with span("brief.director"):
             return self._director_brief(context, turns)
+
+    def preview_director_groups(self, chat: ChatRef, by):
+        from .group_state import context as group_context
+
+        with self.store.read_pass():
+            context = self._context(chat)
+            scene = context.scene
+            principal = self._principal(scene, by)
+            if principal != self.owner:
+                raise _refuse("not_authorized", "Campaign group context is available to the owner.")
+            self._ready(scene)
+            check_presented(self, chat, _table_audience(scene, principal), complete=_table_known(scene))
+            brief, _ = self._director(context, scene.records)
+            current = group_context(self.store, self.owner, scene, scene.records, brief, self.budget)
+            return {"groups": current.groups, "pending": current.pending}
+
+    @contextmanager
+    def _guard_group_state(self, chat, by, original, running, number, token, expected, history_guard):
+        from .group_state import context as group_context
+
+        with self.store.read_pass(), (history_guard() if history_guard is not None else nullcontext()):
+            try:
+                context = self._context(chat)
+                scene = context.scene
+                principal = self._principal(scene, by)
+                self._ready(scene)
+                check_presented(self, chat, _table_audience(scene, principal), complete=_table_known(scene))
+                current = scene.turns.last
+                if (principal != self.owner or token.stale or current is None or current.etag != running.etag
+                        or current.record.ref != running.record.ref or current.record.running is None
+                        or current.record.running.take != number
+                        or context.captured.chat_etag != original.captured.chat_etag
+                        or context.captured.scope_etag != original.captured.scope_etag
+                        or scene.controls != original.scene.controls):
+                    raise RequestNotSent("group_state_changed")
+                brief, _ = self._director(context, scene.records)
+                actual = group_context(self.store, self.owner, scene, scene.records, brief, self.budget)
+                if actual.basis != expected.basis or director_messages(actual.brief) != director_messages(expected.brief):
+                    raise RequestNotSent("group_state_changed")
+            except RequestNotSent:
+                raise
+            except Exception as error:
+                raise RequestNotSent("group_state_unavailable") from error
+            yield
 
     def _director_brief(self, context: _Context, turns: Sequence[TurnRecord], *, direction: str | None = None,
                         opener=None, offscreen=False):

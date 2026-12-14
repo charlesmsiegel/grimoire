@@ -195,7 +195,7 @@ def _report_of(fields: Mapping) -> dict:
     """The newest run's report from its receipt payload: each ``REPORT_KEYS`` list, and when it was applied."""
     report: dict = {"run": fields.get("run")}
     for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope",
-                "reference_evidence", "scene_identities", "scene_mechanics"):
+                "reference_evidence", "scene_identities", "scene_mechanics", "group_activation"):
         if key in fields:
             report[key] = thaw(fields[key])
     selection = fields.get("selection", {})
@@ -1512,6 +1512,16 @@ class ImportPlan:
         if scene_mechanics:
             self._review["scene_mechanics"] = scene_mechanics
             coverage_changed |= scene_mechanics != previous_mechanics
+        previous_activation = self.receipts.report.get("group_activation", {})
+        activation = dict(previous_activation)
+        bounded_groups = {row["campaign"] for row in (*prior_sidecars.values(), *reviewed_sidecars) if row.get("group")}
+        known_campaigns = {row["campaign_id"] for row in self._review["mapping"]["campaigns"]} & bounded_groups
+        for campaign in self.desired.campaigns:
+            if campaign.campaign_id in known_campaigns:
+                activation[campaign.campaign_id] = {"legacy_id": campaign.legacy_id, "policy": campaign.group_activation}
+        if activation:
+            self._review["group_activation"] = activation
+            coverage_changed |= activation != previous_activation
         for source, info in self.desired.sources.items():
             if not self._source_usable(source):
                 continue

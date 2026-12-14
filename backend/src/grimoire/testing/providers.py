@@ -217,6 +217,10 @@ class _Connection:
                          None if isinstance(step, Reply) else step, self._cancel,
                          self._transport.on_supersede)
 
+    def send_guarded(self, body: bytes, headers: Mapping[str, str], key: Secret | None, *, key_scheme, write_guard) -> _Response:
+        with write_guard():
+            return self.send(body, headers, key, key_scheme=key_scheme)
+
     def close(self) -> None:
         self.closed = True
         self._transport.closed += 1

@@ -18,6 +18,7 @@ import ssl
 import threading
 import time
 from collections.abc import Mapping
+from contextlib import nullcontext
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
@@ -27,6 +28,14 @@ from .errors import TransportError
 
 #: How a key is sent: ``Authorization: Bearer`` (OpenAI-compatible), or Anthropic's ``x-api-key``.
 KeyScheme = Literal["bearer", "x-api-key"]
+
+
+class RequestNotSent(Exception):
+    """A local write guard refused before the request could leave the client."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class Response(Protocol):
@@ -46,6 +55,10 @@ class Connection(Protocol):
     def send(self, body: bytes, headers: Mapping[str, str], key: Secret | None, *,
              key_scheme: KeyScheme = "bearer") -> Response:
         """Write the request and read the status. Raises ``TransportError(kind, "send")``."""
+
+    def send_guarded(self, body: bytes, headers: Mapping[str, str], key: Secret | None, *,
+                     key_scheme: KeyScheme, write_guard) -> Response:
+        """Enter the guard around the request write and exit before reading the status."""
 
     def close(self) -> None: ...
 
@@ -166,7 +179,12 @@ class _HttpConnection:
 
     def send(self, body: bytes, headers: Mapping[str, str], key: Secret | None, *,
              key_scheme: KeyScheme = "bearer") -> Response:
-        failure = _write(self._connection, self._path, self._host, body, headers, key, key_scheme)
+        return self.send_guarded(body, headers, key, key_scheme=key_scheme, write_guard=nullcontext)
+
+    def send_guarded(self, body: bytes, headers: Mapping[str, str], key: Secret | None, *,
+                     key_scheme: KeyScheme, write_guard) -> Response:
+        with write_guard():
+            failure = _write(self._connection, self._path, self._host, body, headers, key, key_scheme)
         if failure is not None:
             self.close()
             _raise(failure, "send")

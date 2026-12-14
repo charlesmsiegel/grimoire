@@ -124,7 +124,9 @@ Open **Group state** in the Campaign hub's Director view. A reviewed `campaigns/
 
 Download the original `state.md` from the editor or the import report. The exact original and current revisions travel with the owner's library through paired sync. Edits require the displayed revision, and competing offline edits are held for review in Devices and sync. Source changes on re-import are reported while the previously reviewed field and original remain accessible.
 
-Group state currently supports the owner editor. The file report shows pending consumers for scene prompts, investigation, review and undo. Those consumers are part of the [complete V1 transfer milestone](roadmap/README.md#milestone-complete-v1-library-transfer).
+In Chat, **Preview Director group context** shows public group state that matches a primary keyword in the last eight verified table-visible posts. **Ask the director** can use those fields in its reply. A source at a non-default depth, with recursive activation or with V1 pins needs a later activation review. An older import that lacks the campaign's activation evidence needs a refreshed import review. Existing edits stay in place. Secrets remain available in the owner editor, and an ordinary NPC or automatic Director reply uses its usual context.
+
+The file report distinguishes the explicit Director consumer from pending activation policy, investigation, reviewed changes and undo. Those consumers are part of the [complete V1 transfer milestone](roadmap/README.md#milestone-complete-v1-library-transfer).
 
 ### Campaign chronicle and timeline
 

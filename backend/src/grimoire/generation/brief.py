@@ -831,3 +831,17 @@ def director_messages(brief: DirectorBrief, spoken: Sequence[HeardLine] = ()) ->
     lines = brief.heard + _spoken(spoken)
     said = f"What was just said:\n{_transcript(lines, {}, brief.hidden, brief.exposed)}\n\n" if lines else ""
     return (("system", system), ("user", f"{said}Narrate what happens next."))
+
+
+def fit_director_group_state(brief: DirectorBrief, block: str, token_budget: int) -> DirectorBrief | None:
+    """Append an optional group block while preserving the baseline assembled prompt."""
+    from grimoire.context.model import estimate_tokens
+
+    fitted = replace(brief, directory=(*brief.directory, block), _seal=_SEAL)
+    try:
+        messages = director_messages(fitted)
+    except GenerationError as error:
+        if error.reason == "budget_too_small":
+            return None
+        raise
+    return fitted if sum(estimate_tokens(message) for _, message in messages) <= token_budget else None

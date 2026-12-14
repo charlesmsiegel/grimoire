@@ -412,9 +412,15 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
         uses = []
         for use in source["uses"]:
             outcome = dict(use)
-            if verify is not None and use["status"] == "planned":
+            proof = use if use["status"] == "planned" else None
+            if use["operation"] == "use_group_state_in_play":
+                bound = next((row for row in source["uses"]
+                              if row["operation"] == "read_group_state" and row["status"] == "planned"), None)
+                if bound:
+                    proof = {**bound, "operation": use["operation"]}
+            if verify is not None and proof is not None:
                 try:
-                    checked = verify(key, source["sha256"], use)
+                    checked = verify(key, source["sha256"], proof)
                 except (ApiRefused, KeyError, OSError, StoreError, TypeError, ValueError):
                     outcome.update(status="unavailable", reason="destination_unreadable")
                 else:
@@ -536,6 +542,14 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                 originals(store, owner, scope, path=key, sha=digest)
             else:
                 coverage(store, owner, scope, key, digest, native=use["operation"] == "use_imported_clock")
+        elif use["operation"] == "use_group_state_in_play":
+            from grimoire.play.group_state import coverage_status
+
+            from .portrayal_sidecars import reviewed_original
+
+            if reviewed_original(store, owner, use["legacy_id"], SourceRef.parse(use["ref"]))["sha256"] != digest:
+                raise ValueError("The retained original does not match this group state")
+            return coverage_status(store, owner, use["campaign"], SourceRef.parse(use["group"]), key)
         elif use["operation"] in ("read_tracker_history", "read_tracker_history_original"):
             from .tracker_history_view import coverage
             return coverage(store, owner, archive, key, digest, use)
