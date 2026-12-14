@@ -1,5 +1,6 @@
 import { inlineDescription } from "../../shell/inline-art.js";
 import { trackerSceneSetup } from "../tracker-fields.js";
+import { trackerHistoryDirector } from "../tracker-history.js";
 // Native V1 history. Its historical roster and original file belong to this scene.
 import { savedResponses } from "./response-choices.js";
 import { standingInstructions } from "./standing-instructions.js";
@@ -89,7 +90,8 @@ export async function historicalChat(root, ctx, scene) {
   const cast = history.cast.map(actor => el("li", {}, actor.ref + " / " + (actor.role || "Unresolved role") +
     (actor.version ? " / " + actor.version : "") + " / " + actor.availability));
   root.replaceChildren(el("section", { class: "g-stack g-loose", "aria-label": "V1 scene history" },
-    ...explanation, controls, trackerSceneSetup(ctx, scene.chat), review, standingInstructions(ctx, scene),
+    ...explanation, controls, trackerSceneSetup(ctx, scene.chat), trackerHistoryDirector(ctx, scene.chat),
+    review, standingInstructions(ctx, scene),
     sceneSteering(ctx, scene.chat), savedResponses(ctx, scene.chat, history.pages ? () => draw(page) : null),
     cast.length ? el("details", {}, el("summary", {}, "Historical cast"), el("ul", {}, cast)) : null,
     history.pages ? lines : ui.empty(history.status.startsWith("scene_") && history.playable

@@ -5,7 +5,8 @@ release=e4c4ec4abacd0beb87fc9f1cdd06e6787d5a88ce
 previous=07a0a249f97eae4999f3ad99d8c8f1d5c3a41828
 previous_state_and_history=afca6660803f0c3d9b32f1f3491313fa1362bfc1
 previous_tracker=b8c2db88ce5cd8c9a96282a1b38d6c13e572c1d8
-for revision in "$release" "$previous" "$previous_state_and_history" "$previous_tracker"; do
+previous_tracker_history=42525e8004d18450e9f443ec56e7510fcf5ec9a9
+for revision in "$release" "$previous" "$previous_state_and_history" "$previous_tracker" "$previous_tracker_history"; do
   if ! git cat-file -e "$revision^{commit}"; then
     git fetch --no-tags --depth=1 origin "$revision"
   fi
@@ -37,7 +38,8 @@ python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_v1_journal_transfer.py \
   backend/tests/test_v1_relationship_standing.py \
   backend/tests/test_v1_campaign_facts.py backend/tests/test_v1_campaign_clock.py \
-  backend/tests/test_v1_tracker_layers.py 'backend/tests/test_import_v1_stage_art.py::test_imported_stage_matches_tagged_reader[private]' \
+  backend/tests/test_v1_tracker_layers.py backend/tests/test_v1_tracker_history.py \
+  'backend/tests/test_import_v1_stage_art.py::test_imported_stage_matches_tagged_reader[private]' \
   backend/tests/test_variant_reader_compatibility.py::test_played_response_choice_upgrade_refuses_the_preceding_v2_reader \
   backend/tests/test_v1_chronicle_release.py \
   backend/tests/test_v1_quick_reply_release.py
@@ -51,15 +53,14 @@ required.update({"test_v1_group_state_release", "test_v1_group_state_browser"})
 required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge_browser",
                  "test_variant_reader_compatibility", "test_v1_chronicle_release", "test_v1_journal_transfer",
                  "test_v1_relationship_standing", "test_v1_campaign_facts",
-                 "test_v1_quick_reply_release", "test_v1_campaign_clock",
-                 "test_v1_tracker_layers", "test_import_v1_stage_art"})
+                 "test_v1_quick_reply_release", "test_v1_campaign_clock", "test_v1_tracker_layers", "test_v1_tracker_history", "test_import_v1_stage_art"})
+required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_variants",
+                  "test_tracker_history_upgrades_exact_predecessor_writer_and_reader",
+                  "test_tracker_upgrade_uses_a_receipt_from_the_actual_previous_v2_importer"}
 executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
 skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
-missing = required - executed
-if "test_tracker_upgrade_uses_a_receipt_from_the_actual_previous_v2_importer" not in {
-    case.attrib["name"] for case in cases
-}:
-    missing.add("Tracker settings previous-writer comparison")
+passed = {case.attrib["name"] for case in cases if all(case.find(tag) is None for tag in ("failure", "error", "skipped"))}
+missing = (required - executed) | (required_cases - passed)
 if skipped or missing:
     raise SystemExit(f"Portrayal verification incomplete: skipped={skipped}, missing={missing}")
 PY

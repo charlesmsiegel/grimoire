@@ -77,7 +77,7 @@ def _relationship_uses(legacy, family, source):
 
 def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=()):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
-    from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER
+    from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT
     from ._instruction_sources import clock_file_spelling
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
@@ -110,6 +110,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                       if row["reason"] in {"tracker_layer_path_unstorable", "tracker_layer_destination_unavailable",
                                            "tracker_layer_conflict", "tracker_layer_scope_unverified"}}
     clocks = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] in CAMPAIGN_CLOCK_FILES.values()}
+    tracker_files = {path: row for row in mapping.get("tracker_history", ()) for path in row["inputs"]}
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -155,8 +156,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                    and (path in trackers or path in exact_trackers or legacy in original_problems or legacy in layer_problems
                         or parts[1] in full_owners.get(parts[0], ())))
         is_clock = entry["family"] in CAMPAIGN_CLOCK_FILES.values() and parts[1] in selected_campaigns
-        if not (is_scene or is_authored or journal or state or group_state or is_knowledge
-                or imported_chronicle or relationship or is_clock or is_facts or is_quick_replies or tracker):
+        tracker_history = entry["family"] in (TRACKER_INDEX, TRACKER_SNAPSHOT) and parts[1] in selected_campaigns
+        if not (is_scene or is_authored or journal or state or group_state or is_knowledge or imported_chronicle
+                or relationship or is_clock or is_facts or is_quick_replies or tracker or tracker_history):
             continue
         row = {"sha256": entry["sha256"], "uses": []}
         before = previous.get(path)
@@ -322,6 +324,29 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                 *({"operation": operation, "status": "pending", "reason": "clock_consumer_pending"}
                   for operation in ("use_chronicle_clock_fallback", "apply_v1_calendar_settings",
                                     "review_clock_crossings", "use_clock_in_scene_context")),
+            ]
+        elif tracker_history:
+            parent, _, observed = path.rpartition("/")
+            if observed != observed.casefold() and f"{parent}/{observed.casefold()}" in entries:
+                row["uses"] = [{"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"}]
+                reviewed[path] = row
+                continue
+            source = tracker_files.get(path)
+            if source is None and before and before["sha256"] == row["sha256"]:
+                continue
+            unapproved = {"status": "pending", "reason": "tracker_history_approval_unavailable"}
+            location = {name: source[name] for name in ("scope", "lifetime", "ref")} if source else {}
+            if source:
+                location["tracker_chat"] = source["chat"]
+            native = ({"status": "planned", "legacy_id": legacy, **location}
+                      if source and source["ref"] and source["inputs"][path]["native"] else unapproved)
+            custody = ({"status": "planned", "legacy_id": legacy, **location}
+                       if source and path in source["originals"] else unapproved)
+            row["uses"] = [
+                {"operation": "read_tracker_history", **native},
+                {"operation": "read_tracker_history_original", **custody},
+                {"operation": "use_tracker_history_in_play", "status": "pending", "reason": "tracker_snapshot_audiences_pending"},
+                {"operation": "run_tracker_updates", "status": "pending", "reason": "tracker_updates_pending"},
             ]
         reviewed[path] = row
     return reviewed
@@ -511,6 +536,9 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                 originals(store, owner, scope, path=key, sha=digest)
             else:
                 coverage(store, owner, scope, key, digest, native=use["operation"] == "use_imported_clock")
+        elif use["operation"] in ("read_tracker_history", "read_tracker_history_original"):
+            from .tracker_history_view import coverage
+            return coverage(store, owner, archive, key, digest, use)
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 

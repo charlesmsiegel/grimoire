@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from grimoire.core.identity import ScopeRef, SourceRef
 from grimoire.history_original import OriginalUnavailable, read_original
 from grimoire.migrate_v1 import decode_v1_text, parse_frontmatter, parse_posts
+from grimoire.migrate_v1._layout import TRACKER_INDEX, TRACKER_SNAPSHOT
 from grimoire.recovered_history import page_set_gap, verified_page
 from grimoire.scene_material import SourceFile, file_descriptors, read_file
 
@@ -33,6 +34,8 @@ def pinned_files(store, history, record, owner):
             raise OriginalUnavailable("the original file is missing or has different ownership")
         file_descriptors(pin, stored.envelope)
         source = SourceFile(**stored.envelope.payload["source"])
+        if source.family in (TRACKER_INDEX, TRACKER_SNAPSHOT):
+            raise OriginalUnavailable("Tracker snapshots have a separate Director history.")
         if source.scope not in (scope, world_ref) or source.path in result:
             raise OriginalUnavailable("the original file has a different or ambiguous origin")
         result[source.path] = (pin, source)

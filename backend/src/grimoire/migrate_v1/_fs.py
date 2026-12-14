@@ -202,9 +202,12 @@ def _tracker_coordinate(parts, info, layout):
     final = parts[-1].casefold()
     if stat.S_ISDIR(info.st_mode) and parts[0] == "campaigns":
         return (len(parts) == 3 and final == "tracker"
-                or len(parts) == 4 and parts[2].casefold() == "tracker" and bool(HEX32.fullmatch(final)))
+                or len(parts) == 4 and parts[2].casefold() == "tracker" and bool(HEX32.fullmatch(final))
+                or (len(parts) == 5
+                    and _layout.classify(parts, False).family in (_layout.TRACKER_INDEX, _layout.TRACKER_SNAPSHOT)))
     return stat.S_ISREG(info.st_mode) and (len(parts) == 1 and final == "config.md"
-                                          or layout.family == _layout.TRACKER_FIELD_LAYER)
+                                          or layout.family in (_layout.TRACKER_FIELD_LAYER, _layout.TRACKER_INDEX,
+                                                               _layout.TRACKER_SNAPSHOT))
 
 
 @dataclass
