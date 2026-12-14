@@ -467,6 +467,14 @@ print(json.dumps([config.tracker_enabled(), fields.effective({CAMPAIGN_ID!r}, {S
 """)
         assert expected == [False, "V1 literal badge"]
         env.rescan()
+        if distinct:
+            # Root structural case variants are blocked by the general scanner even
+            # when Tracker's literal config lookup was unambiguous in V1.
+            assert env.manifest["status"] == "blocked"
+            assert any(row["code"] == "case_variant_name" and row["path"] == "Config.md"
+                       for row in env.manifest["findings"])
+            (env.v1 / "Config.md").unlink()
+            env.rescan()
         plan = env.plan()
         if distinct:
             assert plan.review()["file_coverage"][upper]["uses"] == [
