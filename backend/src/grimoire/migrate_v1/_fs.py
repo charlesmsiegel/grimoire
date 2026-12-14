@@ -66,6 +66,32 @@ def _display_path(path: str) -> str:
     return quoted if len(quoted) <= 160 else quoted[:76] + " ... " + quoted[-76:]
 
 
+def difference_diagnostic(before, after, changed, *, stage: str, root_changed: bool) -> str:
+    """Render bounded observations from two already-read sets of source entries."""
+    examples = []
+    total = 0
+    for path in sorted(before.keys() | after.keys()):
+        if path not in before:
+            changes = ["added"]
+        elif path not in after:
+            changes = ["removed"]
+        else:
+            changes = changed(before[path], after[path])
+        if changes:
+            total += 1
+            if len(examples) < 8:
+                examples.append(f"{_display_path(path)} ({', '.join(changes)})")
+    if not total and not root_changed:
+        return ""
+    summary = [f"{stage}: {total} differing {'entry' if total == 1 else 'entries'}"]
+    if root_changed:
+        summary.append("source root identity changed")
+    summary.extend(examples)
+    if total > len(examples):
+        summary.append(f"{total - len(examples)} more")
+    return "; ".join(summary)
+
+
 class TooLarge(ValueError):
     """A file over the read cap: hashed, but not parsed."""
 
@@ -249,29 +275,9 @@ class Snapshot:
             again.close()
 
     def _differences(self, again: Snapshot) -> str:
-        root_changed = self._root_identity != again._root_identity
-        examples = []
-        total = 0
-        for path in sorted(self.entries.keys() | again.entries.keys()):
-            if path not in self.entries:
-                changes = ["added"]
-            elif path not in again.entries:
-                changes = ["removed"]
-            else:
-                changes = again.entries[path].changes_from(self.entries[path])
-            if changes:
-                total += 1
-                if len(examples) < 8:
-                    examples.append(f"{_display_path(path)} ({', '.join(changes)})")
-        if not total and not root_changed:
-            return ""
-        summary = [f"V1 snapshot verification: {total} differing {'entry' if total == 1 else 'entries'}"]
-        if root_changed:
-            summary.append("source root identity changed")
-        summary.extend(examples)
-        if total > len(examples):
-            summary.append(f"{total - len(examples)} more")
-        return "; ".join(summary)
+        return difference_diagnostic(self.entries, again.entries, lambda before, after: after.changes_from(before),
+                                     stage="V1 snapshot verification",
+                                     root_changed=self._root_identity != again._root_identity)
 
     # ---- walking --------------------------------------------------------------------
 

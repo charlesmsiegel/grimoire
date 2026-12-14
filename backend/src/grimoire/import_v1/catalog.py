@@ -14,7 +14,7 @@ from grimoire.migrate_v1 import (
     Options, SourceChanged, _interpret, migration_roots, scan,
 )
 from grimoire.migrate_v1._context import Context
-from grimoire.migrate_v1._fs import Snapshot
+from grimoire.migrate_v1._fs import Snapshot, difference_diagnostic
 from grimoire.progress import phase
 from grimoire.store.diskops import _sync_directory, is_link
 
@@ -29,6 +29,12 @@ RULES = "0.2.1-scanner/2"
 
 def _changed():
     return ImportRefused("The selected V1 evidence changed. Refresh the inventory and preview again.", "source_changed")
+
+
+def _entry_changes(before, after):
+    fields = ("type", "disposition", "size",
+              "digest availability" if before[3] is None or after[3] is None else "content", "flat record spelling")
+    return [field for field, old, new in zip(fields, before, after, strict=True) if old != new]
 
 
 def _group_evidence(campaigns, selected):
@@ -219,6 +225,7 @@ class Catalog:
             receipts = read_receipts(self.store, archive_id)
         src, dst = migration_roots(b["source"], self.store.root, home=self.home, environ=self.environ)
         if list(identity(src)) != b["source_key"]:
+            phase("archive_source_conflict - V1 Preview binding: registered source root identity changed")
             raise ImportRefused("This source changed identity. Choose the registered archive or another ID.", "archive_source_conflict")
         scope = Scope(original, selection, receipts)
         if verification not in ("scoped", "full"):
@@ -229,21 +236,28 @@ class Catalog:
                                 "full_verification_required")
         options = Options(includes=None if full else scope.visits, cache_reads=True)
         phase("Verifying full V1 inventory" if full else "Verifying selected V1 inventory")
-        snap = Snapshot.take(str(src), options, phase_label="Hashing reviewed V1 inputs")
+        snap = None
         try:
+            snap = Snapshot.take(str(src), options, phase_label="Hashing reviewed V1 inputs")
             expected = {r["path"]: (r["kind"], r["disposition"], r["size"], r["sha256"], r.get("flat_lower_alias", False))
                         for r in original["entries"]
                         if full or scope.visits(r["path"].split("/"))}
             observed = {p: (e.kind, e.disposition, e.size, e.sha256) for p, e in snap.entries.items()}
             named = {p: (*value, snap.entries[p].flat_lower_alias) for p, value in observed.items()}
-            if named != expected or list(snap._root_identity) != b["source_key"]:
+            root_changed = list(snap._root_identity) != b["source_key"]
+            if named != expected or root_changed:
+                detail = difference_diagnostic(expected, named, _entry_changes,
+                                               stage="V1 Preview inventory comparison", root_changed=root_changed)
+                phase(f"source_changed - {detail}")
                 raise _changed()
             manifest = _interpret(Context(snap, archive_id))
             if manifest["status"] == "blocked":
+                phase("source_changed - V1 Preview interpretation: source interpretation became blocked")
                 raise _changed()
             manifest.update(archive_id=archive_id, source_fingerprint=b["source_fingerprint"])
             projected = scope.projection(manifest)
             if _group_evidence(projected["campaigns"], scope.campaigns) != _group_evidence(original["campaigns"], scope.campaigns):
+                phase("source_changed - V1 Preview scope: selected campaign group identity changed")
                 raise _changed()
             if not full:
                 prior = scope.projection(original)
@@ -271,6 +285,8 @@ class Catalog:
             self.check_current(archive_id, generation)
             return plan
         except SourceChanged as error:
+            phase(f"source_changed - V1 Preview scanner: {error.diagnostic}")
             raise _changed() from error
         finally:
-            snap.close()
+            if snap is not None:
+                snap.close()
