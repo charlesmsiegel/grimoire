@@ -344,6 +344,63 @@ def test_tracker_history_approval_checks_connected_sources(tmp_path, entry, chan
             assert files_of(desk.folder) == before
 
 
+@pytest.mark.parametrize("change", ["appearance", "campaign_card", "world_card", "unrelated"])
+def test_tracker_partial_cast_approval_rechecks_connected_portrayal_sources(tmp_path, change):
+    from grimoire.import_v1.tracker_history_view import detail, list_history
+    from grimoire.reviewapi import ReviewRefused
+    from import_fixtures import ARCHIVE, CAMPAIGN_ID, SALTMARCH, build_two_npc_library
+    from review_fixtures import Desk, secured
+    from scene_fixtures import V1_CHAT
+    from store_helpers import OWNER
+    from test_reviewapi import files_of
+    from v1_fixture import CAMPAIGN, write
+
+    source = build_two_npc_library(tmp_path / "v1")
+    home = tmp_path / "review"
+    home.mkdir()
+    folder = f"{CAMPAIGN}/tracker/00000000000000000000000000000001"
+    key = "p-00000000000000000000000000000011"
+    snapshot = f"{folder}/{key}.json"
+    values = {"characters:mara": {"present": True, "fields": {"motive": {"value": "Qualified value", "aware": []}}}}
+    write(source, snapshot, json.dumps({"version": 1, "snapshot": values}))
+    write(source, f"{folder}/index.json", json.dumps({"version": 1, "entries": {key: {"status": "ok"}}}))
+    selection = {"worlds": {"saltmarch": SALTMARCH}, "campaigns": {CAMPAIGN_ID: CAMPAIGN_ID},
+                 "skip": [f"v1:{ARCHIVE}:worlds/saltmarch/characters/seraphine/default.json"]}
+    paths = {"appearance": f"{CAMPAIGN}/appearances.json", "campaign_card": f"{CAMPAIGN}/characters/mara/default.json",
+             "world_card": "worlds/saltmarch/characters/mara/default.json",
+             "unrelated": "worlds/saltmarch/characters/unrelated/default.json"}
+    affected = paths[change]
+    with Desk(secured(tmp_path / "library"), home=home) as desk:
+        def preview():
+            inventory = desk("v1.scan", source=str(source), archive_id=ARCHIVE)
+            proposed = desk("v1.preview", scan=inventory["scan"], selection=selection)
+            return {"proposal": proposed["proposal"], "digest": proposed["digest"]}
+
+        approval = preview()
+        before = files_of(desk.folder)
+        if change == "appearance":
+            appearances = json.loads((source / affected).read_bytes())
+            del appearances["characters/mara"]
+            write(source, affected, json.dumps(appearances))
+        else:
+            write(source, affected, "{invalid portrayal")
+        if change == "unrelated":
+            assert desk("proposal.apply", **approval)["state"] == "applied"
+        else:
+            with pytest.raises(ReviewRefused) as caught:
+                desk("proposal.apply", **approval)
+            assert caught.value.reason == "source_changed" and affected in str(caught.value)
+            assert files_of(desk.folder) == before
+            assert desk("proposal.apply", **preview())["state"] == "applied"
+        shown = list_history(desk.store, OWNER, V1_CHAT.scope, V1_CHAT)
+        assert any(row["path"] == snapshot for row in shown["originals"]) == (change == "unrelated")
+        if any(row["key"] == key for row in shown["rows"]):
+            row = detail(desk.store, OWNER, V1_CHAT.scope, V1_CHAT, shown["lifetime"], shown["edition"], key)
+            assert ("Qualified value" in json.dumps(row)) == (change == "unrelated")
+        else:
+            assert change != "unrelated"
+
+
 @pytest.mark.parametrize("decline", ["actor", "scene", "snapshot"])
 def test_tracker_history_partial_manifest_defers_declined_data(tmp_path, decline):
     from hashlib import sha256

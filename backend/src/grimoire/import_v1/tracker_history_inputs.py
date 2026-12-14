@@ -9,7 +9,8 @@ from os import name as _PLATFORM
 from grimoire.core.identity import ScopeRef
 from grimoire.migrate_v1 import TooLarge
 from grimoire.migrate_v1._layout import (
-    REFUSED, TRACKER_IDENTITY, TRACKER_INDEX, TRACKER_KEY, TRACKER_SNAPSHOT, UNREADABLE, effective_file_spelling,
+    CAMPAIGN_LEDGERS, REFUSED, TRACKER_IDENTITY, TRACKER_INDEX, TRACKER_KEY, TRACKER_SNAPSHOT, UNREADABLE,
+    classify, effective_file_spelling,
 )
 from grimoire.progress import phase
 from grimoire.scene_material import SourceFile
@@ -269,6 +270,27 @@ def capture(mapper):
     return result
 
 
+def _cast_watches(mapper, bindings):
+    """Capture the appearance and portrayal inputs used to exclude declined cast values."""
+    partial = {cid for cid, _ in mapper.declined_appearances} & bindings
+    parents = {row["id"]: row.get("world") for row in mapper.m["campaigns"] if row["id"] in partial}
+    files, actors = set(), set()
+    for campaign in mapper.out.campaigns:
+        if campaign.v1_id not in partial:
+            continue
+        own = ("campaigns", campaign.v1_id.casefold())
+        files.update((*own, name) for name in CAMPAIGN_LEDGERS)
+        scopes = [own]
+        if world := parents.get(campaign.v1_id):
+            scopes.append(("worlds", world.casefold()))
+            files.add((*scopes[-1], "world.md"))
+        refs = {tuple(appearance.ref.casefold().split("/")) for scene in campaign.scenes
+                for appearance in scene.history.appearances}
+        actors.update((*scope, *ref) for scope in scopes for ref in refs)
+    prefixes = {path[:depth] for path in files | actors for depth in range(1, len(path) + 1)}
+    return prefixes, actors
+
+
 def approval_guard(mapper, root, root_identity, *, reviewed_lifetimes):
     """Refuse stale Tracker evidence while V1 remains attached."""
     from grimoire.migrate_v1._fs import NotADirectory, Options, Snapshot, SourceChanged
@@ -283,10 +305,14 @@ def approval_guard(mapper, root, root_identity, *, reviewed_lifetimes):
     bindings = {campaign.v1_id for campaign in mapper.out.campaigns
                 if str(ScopeRef(campaign.campaign_id)) in reviewed_scopes}
     bindings.update(cid for cid, trackers in mapper.tracker_history_inputs.items() if any(tracker.stored_files for tracker in trackers))
+    cast_paths, cast_actors = _cast_watches(mapper, bindings)
     expected_root = tuple(root_identity)
 
     def visits(parts):
         folded = tuple(part.casefold() for part in parts)
+        if folded in cast_paths or (folded[:-1] in cast_actors and
+                                   classify(folded, False).family in ("actor_meta", "card", "persona")):
+            return True
         if folded[0] != "campaigns":
             return False
         if len(parts) == 1:
