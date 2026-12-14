@@ -8,9 +8,8 @@ import re
 from grimoire.core.identity import ScopeRef
 from grimoire.library import LibraryPathError
 from grimoire.migrate_v1._layout import (
-    CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, CHANGE_JOURNAL, RELATIONSHIP_FILES, TRACKER_FIELD_LAYER,
-    TRACKER_INDEX, TRACKER_SNAPSHOT,
-    effective_file_spelling,
+    CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, CHANGE_JOURNAL, REFUSED, RELATIONSHIP_FILES,
+    TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT, UNREADABLE, effective_file_spelling,
 )
 from grimoire.scene_material import SourceFile
 from grimoire.store import StoreError
@@ -25,6 +24,7 @@ _CAMPAIGN_FILES = {"responses.json": "responses", "authors_notes.json": "authors
 CHRONICLE_FILES = frozenset(("chronicle_source", "search_timeline_source"))
 EVENT_FILE = "scheduled_events_source"
 EVENT_CALENDAR = CAMPAIGN_CLOCK_FILES["calendar.json"]
+COMMITMENTS = "commitments_source"
 _DIGEST_FILE = re.compile(r"(?:primary|resume)-([a-f0-9]{64})\.json")
 _RESPONSE = re.compile(r"[a-f0-9]{32}")
 
@@ -36,6 +36,8 @@ def _campaign_file(rest, scenes, identities):
         return RELATIONSHIP_FILES[rest[0].casefold()]
     if len(rest) == 1 and rest[0].casefold() == "knowledge.json":
         return "history_knowledge"
+    if len(rest) == 1 and rest[0].casefold() == "commitments.json":
+        return COMMITMENTS
     if len(rest) == 1 and rest[0].casefold() in ("chronicle.json", "timeline.md"):
         return _CAMPAIGN_FILES[rest[0].casefold()]
     if len(rest) == 1 and rest[0].casefold() == "journal.json":
@@ -95,6 +97,20 @@ def clock_selection_incomplete(mapper, campaign, candidates=None):
         for path in (f"campaigns/{campaign}/{name}", *candidates.get(name, ())))
 
 
+def commitment_candidates(entries, campaign):
+    directory = f"campaigns/{campaign}"
+    canonical = f"{directory}/commitments.json"
+    if canonical in entries:
+        return [canonical]
+    eligible = []
+    for path, row in entries.items():
+        parent, _, name = path.rpartition("/")
+        if (parent == directory and name.casefold() == "commitments.json"
+                and (row.get("flat_lower_alias") or row["disposition"] in (REFUSED, UNREADABLE))):
+            eligible.append(path)
+    return eligible
+
+
 def map_files(mapper):
     from .tracker_layer_input import capture
 
@@ -130,6 +146,7 @@ def map_files(mapper):
                 and effective_file_spelling(parts[2], "facts.json", row.get("flat_lower_alias"))):
             fact_paths.setdefault(parts[1], []).append(path)
     clock_paths = _clock_files(mapper, campaigns)
+    commitments = {cid: commitment_candidates(mapper.entries, cid) for cid in campaigns}
     snapshot_members = {}
     for path, row in sorted(mapper.entries.items(), key=lambda item: (not item[0].endswith("/responses.json"), item[0])):
         parts = path.split("/")
@@ -198,7 +215,10 @@ def map_files(mapper):
             if clock_selection_incomplete(mapper, scope, candidates):
                 mapper.unresolved(legacy, "whole_file_excluded_by_selection")
                 continue
-        if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL, CAMPAIGN_FACTS)
+        if family == COMMITMENTS:
+            if commitments[scope] != [path] or mapper.skipped(mapper.legacy(f"campaigns/{scope}/commitments.json")):
+                continue
+        if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL, CAMPAIGN_FACTS, COMMITMENTS)
                                  or family in CHRONICLE_FILES or family in RELATIONSHIP_FILES.values()):
             mapper.unresolved(legacy, "whole_file_excluded_by_selection")
             continue

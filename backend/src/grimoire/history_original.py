@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from collections.abc import Mapping
 from dataclasses import asdict
 
@@ -19,7 +20,11 @@ CHUNK_BYTES = 48 * 1024
 
 def is_attachment_kind(source: str, kind: str) -> bool:
     stage_attachment = kind in {"historical-stage", "historical-stage-base", "historical-checkpoint", "stage-presentation"}
-    return (kind == "layer" and source.startswith(("v1-tracker:", "v1-tracker-edit:"))
+    commitment_attachment = (kind in {"index", "index-page", "document", "approval", "member", "members",
+                                      "beats", "problems", "lineage", "correction"}
+                             and re.fullmatch(r"import:cmt:[a-z2-7]{26}", source) is not None)
+    return (commitment_attachment
+            or kind == "layer" and source.startswith(("v1-tracker:", "v1-tracker-edit:"))
             or stage_attachment and source.startswith(("view:", "cast:")) or source.startswith("import:") and
             (kind in {"scene-file", "scene-file-chunk", "instruction-file", "response-state"} or (source.endswith(":history") and kind == "v1-direction")
              or (":i-" in source and kind == "direction")))

@@ -58,6 +58,14 @@ def _consumers(family, data, scenes):
 
 def _describe(row, data, scenes):
     family = row["family"]
+    if family == "commitments_source":
+        row["consumers"] = ["time.imported_commitment_original"]
+        if row.get("typed_commitments"):
+            row["consumers"].extend(("time.imported_commitments", "time.imported_commitment_review",
+                                     "time.imported_commitment_plan", "time.imported_commitment_apply"))
+        row["pending_consumers"] = ["effective_commitment_merges", "actor_commitment_context", "age_commitments",
+                                    "absorb_commitments", "adopt_commitment", "undo_commitment"]
+        return
     if family in ("chronicle_source", "search_timeline_source"):
         row["consumers"] = ["chronicle.imported_original"]
         if row.get("native_projection"):

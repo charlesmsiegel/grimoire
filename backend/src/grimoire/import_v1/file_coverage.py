@@ -94,7 +94,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
               for row in mapping.get("actors", ()) if "v1_ref" in row}
     knowledge = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == "history_knowledge"}
     history_files = {row["path"]: row for row in mapping.get("instruction_sources", ())
-                     if row["family"] in ("chronicle_source", "search_timeline_source")}
+                     if row["family"] in ("chronicle_source", "search_timeline_source", "commitments_source")}
     journals = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == JOURNAL}
     relationships = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] in FILES.values()}
     facts = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == CAMPAIGN_FACTS}
@@ -159,8 +159,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                         or parts[1] in full_owners.get(parts[0], ())))
         is_clock = entry["family"] in CAMPAIGN_CLOCK_FILES.values() and parts[1] in selected_campaigns
         tracker_history = entry["family"] in (TRACKER_INDEX, TRACKER_SNAPSHOT) and parts[1] in selected_campaigns
+        commitments = entry["family"] == "campaign_commitments" and parts[1] in selected_campaigns
         if not (is_scene or is_authored or journal or scheduled_events or state or group_state or is_knowledge
-                or imported_chronicle or relationship or is_clock or is_facts or is_quick_replies or tracker or tracker_history):
+                or commitments or imported_chronicle or relationship or is_clock or is_facts or is_quick_replies or tracker or tracker_history):
             continue
         row = {"sha256": entry["sha256"], "uses": []}
         before = previous.get(path)
@@ -209,6 +210,29 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                 use = {"operation": "inspect_knowledge", "status": "planned", "scope": source["scope"],
                        "ref": source["ref"], "legacy_id": legacy}
             row["uses"].append(use)
+        elif commitments:
+            filename = parts[2]
+            canonical = f"campaigns/{parts[1]}/commitments.json"
+            if path != canonical and (canonical in seen or not effective_file_spelling(
+                    filename, "commitments.json", entry.get("flat_lower_alias"))):
+                row["uses"] = [{"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"}]
+                reviewed[path] = row
+                continue
+            source = history_files.get(path)
+            if not source and before and before["sha256"] == row["sha256"]:
+                continue
+            for operation, typed in (("read_commitment_original", False), ("open_imported_commitments", True),
+                                     ("correct_imported_commitments", True)):
+                if source and (not typed or source.get("typed_commitments")):
+                    row["uses"].append({"operation": operation, "status": "planned", "scope": source["scope"],
+                                        "legacy_id": legacy, "edition": source.get("typed_commitments")})
+                else:
+                    row["uses"].append({"operation": operation, "status": "pending", "reason": "commitment_evidence_unavailable"})
+            row["uses"].extend({"operation": operation, "status": "pending", "reason": "commitment_consumer_pending"}
+                               for operation in ("effective_commitment_merges", "actor_commitment_context", "age_commitments",
+                                                 "absorb_commitments", "adopt_commitment", "undo_commitment"))
+            row["uses"].extend({"operation": operation, "status": "pending", "reason": "commitment_scene_lifetime_unverified"}
+                               for operation in ("link_commitment_scene", "date_commitment_beats"))
         elif imported_chronicle:
             source = history_files.get(path)
             if source is None:
@@ -472,6 +496,49 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
             _check_history(store, key, digest, use, archive, owner)
         elif use.get("legacy_id") != str(LegacyId(archive, key)):
             raise ValueError("The recorded use names another file")
+        elif use["operation"] in ("read_commitment_original", "open_imported_commitments", "correct_imported_commitments"):
+            from grimoire.core.identity import ScopeRef
+            from .commitment_archive import (
+                document_members, load_document, load_manifest, manifest_path, reviewed_documents, scope_coordinates,
+                verify_member_beats, verify_original,
+            )
+            from .commitment_view import editable_in_edition, view
+            from .chronicle_view import held
+
+            scope = ScopeRef.parse(use["scope"])
+            coords = scope_coordinates(store, scope.campaign_id, owner)
+            if not coords or coords["archive"] != archive:
+                raise ValueError("Commitment authority differs from the selected source")
+            if use["operation"] == "read_commitment_original":
+                verify_original(store, coords, owner, key, digest)
+                return
+            index, opened = load_manifest(store, coords, owner)
+            editions = reviewed_documents(store, index, opened, coords, owner) if opened else ()
+            picked = next((version for version in editions if version["edition"] == use["edition"]), None)
+            if not picked or picked["source"]["path"] != key or picked["source"]["sha256"] != digest:
+                raise ValueError("The commitment edition does not match the approved source")
+            document = load_document(store, index, coords, picked, owner)
+            if use["operation"] == "open_imported_commitments":
+                archive_view = view(store, coords, owner, edition=picked["edition"], include_resolved=True)
+                missing = set(archive_view["missing_rows"])
+                members, _ = document_members(store, index, document, owner)
+                for identity in members.keys() - missing:
+                    try:
+                        verify_member_beats(store, index, coords, picked, identity, owner)
+                    except (KeyError, OSError, StoreError, TypeError, ValueError):
+                        missing.add(identity)
+                gaps = [*sorted(missing), *(row["id"] for row in document.get("problems", ()))]
+                total = (len(missing) + archive_view["missing_members"]
+                         + document.get("problem_count", len(document.get("problems", ()))))
+                if total:
+                    return {"status": "partial" if archive_view["total"] else "unavailable",
+                            "reason": "commitment_members_unverified", "members": gaps[:20], "member_count": total}
+            if use["operation"] == "correct_imported_commitments":
+                members, _ = document_members(store, index, document, owner)
+                if held(store, manifest_path(index)) or not any(
+                        editable_in_edition(store, coords, owner, identity, picked, member)
+                        for identity, member in members.items()):
+                    raise ValueError("The selected edition has no editable current commitment")
         elif use["operation"] == "inspect_knowledge":
             from grimoire.core.identity import ScopeRef
             from .history_knowledge import campaign_ledger

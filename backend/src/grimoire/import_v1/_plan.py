@@ -316,6 +316,7 @@ class ImportPlan:
     tracker_history_mapping: list[dict] = field(default_factory=list)
     tracker_history_heads: dict[str, tuple[str | None, tuple[str, ...]]] = field(default_factory=dict)
     tracker_history_guard: Callable[[], object] | None = None
+    commitment_watch: dict[str, str | None] = field(default_factory=dict)
     chronicle_admission_etags: dict[str, str] = field(default_factory=dict)
     chronicle_mapping: list[dict] = field(default_factory=list)
     quick_reply_heads: set[str] = field(default_factory=set)
@@ -454,6 +455,7 @@ class ImportPlan:
         from ._quick_reply_publish import publish_quick_replies
         from ._tracker_layers_publish import publish_tracker_layers
         from ._tracker_history_publish import publish as publish_tracker_history
+        from ._commitment_publish import publish_commitments
         publish_files(self, admitted)
         publish_quick_replies(self, mapper, admitted)
         for campaign, taken in admitted.values():
@@ -468,6 +470,7 @@ class ImportPlan:
             publish_facts(self, mapper, campaign)
             publish_tracker_history(self, mapper, campaign)
             publish_events(self, mapper, campaign)
+            publish_commitments(self, mapper, campaign)
 
         publish_tracker_layers(self, mapper, admitted)
         stage_sources = self.plan_stages(mapper, admitted, cast)
@@ -1742,6 +1745,13 @@ class ImportPlan:
                 conflicts = sorted(path for path in self.chronicle_heads if held(store, path))
                 if conflicts:
                     raise StaleWrite([(path, "a chronicle conflict arrived during review") for path in conflicts])
+            if self.commitment_watch:
+                from .chronicle_view import held
+
+                for path, expected in sorted(self.commitment_watch.items()):
+                    raw = store.read_exact(path)
+                    if held(store, path) or (etag(raw) if raw is not None else None) != expected:
+                        raise StaleWrite([(path, "The commitment revision changed or was held during review.")])
             for path, expected in self.chronicle_admission_etags.items():
                 current = store.read_exact(path)
                 if current is None or etag(current) != expected:

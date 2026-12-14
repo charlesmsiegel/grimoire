@@ -376,8 +376,10 @@ class Snapshot:
         quick_replies = (len(parts) == 3 and parts[0] in ("worlds", "campaigns")
                          and actual.lower() == "quick_replies.json" and stat.S_ISREG(info.st_mode))
         tracker = _tracker_coordinate(parts, info, layout)
+        commitments = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() == "commitments.json"
         name = actual.casefold() if plugin_directory or clock_path or journal or standing or tracker else actual.lower()
-        if not (flat or plugin_directory or clock_path or journal or standing or quick_replies or tracker) or name == actual or not name.isascii():
+        if (not (flat or plugin_directory or clock_path or journal or standing or quick_replies or tracker or commitments)
+                or name == actual or not name.isascii()):
             return False
         try:
             alias = self._lstat((*parts[:-1], name), dfd)

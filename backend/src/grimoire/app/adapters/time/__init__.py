@@ -27,7 +27,7 @@ from grimoire.app.adapter import Adapter, AdapterContext
 from grimoire.calendarstore import CalendarLibrary
 from grimoire.core import DIRECTOR
 
-from . import commitments, common, coverage, downtime, imported_events, offscreen
+from . import commitments, common, coverage, downtime, imported_commitments, imported_events, offscreen
 from .coverage import FEATURES
 
 
@@ -54,7 +54,7 @@ def _overview(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
 _OPS = {"overview": _overview, **downtime.OPS, **offscreen.OPS, **commitments.OPS, **imported_events.OPS}
 
 ADAPTER = Adapter("time", owner="116", ops={**{name: common.guarded(op) for name, op in _OPS.items()},
-                                           **coverage.OPS},
+                                           **coverage.OPS, **imported_commitments.OPS},
                   refusals={kind: "time_refused" for kind in common.DOMAIN_ERRORS})
 
 __all__ = ["ADAPTER", "FEATURES"]
