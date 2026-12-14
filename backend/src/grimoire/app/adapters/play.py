@@ -303,11 +303,22 @@ def _answer_quick_reply(ctx: AdapterContext, args: Mapping[str, object]) -> dict
     return _scene(ctx, chat)
 
 
+def _director_group_preview(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    return ctx.runner.preview_director_groups(_chat(args), ctx.handle)
+
+
+def _ask_director_with_group_state(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    chat = _chat(args)
+    ctx.runner.generate(chat, ctx.handle, director=True, speakers=(), _director_groups=True)
+    return _scene(ctx, chat)
+
+
 ADAPTER = Adapter("play", owner="111", ops={
     "sources": _sources, "options": _options, "start": _start, "post": _post, "add_card": _add_card,
     "withdraw": _withdraw, "strike": _strike, "repairs": _repairs, "detach": _detach,
     "quick_replies": _quick_replies, "quick_reply_insert": _insert_quick_reply, "quick_reply_send": _send_quick_reply,
     "quick_reply_answer": _answer_quick_reply,
+    "director_group_preview": _director_group_preview, "ask_director_with_group_state": _ask_director_with_group_state,
     **play_story.OPS,  # the recap, the Story timeline and bookmarks
     **play_compare.OPS,  # keeping chosen lines of several takes
     **play_imagine.OPS,  # 073: a hypothetical reply, saved nowhere

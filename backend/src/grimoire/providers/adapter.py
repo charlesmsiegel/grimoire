@@ -16,7 +16,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -35,7 +35,7 @@ from .sse import (
     DIAGNOSTIC_LIMIT, StreamState, classify_non_sse, error_from_object, feed_line, finished,
     normalize_usage,
 )
-from .transport import HttpTransport, KeyScheme, Transport
+from .transport import HttpTransport, KeyScheme, RequestNotSent, Transport
 
 ERROR_BODY_LIMIT = 64 * 1024
 ResultStatus = Literal["accepted", "incomplete", "failed", "cancelled", "refused"]
@@ -62,6 +62,7 @@ class _Attempt:
     state: StreamState = field(default_factory=StreamState)
     booking: str = "precise"
     report: AttemptReport | None = None
+    refusal_reason: str | None = None
 
 
 def _status_kind(status: int) -> str:
@@ -289,6 +290,8 @@ class ProviderAdapter:
             if attempt.booking != "precise":
                 return result("failed", error=attempt.error,
                               refusal_reason="booking_failed")
+            if attempt.refusal_reason is not None:
+                return result("refused", refusal_reason=attempt.refusal_reason)
             if attempt.outcome == "completed":
                 if self._accept(state):
                     return result("accepted", reply=state.text, finish_reason=state.finish_reason, accepted_route=choice)
@@ -321,6 +324,15 @@ class ProviderAdapter:
         sent = False
         delivered = False
         connection = None
+
+        @contextmanager
+        def authorize_write():
+            nonlocal sent
+            with send_guard():
+                sent = True
+                attempt.outcome = "failed"
+                yield
+
         try:
             try:
                 connection = self._transport.connect(url, timeouts, cancel)
@@ -334,11 +346,22 @@ class ProviderAdapter:
                 attempt.error = ProviderError("timeout")
                 return attempt
             try:
-                with send_guard() if send_guard is not None else nullcontext():
+                headers, scheme = _headers(endpoint), _key_scheme(endpoint)
+                if send_guard is None:
                     sent = True
                     attempt.outcome = "failed"
-                    response = connection.send(body, _headers(endpoint), key,
-                                               key_scheme=_key_scheme(endpoint))
+                    response = connection.send(body, headers, key, key_scheme=scheme)
+                else:
+                    send = getattr(connection, "send_guarded", None)
+                    if send is None:
+                        raise RequestNotSent("guarded_write_unavailable")
+                    response = send(body, headers, key, key_scheme=scheme, write_guard=authorize_write)
+            except RequestNotSent as error:
+                if sent:
+                    raise
+                attempt.outcome = "not_sent"
+                attempt.refusal_reason = error.reason
+                return attempt
             except TransportError as error:
                 attempt.error = ProviderError(
                     self._deadline_kind(start, timeouts.total, error.kind))

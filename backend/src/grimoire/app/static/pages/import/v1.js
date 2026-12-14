@@ -45,7 +45,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
           el("p", { class: "g-muted" }, row.sha256 || "Digest unavailable"),
           el("ul", {}, row.uses.map(use => el("li", {},
             use.operation.replaceAll("_", " ") + " (" + use.status +
-            (use.reason ? ", " + use.reason.replaceAll("_", " ") : "") + ")")))));
+            (use.reason ? ", " + use.reason.replaceAll("_", " ") : "") +
+            (use.withheld_fields?.includes("secrets") ? ", Secrets remain in the Director's library view" : "") + ")")))));
       }
       offset = page.next_offset;
       progress.textContent = page.total ? entries.children.length + " of " + page.total + " files"

@@ -179,6 +179,7 @@ class Campaign:
     actors: list[Actor] = field(default_factory=list)
     scenes: list[Scene] = field(default_factory=list)
     mechanics_scan_depth: int = 8
+    group_activation: str = "group_policy_unverified"
 
 
 @dataclass
@@ -596,6 +597,28 @@ class _Mapper:
                 pass
         return 8
 
+    def group_activation(self, campaign: Campaign) -> str:
+        if campaign.mechanics_scan_depth != 8:
+            return "group_scan_depth_pending"
+        pin_path = f"campaigns/{campaign.v1_id}/pins.json".casefold()
+        if any(path.casefold() == pin_path for path in self.entries):
+            return "group_pins_pending"
+        config = self.entries.get("config.md")
+        if config:
+            try:
+                raw = self.read("config.md")
+                if _sha(raw) != config["sha256"]:
+                    return "group_policy_unverified"
+                text = decode_v1_text(raw)
+                meta, body = parse_frontmatter(text)
+                if text.lstrip().startswith("---") and body == text:
+                    return "group_policy_unverified"
+            except (KeyError, TypeError, ValueError):
+                return "group_policy_unverified"
+            if meta.get("lore_recursion_depth", "0") not in ("", "0"):
+                return "group_recursion_pending"
+        return "direct_keywords"
+
     def campaign(self, row: Mapping, instances: Mapping, scenes: Mapping) -> None:
         campaign_id = self.sel.campaigns.get(row["id"])
         if campaign_id is None:
@@ -624,6 +647,7 @@ class _Mapper:
             campaign.mechanics_scan_depth = int(override)
         else:
             campaign.mechanics_scan_depth = self.global_scan_depth
+        campaign.group_activation = self.group_activation(campaign)
         self.out.campaigns.append(campaign)
         if row.get("semantics") != "resolved" or status != "resolved":
             self.unresolved(legacy, "campaign_semantics", "Play bindings require a verified parent and campaign overlay.")

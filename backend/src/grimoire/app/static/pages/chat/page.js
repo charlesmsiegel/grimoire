@@ -27,6 +27,19 @@ import { trackTurn, wantedTurn } from "./find.js";
 import { composerState, isCorrectable, isStopped, replyState, shownTake, stepTake, takeKey, takeLabel } from "./turn.js";
 
 const MODE_LABELS = { auto: "Auto", speech: "Speech", action: "Action" };
+const GROUP_CONTEXT_NOTICES = {
+  activation_pending: "Some groups use V1 keywords or activation rules that still need migration.",
+  group_pins_pending: "This campaign's V1 pins and exclusions still need migration.",
+  group_scan_depth_pending: "This campaign uses a V1 keyword window that still needs migration.",
+  group_recursion_pending: "This campaign's V1 recursive activation still needs migration.",
+  group_policy_unverified: "Review this V1 campaign again to verify its activation settings.",
+  group_state_unavailable: "Some group records are unavailable or have competing revisions.",
+  group_state_over_budget: "Some group state did not fit this reply's context budget.",
+  post_window_unavailable: "No qualifying table-visible posts are available for group activation.",
+  protected_group: "Some groups are restricted to the Director's library view.",
+  protected_group_state: "Some group state contains text protected from this reply.",
+  group_secrets_withheld: "Group Secrets are available in the Director's library view.",
+};
 const CALL_NOTES = { refused: "the model refused", rejected: "its line was held back", failed: "the call failed",
   incomplete: "the reply was cut off", cancelled: "cancelled", planned: "not run yet", not_issued: "not asked" };
 const LAUNCH_KINDS = { character: "character", scenario: "scenario", bundle: "character with a lorebook" };
@@ -96,6 +109,7 @@ export async function mount(root, ctx) {
   const log = el("section", { class: "chat-log g-tint " + tint, "aria-label": "Transcript", tabindex: "0" }, rows);
   const composer = ui.field("Your turn", { draft: ctx.draft("composer:" + chat), multiline: true });
   let draftRevision = 0;
+  let directorPreview;
   const playing = composer.node.querySelector("label");
   composer.input.setAttribute("maxlength", "20000");
   composer.input.title = "Ctrl+Enter posts";
@@ -200,14 +214,14 @@ export async function mount(root, ctx) {
   // A scene with no NPC who can speak is answered by the director: generate is refused nothing_to_generate
   // before anything is written, so the director reply is asked only then. An ask that fails is not a notice
   // above the page: the transcript says the reply did not arrive, with what to do next.
-  async function answer(args) {
+  async function answer(args, operation = "generate") {
     page.writing = true;
     render(page.scene, { bottom: true });
     try {
       let scene;
-      try { scene = await call("generate", args || {}); }
+      try { scene = await call(operation, args || {}); }
       catch (error) {
-        if (args || error.reason !== "nothing_to_generate") throw error;
+        if (operation !== "generate" || args || error.reason !== "nothing_to_generate") throw error;
         scene = await call("generate", { director: true, speakers: [] });
       }
       page.writing = false;
@@ -619,11 +633,30 @@ export async function mount(root, ctx) {
 
   // an action that plays (asks someone to speak): off while play is held up
   function plays(node) { node.setAttribute("data-play", ""); return node; }
-  function smallAsk(label, args, name) {
-    const node = plays(ui.button(label, () => run(() => answer(args)), { size: "small" }));
+  function smallAsk(label, args, name, operation = "generate") {
+    const node = plays(ui.button(label, () => run(() => answer(args, operation)), { size: "small" }));
     node.classList.add("chat-ask");
     if (name) node.setAttribute("aria-label", name);
     return node;
+  }
+
+  function directorGroupPreview() {
+    if (directorPreview) return directorPreview;
+    const result = el("div", { class: "g-stack", "aria-live": "polite" });
+    const preview = ui.button("Preview Director group context", () => ctx.act(async () => {
+      const shown = await call("play.director_group_preview", {});
+      if (ctx.signal.aborted) return;
+      const fields = { goals: "Goals", resources: "Resources", focus: "Focus", public_perception: "Public perception" };
+      result.replaceChildren(...shown.groups.map(group => el("div", { class: "g-card" },
+        el("strong", {}, group.name), el("dl", {}, Object.entries(group.fields).flatMap(([key, value]) =>
+          [el("dt", {}, fields[key]), el("dd", {}, value)])))));
+      if (!shown.groups.length) result.append(ui.notice("No verified group state applies to this reply."));
+      for (const reason of new Set(shown.pending.map(row => row.reason))) {
+        result.append(ui.notice(GROUP_CONTEXT_NOTICES[reason] || "Some group source records could not be verified."));
+      }
+    }), { size: "small" });
+    directorPreview = el("div", { class: "g-stack" }, preview, result);
+    return directorPreview;
   }
 
   function castTab(scene) {
@@ -639,12 +672,19 @@ export async function mount(root, ctx) {
             ctx.has("add_art") ? pictureButton(member) : null))));
     }
     const out = [cast];
-    if (generates()) {
+    const groupPreview = ctx.has("play.director_group_preview");
+    if (generates() || groupPreview) {
+      const dedicated = ctx.has("play.ask_director_with_group_state");
+      const askDirector = generates()
+        ? smallAsk("Ask the director", dedicated ? {} : { director: true, speakers: [] }, undefined,
+          dedicated ? "play.ask_director_with_group_state" : "generate")
+        : null;
       // the director alone: with no speakers named, 035 would ask every NPC on stage too
       out.push(el("div", { class: "chat-member chat-director" },
         el("div", { class: "chat-member-text" }, el("span", { class: "chat-name" }, "The director"),
           el("span", { class: "chat-state" }, "Narrates the scene when asked"),
-          el("div", { class: "chat-member-actions" }, smallAsk("Ask the director", { director: true, speakers: [] })))));
+          askDirector ? el("div", { class: "chat-member-actions" }, askDirector) : null,
+          groupPreview ? directorGroupPreview() : null)));
     }
     if (ctx.has("play.add_card") && ctx.has("play.sources")) out.push(addCard(scene));
     return out;
