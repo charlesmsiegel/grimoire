@@ -372,7 +372,7 @@ class Snapshot:
         journal = (len(parts) == 3 and parts[0] == "campaigns" and actual.casefold() == "journal.json"
                    and stat.S_ISREG(info.st_mode))
         standing = (len(parts) == 3 and parts[0] == "campaigns" and stat.S_ISREG(info.st_mode)
-                    and actual.casefold() in ("facts.json", *_layout.RELATIONSHIP_FILES))
+                    and actual.casefold() in ("facts.json", "events.json", *_layout.RELATIONSHIP_FILES))
         quick_replies = (len(parts) == 3 and parts[0] in ("worlds", "campaigns")
                          and actual.lower() == "quick_replies.json" and stat.S_ISREG(info.st_mode))
         tracker = _tracker_coordinate(parts, info, layout)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from hashlib import sha256
 
 from grimoire.calendars import CALENDAR_KEY, Initialize, apply, state_to_payload
+from grimoire.calendarstore import scheduled
 from grimoire.core.identity import ScopeRef, SourceRef
 from grimoire.migrate_v1._fs import calendar_plugin_lookup
 from grimoire.migrate_v1._layout import REFUSED, UNREADABLE, effective_file_spelling
@@ -33,6 +34,11 @@ def _original_inputs(plan, scope):
     approved = {row["ref"] for row in plan.instruction_mapping if row["scope"] == str(scope)}
     return {source.family: (source, data) for source, data, _ in plan.desired.instruction_files
             if source.family in (CLOCK, CALENDAR) and str(source.pin) in approved}
+
+
+def _native_started(record):
+    saved = record.payload.get(CALENDAR_KEY)
+    return saved is not None and (not scheduled.is_protected(saved) or saved["native"] is not None)
 
 
 def _source_data(inputs, entries, campaign):
@@ -96,7 +102,7 @@ def publish_clock(plan, mapper, campaign):
                 raise ValueError("The prior clock selector is missing.")
             prior = stored.etag if stored else None
             if unavailable and current is not None:
-                if current["initialization"] == "eligible" and CALENDAR_KEY in scope_record.payload:
+                if current["initialization"] == "eligible" and _native_started(scope_record):
                     observed = {**current, "initialization": "preexisting", "observation": {"scope_etag": prior}}
                     if _stage_selector(plan, ref, coords, observed, (), opened, legacy, retain_heads=True):
                         plan.clock_watch[scope_path] = prior
@@ -119,7 +125,7 @@ def _stage_clock(plan, ref, coords, value, native, current, opened, target, scop
 
     state = current["initialization"] if current else "eligible"
     observation = current.get("observation") if current else None
-    if state == "eligible" and CALENDAR_KEY in scope_record.payload:
+    if state == "eligible" and _native_started(scope_record):
         state = "preexisting"
         observation = {"scope_etag": prior}
     body = {**coords, **value}
@@ -135,12 +141,18 @@ def _stage_clock(plan, ref, coords, value, native, current, opened, target, scop
         known.append(edition_key)
 
     changed_scope = None
+    schedule_proof = ()
     if state == "eligible" and native is not None:
         calendar, at = native
         operation = "v1-clock-" + compact(edition_key)
         initial, _, _ = apply(scope_record.address.campaign_id, None, Initialize(operation, calendar, at))
         payload = thaw(scope_record.payload)
-        payload[CALENDAR_KEY] = state_to_payload(initial)
+        if scheduled.is_protected(payload.get(CALENDAR_KEY)):
+            projection = scheduled.read(plan.store, scope_record)
+            scheduled.write(payload, initial, projection)
+            schedule_proof = projection.proof
+        else:
+            payload[CALENDAR_KEY] = state_to_payload(initial)
         changed_scope = ScopeRecord(scope_record.address, scope_record.schema, payload, owner=scope_record.owner,
                                     extra=scope_record.extra)
         _render(plan.store, changed_scope)
@@ -158,6 +170,7 @@ def _stage_clock(plan, ref, coords, value, native, current, opened, target, scop
             plan.puts.append(changed_scope)
         target.envelope = changed_scope
     plan.clock_watch[target.path] = prior
+    plan.clock_watch.update(schedule_proof)
     was_initialized = state == "initialized" and observation["edition"] == edition_key["ref"]
     return {"native_clock_history": True, "native_clock_start": was_initialized}
 

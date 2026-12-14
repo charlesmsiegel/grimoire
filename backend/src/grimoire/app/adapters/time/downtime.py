@@ -141,12 +141,13 @@ def plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     scope, change = _planned(ctx, args)
     current = library(ctx).read(scope)
     return {"plan": {**_receipt(current, change.receipt, already_applied=change.already_applied),
-                     "files": sorted(change.preview())}, "etag": current.etag}
+                     **common.schedule_review(change), "files": sorted(change.preview())}, "etag": current.etag}
 
 
 def commit(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """The change reviewed with ``downtime_plan``, built again with the same id and etag, committed once."""
     _scope, change = _planned(ctx, args)
+    common.schedule_review(change, args, strict=args.get("operation") == "pursue")
     after = change.commit()
     return {"done": _receipt(after, change.receipt, already_applied=change.already_applied)}
 

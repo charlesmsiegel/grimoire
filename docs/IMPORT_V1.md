@@ -144,7 +144,7 @@ Director notes, rolls, scene tasks, openers and future action kinds remain with 
 
 The Director's **Campaign clock** can start from an explicit V1 moment on a verified Gregorian or Hebrew calendar. Review the whole campaign to approve its clock and calendar files. The **Imported clock history** panel keeps the stored V1 moment, each available movement and its source row, approved earlier editions and exact original downloads. A date-only source stays marked as date-only in its history. V2 starts computation at midnight that day.
 
-An already initialized V2 clock keeps its changes and deadlines while another reviewed V1 edition is added to the history. A custom provider, a possible V1 plugin override or uncertain clock information appears with the reason the saved moment needs review. The V1 Chronicle-date fallback, secondary calendars, holidays, weather and context use keep their pending coverage.
+An already initialized V2 clock keeps its changes and deadlines while another reviewed V1 edition is added to the history. A custom provider, a possible V1 plugin override or uncertain clock information appears with the reason the saved moment needs review. The [imported schedule](#imported-scheduled-events) can use that calendar for new crossings and eligible scene dates. The V1 Chronicle-date fallback, calendar settings, weather and the full holiday catalog remain pending.
 
 ## Scene history and original files
 
@@ -281,3 +281,11 @@ An approval for part of the cast retains history supported by the selected actor
 Open **Art**, choose the source or campaign, then **Original files**. A download returns the verified original encoding. An unreadable or damaged picture with recoverable bytes appears as an inert download and has no renderable image slot. A campaign-only review keeps selected originals and scoped descriptions. An explicit **Whole library** review can additionally retain raw global picture sidecars, including source attributions, conflicts and extension data, under the import archive. These files and their integrity checks travel through the regular paired library sync.
 
 Opaque originals remain unavailable to thumbnails, inline image displays and expression selection. A bundle-only original keeps its relative name and owner. The owner can download it without activating a gallery or expression slot.
+
+### Imported scheduled events
+
+Open **Time** in the campaign's Director view, then **Imported scheduled events**. The current schedule distinguishes upcoming dates, past dates without a firing record, and reached events. V1's original date, note and firing stamp remain available after a V2 correction. The edition picker and exact downloads also work when the campaign clock cannot verify its crossing history.
+
+On a reviewed Gregorian or Hebrew calendar, a forward clock advance or downtime pursuit reaches eligible events after the starting day through the landing day. The record names the operation and fictional landing moment. A date that passed before the reviewed clock started stays unfired. The native clock and reached events sync together, and a repeated operation returns the original result. When a newly reviewed file omits an ID, it retires that lifetime. Reuse of that ID in a later edition needs an explicit decision before it becomes a new event.
+
+The Director can use event names from the verified scene date. An Upcoming line requires verified holiday rules for the configured calendars. The date of the campaign clock and the date of the scene can differ. Event notes stay in the owner view. V1 firing resets, backward corrections, scene-driven firing, and event creation and deletion remain pending.

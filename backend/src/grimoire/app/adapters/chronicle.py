@@ -401,7 +401,9 @@ def _receipt(change, view) -> dict:  # type: ignore[no-untyped-def]
     return {"operation": receipt.operation.operation_id, "already_applied": change.already_applied,
             "before": None if receipt.before is None else _moment(calendar, receipt.before),
             "after": _moment(calendar, receipt.after),
-            "flags": [{"deadline": item, "label": labels.get(item)} for item in receipt.triggered]}
+            "flags": [{"deadline": item, "label": labels.get(item)} for item in receipt.triggered],
+            **({"schedule_review": change.schedule_review, "scheduled_crossings": change.scheduled_crossings(view)}
+               if view.schedule_armed else {})}
 
 
 def _clock_plan(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
@@ -415,6 +417,9 @@ def _clock_commit(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """The operation reviewed with ``clock_plan``, built again with the same id and etag, committed once."""
     change = _planned(ctx, args)
     before = _library(ctx).read(change.scope)
+    review = change.schedule_review
+    if args.get("schedule_review") != review and (review is not None or args.get("operation") == "advance"):
+        raise ApiRefused("changed", "The approved scheduled events changed. Review the clock change again.")
     done = _receipt(change, before)
     try:
         view = change.commit()

@@ -173,6 +173,7 @@ jobs:
           - os: windows-latest
             python: "3.11"
             shard: scenes
+            timeout: 45
           - os: windows-latest
             python: "3.11"
             shard: app

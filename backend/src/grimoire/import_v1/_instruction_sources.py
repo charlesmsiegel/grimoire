@@ -23,6 +23,8 @@ _CAMPAIGN_FILES = {"responses.json": "responses", "authors_notes.json": "authors
                    "rolls.json": "roll_witness", "proposals.json": "proposal_witness",
                    "chronicle.json": "chronicle_source", "timeline.md": "search_timeline_source"}
 CHRONICLE_FILES = frozenset(("chronicle_source", "search_timeline_source"))
+EVENT_FILE = "scheduled_events_source"
+EVENT_CALENDAR = CAMPAIGN_CLOCK_FILES["calendar.json"]
 _DIGEST_FILE = re.compile(r"(?:primary|resume)-([a-f0-9]{64})\.json")
 _RESPONSE = re.compile(r"[a-f0-9]{32}")
 
@@ -63,7 +65,7 @@ def partial_campaign(mapper, cid):
         for skip in mapper.sel.skip)
 
 
-def clock_file_spelling(path, row, entries):
+def literal_file_spelling(path, row, entries):
     directory, _, filename = path.rpartition("/")
     lowered = filename.casefold()
     if filename != lowered and f"{directory}/{lowered}" in entries:
@@ -80,7 +82,7 @@ def _clock_files(mapper, campaigns):
         if len(parts) != 3 or parts[0] != "campaigns" or parts[1] not in by_scope:
             continue
         name = parts[2].casefold()
-        if name in CAMPAIGN_CLOCK_FILES and clock_file_spelling(path, row, mapper.entries):
+        if name in CAMPAIGN_CLOCK_FILES and literal_file_spelling(path, row, mapper.entries):
             by_scope[parts[1]].setdefault(name, []).append(path)
     return by_scope
 
@@ -104,12 +106,16 @@ def map_files(mapper):
     declined_cast = {cid for cid, _ in mapper.declined_appearances}
     partial = {cid for cid in campaigns if partial_campaign(mapper, cid)}
     journals = {}
+    events = {}
     for path, row in mapper.entries.items():
         parts = path.split("/")
         if (len(parts) == 3 and parts[0] == "campaigns" and parts[2].casefold() == "journal.json"
                 and row.get("kind") == "file"
                 and effective_file_spelling(parts[2], "journal.json", row.get("flat_lower_alias"))):
             journals.setdefault(parts[1], []).append(path)
+        if (len(parts) == 3 and parts[0] == "campaigns" and parts[2].casefold() == "events.json"
+                and row.get("kind") == "file" and literal_file_spelling(path, row, mapper.entries)):
+            events.setdefault(parts[1], []).append(path)
     relationship_paths = {}
     for path, row in mapper.entries.items():
         parts = path.split("/")
@@ -140,6 +146,11 @@ def map_files(mapper):
             dest = mapper.sel.worlds[scope]
         elif root == "campaigns" and scope in campaigns:
             family = _campaign_file(rest, scene_ids[scope], identities[scope])
+            if path in events.get(scope, ()) and scope not in partial:
+                if len(events[scope]) == 1:
+                    family = EVENT_FILE
+                else:
+                    mapper.unresolved(mapper.legacy(path), "scheduled_event_filename_ambiguous")
             if not family:
                 continue
             dest = str(ScopeRef(campaigns[scope].campaign_id))
@@ -147,6 +158,13 @@ def map_files(mapper):
             continue
         legacy = mapper.legacy(path)
         if mapper.skipped(legacy):
+            continue
+        if family == EVENT_FILE and any(
+            mapper.skipped(mapper.legacy(candidate)) for candidate in (
+                f"campaigns/{scope}/events.json", *events[scope],
+            )
+        ):
+            mapper.unresolved(legacy, "scheduled_events_selection_incomplete")
             continue
         if family == CHANGE_JOURNAL:
             effective = journals.get(scope, ())

@@ -21,9 +21,10 @@ from grimoire.core.identity import InstanceRef, SourceRef
 from grimoire.core.inference import CallId, InferenceStage, PlannedCall
 from grimoire.core.model import ControlAssignment
 from grimoire.generation import (
-    DirectorBrief, GenerationError, HeardLine, NpcBrief, checked_controls, controller, director_messages,
+    DirectorBrief, GenerationError, HeardLine, NpcBrief, checked_controls, controller,
     decision_messages, decision_options, npc_messages, read_pick, require_director, screen_reply,
 )
+from grimoire.generation.brief import fit_director_schedule
 from grimoire.generation.presentation import (
     MAX_SUGGESTION_CHARS, PLANNING_MAX_OUTPUT_TOKENS, planning_messages, with_suggestion,
 )
@@ -459,7 +460,7 @@ class GenerationRuntime:
                  cancel: CancelToken | None = None, scene_voices: Iterable[ResolvedVoice] = (),
                  hears: Callable[[InstanceRef | None, InstanceRef | None], bool] | None = None,
                  modes: Mapping[InstanceRef, ContributionMode] | None = None, picture_reader=None,
-                 send_guard=None) -> TurnOutcome:
+                 send_guard=None, director_schedule_guard=None) -> TurnOutcome:
         """Issue every planned call in order; see the module docstring and docs/GENERATION.md.
 
         Refused before any call: a ``decision`` call ``decide`` has not run on ``meter``
@@ -531,16 +532,19 @@ class GenerationRuntime:
                 listener = brief.actor if isinstance(brief, NpcBrief) else None
                 spoken = tuple(HeardLine(line.speaker, line.text, line.actor) for line in lines
                                if hears is None or hears(listener, line.actor) is True)
+                guard = send_guard
                 if isinstance(brief, NpcBrief):
                     messages = npc_messages(brief, spoken, mode=modes.get(brief.actor))
                     if brief.actor in suggestions:
                         messages = with_suggestion(messages, suggestions[brief.actor])
                 else:
-                    messages = director_messages(brief, spoken)
+                    messages, uses_schedule = fit_director_schedule(brief, spoken)
+                    if uses_schedule and director_schedule_guard is not None:
+                        guard = director_schedule_guard
                 # No on_delta: nothing is shown before acceptance, and a consumer would block retries.
                 try:
                     request = self._request(messages)
-                    options = {"send_guard": send_guard} if send_guard is not None else {}
+                    options = {"send_guard": guard} if guard is not None else {}
                     if picture_reader and any(line.pictures for line in brief.heard):
                         reader = picture_reader(listener)
                         request = reader.prepare(request, brief.heard, self._routes[0])

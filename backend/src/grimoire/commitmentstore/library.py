@@ -19,10 +19,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
-from grimoire.calendars import (
-    CALENDAR_KEY, CalendarError, CalendarState, Deadline, Schedule, apply, state_from_payload, state_to_payload,
-)
+from grimoire.calendars import CalendarError, CalendarState, Deadline, Schedule, apply
 from grimoire.calendars import Moment as ClockMoment
+from grimoire.calendarstore import scheduled
 from grimoire.chats import scope_from_payload
 from grimoire.commitments import (
     COMMITMENTS_KEY, DECISIONS, NEXT, Authorship, ClockTime, Commitment, CommitmentError, CommitmentLedger, CommitmentState,
@@ -105,6 +104,7 @@ class CommitmentChange:
     _envelope: ScopeRecord | None = field(repr=False)
     _expected: str = field(repr=False)
     _due: Due | None = field(default=None, repr=False)  # an offer's schedule, which its request() leaves out
+    _schedule_proof: tuple = field(default=(), repr=False)
 
     def _transaction(self):
         txn = self.library.store.transaction()
@@ -115,11 +115,16 @@ class CommitmentChange:
     def preview(self) -> dict[str, bytes]:
         return {} if self.already_applied else self._transaction().preview()
 
+    @property
+    def schedule_review(self):
+        return scheduled.review_token(self._expected, self._schedule_proof)
+
     def commit(self, approvals: Mapping[str, str] | None = None) -> CommitmentView:
         library, op = self.library, self.operation
         with library.store.lock:
             # Recheck even a no-write retry: a conflict or a replaced history may have arrived since planning.
-            current, record, ledger, calendar = library._read_scope(self.scope)
+            current, record, ledger, schedule = library._read_scope(self.scope)
+            calendar = schedule.state
             old = None if ledger is None else ledger.operation(op.operation_id)
             if old is not None:
                 if old.request() != op.request() or (self._due is not None and not library._scheduled(
@@ -130,6 +135,8 @@ class CommitmentChange:
                 raise CommitmentError("operation no longer belongs to the retained history", "history_changed")
             # A concurrent write is a stale plan, never a retcon: report it as one before rechecking support.
             library._fresh(self.scope, current, self._expected)
+            if schedule.proof != self._schedule_proof:
+                raise CommitmentError("The approved event schedule changed after review.", "scheduled_events_changed")
             # The scope's compare-and-swap guards the ledger; the citations live elsewhere, so a retcon that
             # landed after planning must still refuse this step rather than record it on undone fiction.
             planned = CommitmentLedger(self.scope.campaign_id, (ledger.operations if ledger else ()) + (op,))
@@ -174,11 +181,10 @@ class CommitmentLibrary:
         ledger = None if COMMITMENTS_KEY not in record.payload else ledger_from_payload(
             scope.campaign_id, record.payload[COMMITMENTS_KEY])
         try:
-            calendar = None if CALENDAR_KEY not in record.payload else state_from_payload(
-                scope.campaign_id, record.payload[CALENDAR_KEY])
+            schedule = scheduled.read(self.store, record)
         except CalendarError as error:
             raise CommitmentError(f"the campaign calendar cannot be read: {error.reason}", "calendar_unreadable") from None
-        return stored.etag, record, ledger, calendar
+        return stored.etag, record, ledger, schedule
 
     def _support(self, ledger: CommitmentLedger | None, extra: Iterable[str] = ()) -> Support:
         cited = {event_id for op in (ledger.operations if ledger else ()) for event_id in getattr(op, "cites", ())}
@@ -193,7 +199,8 @@ class CommitmentLibrary:
         if as_of is not None and (type(as_of) is not int or as_of < 0):
             raise CommitmentError("as_of must be a non-negative int or None")
         with self.store.lock:
-            etag, _, ledger, calendar = self._read_scope(scope)
+            etag, _, ledger, schedule = self._read_scope(scope)
+            calendar = schedule.state
             support = self._support(ledger)
             states = fold(ledger, support.values, deadlines_of(calendar), as_of=as_of)
             return CommitmentView(scope, etag, as_of, ledger, calendar, states, support.problems)
@@ -209,7 +216,8 @@ class CommitmentLibrary:
             raise CommitmentError("due must be a Due or None")
         cites = _values(cites, "cites")
         with self.store.lock:
-            etag, record, ledger, calendar = self._read_scope(scope)
+            etag, record, ledger, schedule = self._read_scope(scope)
+            calendar = schedule.state
             probe = Offer(operation_id, commitment, cites, Moment(0), schedules=due is not None)
             retry = self._retry(scope, ledger, operation_id, probe.request())
             if retry is not None:
@@ -228,7 +236,7 @@ class CommitmentLibrary:
             at, support = self._cited(scope.campaign_id, ledger, probe.cites)
             op = Offer(operation_id, commitment, probe.cites, at, None if calendar is None else _clock(calendar.now),
                        due is not None)
-            change = self._plan(scope, record, etag, ledger, op, calendar_after if due is not None else None)
+            change = self._plan(scope, record, etag, ledger, schedule, op, calendar_after if due is not None else None)
             return replace(change, _due=due)
 
     def record(self, scope: ScopeRef, operation_id: str, commitment_id: str, status: str, *,
@@ -247,7 +255,8 @@ class CommitmentLibrary:
         controls, contributions = _values(controls, "controls"), _values(contributions, "contributions")
         endorsements = _values(endorsements, "endorsements")
         with self.store.lock:
-            etag, record, ledger, calendar = self._read_scope(scope)
+            etag, record, ledger, schedule = self._read_scope(scope)
+            calendar = schedule.state
             probe = Transition(operation_id, commitment_id, status, cites, Moment(0), note) \
                 if status not in DECISIONS else None
             request = ("transition", commitment_id, status, cites, note)
@@ -280,7 +289,7 @@ class CommitmentLibrary:
                 needed = {actor: who for actor, who in pairs if who != DIRECTOR}
                 authorship = self._backing(scope.campaign_id, needed, at, contributions, endorsements, fingerprint)
                 op = Transition(operation_id, commitment_id, status, cites, at, note, clock, pairs, authorship)
-            return self._plan(scope, record, etag, ledger, op)
+            return self._plan(scope, record, etag, ledger, schedule, op)
 
     def void(self, scope: ScopeRef, operation_id: str, target: str, *, reason: str, expected: str,
              endorsements: Iterable[Endorsement] = ()) -> CommitmentChange:
@@ -290,7 +299,8 @@ class CommitmentLibrary:
         text(reason, "void reason")
         endorsements = _values(endorsements, "endorsements")
         with self.store.lock:
-            etag, record, ledger, calendar = self._read_scope(scope)
+            etag, record, ledger, schedule = self._read_scope(scope)
+            calendar = schedule.state
             retry = self._retry(scope, ledger, operation_id, ("void", target, reason))
             if retry is not None:
                 return retry
@@ -312,7 +322,7 @@ class CommitmentLibrary:
                 authorship.append(Authorship(item.contribution_id, item.actor_id, item.submitted_by, item.kind,
                                              item.scene_id, item.turn_id, item.text, fingerprint))
             op = Void(operation_id, target, reason, tuple(authorship))
-            return self._plan(scope, record, etag, ledger, op)
+            return self._plan(scope, record, etag, ledger, schedule, op)
 
     # -- helpers ------------------------------------------------------------------------------
 
@@ -432,15 +442,15 @@ class CommitmentLibrary:
             raise CommitmentError("an endorsement is not valid for this step", "invalid_endorsement")
 
     def _plan(self, scope: ScopeRef, record: ScopeRecord, etag: str, ledger: CommitmentLedger | None,
-              op: Offer | Transition | Void, calendar: CalendarState | None = None) -> CommitmentChange:
+              schedule: scheduled.Projection, op: Offer | Transition | Void, calendar: CalendarState | None = None) -> CommitmentChange:
         """``calendar`` is the calendar this write schedules a deadline into; ``None`` leaves it as stored."""
         after = (ledger or CommitmentLedger(scope.campaign_id, ())).appended(op)
         payload = thaw(record.payload)
         payload[COMMITMENTS_KEY] = ledger_to_payload(after)
         if calendar is not None:
-            payload[CALENDAR_KEY] = state_to_payload(calendar)
+            scheduled.write(payload, calendar, schedule)
         envelope = ScopeRecord(scope, record.schema, payload, owner=record.owner, extra=record.extra)
-        change = CommitmentChange(self, scope, op, False, envelope, etag)
+        change = CommitmentChange(self, scope, op, False, envelope, etag, _schedule_proof=schedule.proof)
         # Preview enforces the native size/encoding limits now. Never drop an old operation to fit: a
         # forgotten operation id would let an old retry record a step twice.
         change.preview()

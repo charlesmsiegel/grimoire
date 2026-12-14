@@ -277,6 +277,7 @@ class ImportPlan:
     journal_heads: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     fact_heads: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     clock_watch: dict[str, str | None] = field(default_factory=dict)
+    event_heads: dict[str, tuple[dict, str | None, tuple]] = field(default_factory=dict)
     source_components: dict = field(default_factory=dict)
     targets: dict[str, _Target] = field(default_factory=dict)
     unresolved: list[dict] = field(default_factory=list)
@@ -446,6 +447,7 @@ class ImportPlan:
         from ._journal_publish import publish_journal
         from ._fact_publish import publish_facts
         from ._clock_publish import publish_clock
+        from ._scheduled_event_publish import publish_events
         from ._knowledge_publish import protect_campaign
         from ._chronicle_publish import publish_chronicle
         from ._relationship_publish import publish_relationships
@@ -465,6 +467,7 @@ class ImportPlan:
             publish_relationships(self, mapper, campaign)
             publish_facts(self, mapper, campaign)
             publish_tracker_history(self, mapper, campaign)
+            publish_events(self, mapper, campaign)
 
         publish_tracker_layers(self, mapper, admitted)
         stage_sources = self.plan_stages(mapper, admitted, cast)
@@ -1694,6 +1697,18 @@ class ImportPlan:
                     current = store.read_exact(path)
                     if (etag(current) if current is not None else None) != expected or held(store, path):
                         raise StaleWrite([(path, "clock approval or native scope changed or has a held revision")])
+            if self.event_heads:
+                from .scheduled_event_view import FAILURES, require_clear
+
+                for path, (coords, expected, dependencies) in self.event_heads.items():
+                    try:
+                        require_clear(store, ScopeRef.parse(coords["scope"]), tuple(pin for pin, _ in dependencies), anchor=path)
+                    except FAILURES as error:
+                        raise StaleWrite([(path, "Scheduled-event approval has a held or unreadable version.")]) from error
+                    for pin, wanted in ((path, expected), *dependencies):
+                        data = store.read_exact(pin)
+                        if (etag(data) if data is not None else None) != wanted:
+                            raise StaleWrite([(pin, "Scheduled-event approval changed during review.")])
             prepared = self._preview if isinstance(self._preview, PreparedPreview) else None
             spent = frozenset((approval, address, prepared.etags[address] if prepared is not None
                                else payload_digest(self._preview[address]))

@@ -34,6 +34,13 @@ section still answers the `etag` it read, and the page reviews a change against 
 With no clock started, the page says so and points to the Chronicle page. Nothing here estimates a time: a span is
 the exact days and hours the director gives.
 
+The campaign owner can open the [imported V1 schedule](IMPORT_V1.md#imported-scheduled-events) even when the native clock
+requires repair. `time.imported_events` accepts an optional approved `edition`, and `time.imported_event_original`
+enumerates or downloads the exact verified files. The edit plan binds the schedule revision, event lifetime and
+clock evidence. The returned review works with `time.imported_event_commit`, and the standard imports proposal
+can apply the same staged change. Where the clock is tied to an imported schedule, its change plans also return
+`schedule_review`. The corresponding commit includes that token to confirm the reviewed schedule is still current.
+
 ## Changing anything
 
 Each write is a pair, the same for all three domains:

@@ -98,15 +98,25 @@ def moment(provider, stamp):
             raise CalendarError("The V1 time of day is out of range.")
         minute = hour * 60 + minutes
         stamp = stamp[:match.start()]
-    if provider == "gregorian":
+    return calendar, Moment(_parse_day(calendar, stamp), minute)
+
+
+def fixed_day(calendar, stamp):
+    """Use the day part of an existing V1 date, as its event reader does."""
+    return _parse_day(calendar, _TIME.sub("", stamp))
+
+
+def _parse_day(calendar, stamp):
+    if calendar.provider == "gregorian":
         try:
-            canonical = date(*(int(piece) for piece in stamp.split("-"))).isoformat()
+            year, month, day = (int(piece) for piece in stamp.split("-"))
+            canonical = date(year, month, day).isoformat()
         except OverflowError as error:
             raise CalendarError("The V1 Gregorian moment is out of range.") from error
     else:
         year, month, day = stamp.rsplit("-", 2)
         canonical = f"{int(year)}-{month}-{int(day)}"
-    return calendar, Moment(calendar.parse(canonical), minute)
+    return calendar.parse(canonical)
 
 
 def plugin_reason(rows):

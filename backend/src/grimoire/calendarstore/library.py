@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from collections.abc import Mapping
 
 from grimoire.calendars import (
-    CALENDAR_KEY, Advance, CalendarDefinition, CalendarError, CalendarState, Deadline, Duration,
-    Initialize, Moment, Receipt, Schedule, apply, state_from_payload, state_to_payload,
+    Advance, CalendarDefinition, CalendarError, CalendarState, Deadline, Duration,
+    Initialize, Moment, Receipt, Schedule, apply,
 )
 from grimoire.chats import scope_from_payload
 from grimoire.core.identity import ScopeRef
@@ -21,12 +21,27 @@ from grimoire.store.jsonfmt import thaw
 from grimoire.store.layout import address_parts
 from grimoire.sync.turns import open_conflicts
 
+from . import scheduled
+
 
 @dataclass(frozen=True)
 class CalendarView:
     scope: ScopeRef
     state: CalendarState | None
     etag: str
+    _schedule: scheduled.Projection = field(repr=False, compare=False)
+
+    @property
+    def event_crossings(self):
+        return self._schedule.crossings
+
+    @property
+    def schedule_armed(self):
+        return self._schedule.arm is not None
+
+    @property
+    def event_calendar(self):
+        return self._schedule.definition
 
 
 @dataclass(frozen=True)
@@ -42,6 +57,8 @@ class CalendarChange:
     already_applied: bool
     _envelope: ScopeRecord | None = field(repr=False)
     _expected: str = field(repr=False)
+    _schedule_proof: tuple = field(default=(), repr=False)
+    _committed_review: str | None = field(default=None, repr=False)
 
     def _transaction(self):
         txn = self.library.store.transaction()
@@ -51,6 +68,23 @@ class CalendarChange:
 
     def preview(self) -> dict[str, bytes]:
         return {} if self.already_applied else self._transaction().preview()
+
+    @property
+    def schedule_review(self):
+        if self.already_applied:
+            return self._committed_review
+        return scheduled.review_token(self._expected, self._schedule_proof)
+
+    def scheduled_crossings(self, view):
+        operation = self.receipt.operation.operation_id
+        if self.already_applied:
+            return {key: row for key, row in view.event_crossings.items() if row["operation"] == operation}
+        if self.schedule_review is None or self._envelope is None:
+            return {}
+        from grimoire.calendars import CALENDAR_KEY
+
+        calendar = self._envelope.payload[CALENDAR_KEY]
+        return thaw(calendar["advances"].get(operation, {}).get("crossings", {}))
 
     def commit(self, approvals: Mapping[str, str] | None = None) -> CalendarView:
         library = self.library
@@ -62,9 +96,14 @@ class CalendarChange:
             if old is not None:
                 if old != self.receipt:
                     raise CalendarError("operation receipt changed since planning", "operation_mismatch")
+                if (isinstance(self.receipt.operation, Advance)
+                        and self.schedule_review != view._schedule.advance_review(self.receipt.operation.operation_id)):
+                    raise CalendarError("The committed event schedule differs from this review.", "scheduled_events_changed")
                 return view
             if self.already_applied:
                 raise CalendarError("operation no longer belongs to the retained history", "history_changed")
+            if view._schedule.proof != self._schedule_proof:
+                raise CalendarError("The approved event schedule changed after review.", "scheduled_events_changed")
             self._transaction().commit(library.handle, approvals=approvals)
             return library.read(self.scope)
 
@@ -90,9 +129,8 @@ class CalendarLibrary:
         stored = self.store.read(scope)
         record = stored.record
         scope_from_payload(scope, record.schema, record.payload)
-        state = None if CALENDAR_KEY not in record.payload else state_from_payload(scope.campaign_id,
-                                                                                  record.payload[CALENDAR_KEY])
-        return CalendarView(scope, state, stored.etag), record
+        schedule = scheduled.read(self.store, record)
+        return CalendarView(scope, schedule.state, stored.etag, schedule), record
 
     def read(self, scope: ScopeRef) -> CalendarView:
         with self.store.lock:
@@ -124,13 +162,14 @@ class CalendarLibrary:
     def _plan(self, view: CalendarView, record: ScopeRecord, operation, expected: str) -> CalendarChange:
         state, receipt, already_applied = apply(view.scope.campaign_id, view.state, operation)
         if already_applied:
-            return CalendarChange(self, view.scope, receipt, True, None, view.etag)
+            review = view._schedule.advance_review(operation.operation_id)
+            return CalendarChange(self, view.scope, receipt, True, None, view.etag, _committed_review=review)
         if expected != view.etag:
             raise StaleWrite([("/".join(address_parts(view.scope)), "campaign changed; reread before planning")])
         payload = thaw(record.payload)
-        payload[CALENDAR_KEY] = state_to_payload(state)
+        scheduled.write(payload, state, view._schedule, review=scheduled.review_token(view.etag, view._schedule.proof))
         envelope = ScopeRecord(view.scope, record.schema, payload, owner=record.owner, extra=record.extra)
-        change = CalendarChange(self, view.scope, receipt, False, envelope, view.etag)
+        change = CalendarChange(self, view.scope, receipt, False, envelope, view.etag, view._schedule.proof)
         # Preview enforces native size/encoding limits before returning a plan. Never evict a receipt
         # to make an overfull record fit: forgotten ids would make an old retry advance twice.
         change.preview()

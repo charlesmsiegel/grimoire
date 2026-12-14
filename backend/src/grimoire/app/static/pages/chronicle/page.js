@@ -107,7 +107,7 @@ async function showClock(slot, ctx, campaign) {
   const plan = (args) => ctx.act(async () => {
     const full = { campaign, audience: "director", operation_id: newOperationId(), expected: clock.etag, ...args };
     const answer = await ctx.api("chronicle.clock_plan", full);
-    review = { args: full, plan: answer.plan };
+    review = { args: { ...full, schedule_review: answer.plan.schedule_review }, plan: answer.plan };
     clock = answer.clock;
     draw();
     return true;
@@ -154,9 +154,11 @@ async function showClock(slot, ctx, campaign) {
   }
 
   function reviewBox() {
+    const events = Object.values(review.plan.scheduled_crossings || {});
     const box = ui.card({ kind: "accent", tag: "div" }, el("h3", { class: "chronicle-sub" }, "Review this change"),
       el("p", {}, planText(review.args, review.plan)),
       review.plan.flags.length ? el("p", {}, "It flags: " + review.plan.flags.map((flag) => flag.label || flag.deadline).join(", ") + ".") : null,
+      events.length ? el("p", {}, "Scheduled events reached: " + events.map(event => event.name).join(", ") + ".") : null,
       el("p", { class: "g-muted" }, "It writes " + count(review.plan.files.length, "file") + ": " + review.plan.files.join(", ")),
       ui.actions(ui.button("Cancel", () => { review = null; draw(); }), ui.button("Make this change", commit, { kind: "primary" })));
     box.setAttribute("role", "group");
