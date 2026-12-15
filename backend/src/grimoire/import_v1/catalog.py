@@ -22,9 +22,11 @@ from ._catalog_files import CatalogFiles, digest, encoded, identity
 from ._catalog_scope import Scope, compact, standalone_members
 from ._map import ImportRefused
 from ._plan import _now, plan_verified, read_receipts
+from ._response_lengths import EVIDENCE, capture_catalog, matches_catalog, review_inputs
 
 FORMAT = "grimoire.v1-catalog/1"
-RULES = "0.2.1-scanner/2"
+RULES = "0.2.1-scanner/3"
+_PRE_RESPONSE_RULES = "0.2.1-scanner/2"
 
 
 def _changed():
@@ -130,8 +132,14 @@ class Catalog:
             receipts = read_receipts(self.store, archive_id)
         for trusted in (False, True):
             self.files.folder(trusted=trusted, source=src)
+        catalog_evidence = {}
+
+        def capture(snapshot, manifest):
+            catalog_evidence[EVIDENCE] = capture_catalog(snapshot, manifest)
+
         try:
-            manifest = scan(source, archive_id=archive_id, destination=dst, home=self.home, environ=self.environ).manifest
+            manifest = scan(source, archive_id=archive_id, destination=dst, home=self.home, environ=self.environ,
+                            _capture_catalog=capture).manifest
         except SourceChanged as error:
             phase(f"source_changed - {error.diagnostic}")
             raise
@@ -156,7 +164,7 @@ class Catalog:
         folder = self.files.folder(trusted=False, source=src, create=True)
         binding_attempted = False
         try:
-            for key, value in (("summary", _summary(manifest)), ("evidence", compact(manifest))):
+            for key, value in (("summary", _summary(manifest)), ("evidence", {**compact(manifest), **catalog_evidence})):
                 data = encoded(value)
                 b[key] = digest(data)
                 self.files.publish(folder / f"{generation}-{key}.json", data, trusted=False, source=src)
@@ -221,8 +229,14 @@ class Catalog:
     def plan(self, archive_id, generation, selection, *, handle, owner, verification="scoped"):
         with self.store.lock:
             b = self.check_current(archive_id, generation)
+            if b.get("format") == FORMAT and b.get("rules") == _PRE_RESPONSE_RULES:
+                phase("source_changed - V1 Preview inventory requires a refresh for response preferences")
+                raise _changed()
             original = self._data(b, "evidence")
             receipts = read_receipts(self.store, archive_id)
+        if EVIDENCE not in original:
+            phase("source_changed - V1 Preview inventory requires a refresh for response preferences")
+            raise _changed()
         src, dst = migration_roots(b["source"], self.store.root, home=self.home, environ=self.environ)
         if list(identity(src)) != b["source_key"]:
             phase("archive_source_conflict - V1 Preview binding: registered source root identity changed")
@@ -241,14 +255,17 @@ class Catalog:
             snap = Snapshot.take(str(src), options, phase_label="Hashing reviewed V1 inputs")
             expected = {r["path"]: (r["kind"], r["disposition"], r["size"], r["sha256"], r.get("flat_lower_alias", False))
                         for r in original["entries"]
-                        if full or scope.visits(r["path"].split("/"))}
-            observed = {p: (e.kind, e.disposition, e.size, e.sha256) for p, e in snap.entries.items()}
+                        if full or scope.compares(r["path"].split("/"))}
+            observed = {p: (e.kind, e.disposition, e.size, e.sha256) for p, e in snap.entries.items()
+                        if full or scope.compares(p.split("/"))}
             named = {p: (*value, snap.entries[p].flat_lower_alias) for p, value in observed.items()}
             root_changed = list(snap._root_identity) != b["source_key"]
             if named != expected or root_changed:
                 detail = difference_diagnostic(expected, named, _entry_changes,
                                                stage="V1 Preview inventory comparison", root_changed=root_changed)
                 phase(f"source_changed - {detail}")
+                raise _changed()
+            if not matches_catalog(snap, scope.response_lengths):
                 raise _changed()
             manifest = _interpret(Context(snap, archive_id))
             if manifest["status"] == "blocked":
@@ -281,6 +298,7 @@ class Catalog:
                                  expected_receipts=(receipts.manifest_etag, receipts.head_etag),
                                  scope_evidence=scope.coverage(observed),
                                  reviewed_visits=options.includes,
+                                 response_inputs=review_inputs(snap, scope.response_lengths),
                                  guard=lambda: self._approve(archive_id, generation))
             snap.verify_unchanged()
             self.check_current(archive_id, generation)

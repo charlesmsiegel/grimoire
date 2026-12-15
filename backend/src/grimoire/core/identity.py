@@ -654,6 +654,23 @@ class PlacementRef:
             raise ValueError(f"not a placement reference: {text!r} ({error})") from None
 
 
+def validate_legacy_path(path: str) -> None:
+    if not isinstance(path, str) or not path:
+        raise ValueError("legacy path must be nonempty text")
+    if len(path) > LEGACY_PATH_MAX:
+        raise ValueError(f"legacy path is longer than {LEGACY_PATH_MAX} characters")
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"legacy path must be relative with no empty, '.' or '..' parts: {path!r}")
+    stem, _, extension = parts[-1].rpartition(".")
+    # A flat preset keeps its witnessed physical spelling even when its ID contains a format character.
+    portable_preset = (len(parts) == 2 and parts[0].casefold() == "response_presets" and extension.casefold() == "md"
+                       and stem not in ("", ".", "..") and ":" not in stem and not stem.endswith((".", " ")))
+    unsafe = _UNSAFE_PATH_CATEGORIES - {"Cf"} if portable_preset else _UNSAFE_PATH_CATEGORIES
+    if "\\" in path or any(unicodedata.category(char) in unsafe for char in path):
+        raise ValueError(f"legacy path has a backslash or unsafe character: {path!r}")
+
+
 @dataclass(frozen=True, slots=True)
 class LegacyId:
     """A V1 record: explicit archive plus exact source-relative path.
@@ -667,15 +684,7 @@ class LegacyId:
 
     def __post_init__(self) -> None:
         validate_segment(self.archive_id, "archive_id")
-        path = self.path
-        if not isinstance(path, str) or not path:
-            raise ValueError("legacy path must be nonempty text")
-        if len(path) > LEGACY_PATH_MAX:
-            raise ValueError(f"legacy path is longer than {LEGACY_PATH_MAX} characters")
-        if "\\" in path or any(unicodedata.category(char) in _UNSAFE_PATH_CATEGORIES for char in path):
-            raise ValueError(f"legacy path has a backslash or unsafe character: {path!r}")
-        if any(part in ("", ".", "..") for part in path.split("/")):
-            raise ValueError(f"legacy path must be relative with no empty, '.' or '..' parts: {path!r}")
+        validate_legacy_path(self.path)
 
     def __str__(self) -> str:
         return f"v1:{self.archive_id}:{self.path}"

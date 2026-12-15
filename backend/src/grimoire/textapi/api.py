@@ -67,6 +67,7 @@ from .table import OPS as TABLE_OPS, drafts_view
 from .continuity import configure_extractor
 from .scene_instructions import OPS as INSTRUCTION_OPS
 from .response_choices import OPS as RESPONSE_OPS
+from .response_lengths import OPS as RESPONSE_LENGTH_OPS, response_override
 from . import recovered
 from .navcache import Basis, NavigationCache
 from .workspace import basis_of, workspace
@@ -182,6 +183,7 @@ class TextApi:
         self.response_cancels = {}  # active local provider calls, indexed by authenticated owner/chat/request
         self._ops: dict[str, Callable[[Mapping[str, object]], dict]] = {
             **{op: partial(run, self) for op, run in RESPONSE_OPS.items()},
+            **{op: partial(run, self) for op, run in RESPONSE_LENGTH_OPS.items()},
             **{op: partial(run, self) for op, run in INSTRUCTION_OPS.items()},
             "history.edit_direction": partial(recovered.edit_direction, self),
             "history.edit_stage": partial(recovered.edit_stage, self),
@@ -484,6 +486,7 @@ class TextApi:
         return result
 
     def _post(self, args: Mapping[str, object]) -> dict:
+        response_override(args)
         chat = self._chat(args)
         text = field(args, "text", str)
         if len(text) > MAX_POST_CHARS:
@@ -492,6 +495,7 @@ class TextApi:
         return self._scene(chat)
 
     def _generate(self, args: Mapping[str, object]) -> dict:
+        response = response_override(args)
         chat = self._chat(args)
         director = field(args, "director", bool, required=False, default=False)
         speakers = args.get("speakers")
@@ -502,7 +506,7 @@ class TextApi:
                 speakers = [InstanceRef.parse(item) for item in speakers]
             except (ValueError, TypeError):
                 raise ApiRefused("invalid_field", "speakers must be a list of actor references") from None
-        self.runner.generate(chat, self.player_handle, speakers=speakers, director=director)
+        self.runner.generate(chat, self.player_handle, speakers=speakers, director=director, response=response)
         return self._scene(chat)
 
     def _keep(self, args: Mapping[str, object]) -> dict:

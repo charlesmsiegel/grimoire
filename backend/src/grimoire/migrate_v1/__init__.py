@@ -12,7 +12,7 @@ proving the source still holds exactly what was reviewed.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,11 +86,13 @@ def _has_roster(snap: Snapshot) -> bool:
 
 
 def scan(source, *, archive_id: str, destination=None, environ=None, home: Path | None = None,
-         _options: Options | None = None, _roots: tuple[Path, Path] | None = None) -> ScanResult:
+         _options: Options | None = None, _roots: tuple[Path, Path] | None = None,
+         _capture_catalog: Callable[[Snapshot, Mapping], None] | None = None) -> ScanResult:
     """Inventory the V1 library at `source`. Writes nothing; raises on unusable input.
 
     `_roots` is the pair a caller already checked with `migration_roots` for
-    these same arguments, so its report guard and the scan agree on them."""
+    these same arguments, so its report guard and the scan agree on them. The private Catalog can
+    capture selected lookup evidence while this same snapshot is open, outside the exported manifest."""
     validate_segment(archive_id, "archive_id")
     src, dst = _roots or migration_roots(source, destination, environ=environ, home=home)
     try:
@@ -102,6 +104,8 @@ def scan(source, *, archive_id: str, destination=None, environ=None, home: Path 
                    for name in ("worlds", "campaigns")) and not _has_roster(snap) and not _mechanics.registry(snap):
             raise NotAV1Library(f"{src} has no worlds, campaigns, standalone character or PC roster, or rules pack")
         manifest = _interpret(Context(snap, archive_id))
+        if _capture_catalog is not None:
+            _capture_catalog(snap, manifest)
         snap.verify_unchanged()
     finally:
         snap.close()
@@ -154,6 +158,12 @@ class VerifiedSource:
         if not self._open:
             raise ValueError("the verified source is closed")
         return self._snap.read(path)
+
+    def _catalog_inputs(self, collect: Callable[[Snapshot, Mapping], object]) -> object:
+        """Derive selected private inputs from the same verified snapshot as direct apply."""
+        if not self._open:
+            raise ValueError("the verified source is closed")
+        return collect(self._snap, self.manifest)
 
     def close(self, *, verify: bool = True) -> None:
         """Close the source; with ``verify`` (the default) first prove nothing changed since it opened."""

@@ -8,7 +8,7 @@ from grimoire.context import Budget
 from grimoire.import_v1.catalog import Catalog
 from image_fixtures import handle
 from import_fixtures import ARCHIVE, CAMPAIGN_ID, Env
-from scene_fixtures import SERAPHINE_CARD, SERAPHINE_DIR, V1_CHAT, say, secure
+from scene_fixtures import SERAPHINE_CARD, SERAPHINE_DIR, V1_CHAT, hide_response_budget, say, secure
 from store_helpers import OWNER
 from textapi_fixtures import Device
 from v1_fixture import CAMPAIGN, SID, card, frontmatter, sha, write
@@ -89,6 +89,7 @@ def test_anchorless_authored_examples_obey_their_own_layout(tmp_path, layout):
         values = {**shown["settings"], "examples_enabled": layout != "disabled", "examples_pinned": layout == "pinned"}
         app.call("play.save_portrayal_layout", {**args, "settings": values, "expected": shown["etag"]})
         if layout in ("shed", "pinned"):
+            hide_response_budget(device, chat)
             device.api.runner.budget = Budget(24)
         device("post", chat=chat, text="Who is watching?")
         device("generate", chat=chat)
@@ -138,6 +139,7 @@ def test_each_actor_receives_only_its_own_anchor_at_the_provider(tmp_path, layou
             values = {**shown["settings"], "anchor_enabled": layout != "disabled", "anchor_pinned": layout == "pinned"}
             api.call("play.save_portrayal_layout", {**args, "expected": shown["etag"], "settings": values})
             if layout in ("shed", "pinned"):
+                hide_response_budget(device, chat)
                 device.api.runner.budget = Budget(24)
         device("post", chat=chat, text="Who is watching?")
         device("generate", chat=chat)

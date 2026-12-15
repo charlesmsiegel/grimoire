@@ -157,10 +157,11 @@ print(json.dumps({
         assert SECRET not in str(preview)
         assert [row["reason"] for row in preview["pending"]].count("protected_group") == 2
         assert len(prompts(device)) == 2
-        app.call("play.ask_director_with_group_state", CHAT)
+        app.call("play.ask_director_with_group_state", {**CHAT, "response": {"response_continuation_words": "27"}})
         first, second, body = prompts(device)
         assert all(GOAL not in prompt and SIBLING not in prompt for prompt in (first, second))
         assert GOAL in body and SIBLING in body
+        assert "At most 27 words" in body
         assert all(text not in prompt for prompt in (first, second, body)
                    for text in (SECRET, *(values[3] for values in RESTRICTED.values())))
         with pytest.raises(ApiRefused) as refused:
@@ -245,10 +246,15 @@ def test_browser_shows_preview_then_asks_the_director_in_the_existing_chat(tmp_p
                                     exact=True)).to_be_visible()
             expect(page.get_by_text("Group Secrets are available in the Director's library view.", exact=True)).to_be_visible()
             expect(page.get_by_text(SECRET, exact=True)).to_have_count(0)
+            page.get_by_text("Response length for this turn", exact=True).click()
+            words = page.get_by_label("Word limit", exact=True)
+            words.fill("27")
             with page.expect_response(lambda result: result.url.endswith("/api/play.ask_director_with_group_state")) as reply:
                 page.get_by_role("button", name="Ask the director", exact=True).click()
             assert reply.value.ok
+            assert reply.value.request.post_data_json["response"] == {"response_continuation_words": "27"}
             expect(page.get_by_text("The quay is quiet.", exact=True)).to_be_visible()
+            expect(words).to_have_value("")
         finally:
             page.close()
 
@@ -486,6 +492,28 @@ def test_oversized_local_group_does_not_displace_a_fitting_inherited_sibling(tmp
         app.call("play.ask_director_with_group_state", CHAT)
         body, = prompts(device)
         assert GOAL in body and "One large record." not in body
+
+
+@pytest.mark.parametrize("budget", (225, 228))
+def test_director_reserves_the_one_shot_response_limit_before_fitting_groups(tmp_path, budget):
+    from grimoire.context import Budget
+    from grimoire.context.model import estimate_tokens
+
+    root = library(tmp_path, lambda env: _sibling(env.v1))
+    with Device(root, [say("The quay is quiet.")]) as device:
+        app = _post(device)
+        device.api.runner.budget = Budget(budget)
+        preview = app.call("play.director_group_preview", CHAT)
+        assert len(preview["groups"]) == 1
+        assert any(row["reason"] == "group_state_over_budget" for row in preview["pending"])
+        app.call("play.ask_director_with_group_state", {**CHAT, "response": {"response_continuation_words": "27"}})
+        sent, = device.table.harness.transport.sends
+        messages = json.loads(sent.body)["messages"]
+        assert sum(estimate_tokens(message["content"]) + 4 for message in messages) <= budget
+        prompt, = prompts(device)
+        assert "At most 27 words" in prompt
+        assert sum(goal in prompt for goal in (GOAL, SIBLING)) == 1
+        assert SECRET not in prompt
 
 
 @pytest.mark.parametrize("competing", (None, "manifest", "definition", "guidance"))

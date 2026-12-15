@@ -37,6 +37,7 @@ from grimoire.core.identity import ChatRef
 from grimoire.play import continuity
 from grimoire.play.adjudicate import check_decided
 from grimoire.play.scene import _refuse, _stage_ok
+from grimoire.response_lengths.drift import KEPT_ORIGINS
 from grimoire.scene import MAX_TAKES, SceneLine, Take, TurnRecord
 
 #: The most lines one selection names: far more than a turn's speakers, and bounded.
@@ -128,6 +129,9 @@ def keep_lines(runner, chat: ChatRef, by, lines: Iterable[str], *, acknowledge_u
     if record.running is not None:  # a run still in flight loses: its take lands stale
         record = record.with_take(replace(record.running, state="superseded"))
     record = record.with_take(composed).with_intentions(number, [replace(item, take=number) for item in carried])
+    if origin == "generated":
+        links = {copy.line_id: source.line_id for copy, (_, source) in zip(kept, picked, strict=True)}
+        record = replace(record, extras={**record.extras, KEPT_ORIGINS: links})
     # 016 again, as for ``keep``: for the table read again under the store lock
     def checked_keep():
         for source in sources:

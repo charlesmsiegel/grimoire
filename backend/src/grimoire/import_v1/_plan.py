@@ -330,6 +330,8 @@ class ImportPlan:
     chronicle_mapping: list[dict] = field(default_factory=list)
     quick_reply_heads: set[str] = field(default_factory=set)
     response_snapshots: dict = field(default_factory=dict)
+    response_length_heads: list[dict] = field(default_factory=list)
+    response_length_coverage: dict[str, dict] = field(default_factory=dict)
     local_scene_state: dict[str, set[str] | None] = field(default_factory=dict)
     upgrading: set[ChatRef] = field(default_factory=set)
     transcripts: dict[object, int] = field(default_factory=dict)  # chat -> pages this run plans for it (036)
@@ -1417,6 +1419,8 @@ class ImportPlan:
                 mapping[family] = rows
         if self.instruction_mapping:
             mapping["instruction_sources"] = self.instruction_mapping
+        if self.response_length_heads:
+            mapping["response_length_heads"] = self.response_length_heads
         if self.chronicle_mapping:
             mapping["chronicle_admissions"] = self.chronicle_mapping
         if self.tracker_layers:
@@ -1529,11 +1533,13 @@ class ImportPlan:
         if play_layers:
             self._review["tracker_play_layers"] = play_layers
         coverage_changed |= play_layers != old_play_layers
+        old_lengths = {row["scope"]: row for row in self.receipts.mapping.get("response_length_heads", ())}
+        coverage_changed |= any(old_lengths.get(row["scope"]) != row for row in self.response_length_heads)
         from .file_coverage import review_files
         prior_files = self.receipts.report.get("file_coverage", {})
         reviewed_files = review_files(manifest, self.selection, self._review["mapping"],
                                       self._review["not_imported"], prior_files, self.reviewed_scope,
-                                      unresolved=self.unresolved)
+                                      unresolved=self.unresolved, response_lengths=self.response_length_coverage)
         if reviewed_files:
             self._review["file_coverage"] = reviewed_files
         coverage_changed |= reviewed_files != prior_files
@@ -1632,6 +1638,10 @@ class ImportPlan:
             if key == "art_originals":
                 originals.update((row["pin"], row) for row in rows)
                 mapping[key] = list(originals.values())
+                continue
+            if key == "response_length_heads":
+                old_lengths.update((row["scope"], row) for row in rows)
+                mapping[key] = list(old_lengths.values())
                 continue
             if key == "instruction_sources":
                 # The ledger inspector opens the last reviewed edition, including a return to earlier bytes.
@@ -1948,13 +1958,21 @@ def plan_import(store: LibraryStore, source, manifest: Mapping, *, handle: objec
             return catalog.check_origin(manifest["archive_id"], src, key)
         guard()
         selected_manifest = {**manifest, "artwork_whole_library": selection is None, "reviewed_whole_library": selection is None}
+        from ._response_lengths import EVIDENCE, capture_catalog, review_inputs, selected_catalog
+
+        def response_inputs(snapshot, source_manifest):
+            private = {**source_manifest, EVIDENCE: capture_catalog(snapshot, source_manifest)}
+            reviewed = selected_catalog(private, set(chosen.campaigns), selection is None)
+            return review_inputs(snapshot, reviewed)
+
         return plan_verified(store, selected_manifest, verified.read, chosen, handle=handle, owner=owner, clock=clock,
-                             source_origin=origin(src, key), guard=guard, instruction_origin=(src, key))
+                             source_origin=origin(src, key), guard=guard, instruction_origin=(src, key),
+                             response_inputs=verified._catalog_inputs(response_inputs))
 
 
 def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, reviewed_scope=None,
                   source_origin=None, guard=None, scope_evidence=None, expected_receipts=None, instruction_origin=None,
-                  reviewed_visits=None):
+                  reviewed_visits=None, response_inputs=None):
     phase("Mapping verified V1 records")
     from .tracker_history_view import prior_play_witnesses
 
@@ -1985,6 +2003,7 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
         plan.source_components = thaw(receipts.report.get("source_components", {}))
         library = ImageLibrary(store, handle, owner=owner)
         plan.select_collection_images(library)
+        response_scenes = {campaign.campaign_id: tuple(campaign.scenes) for campaign in desired.campaigns}
         plan.plan_records(mapper, library)
         if instruction_origin is not None:
             from .tracker_layer_input import approval_guard as layer_approval_guard
@@ -1994,6 +2013,9 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
             plan.tracker_source_guard = layer_approval_guard(mapper, *instruction_origin, whole=whole)
             plan.tracker_history_guard = history_approval_guard(
                 mapper, *instruction_origin, reviewed_lifetimes=plan.tracker_history_mapping, reviewed_visits=reviewed_visits)
+        if response_inputs is not None:
+            from ._response_lengths_publish import publish
+            publish(plan, response_inputs, response_scenes)
         from ._mechanics import plan_packs
         plan_packs(plan, manifest, read)
         phase("Planning V1 images and placements", len(desired.placings), "total placements")

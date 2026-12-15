@@ -12,7 +12,7 @@
 // Every value shown comes from a library, card or export and is only ever set as text, never as markup.
 
 import { cardForm } from "./card.js";
-import { catalogForm, knowledgeFile, pendingPlay, portrayalFile } from "./v1.js";
+import { catalogForm, knowledgeFile, pendingPlay, portrayalFile, sourceDiagnostic } from "./v1.js";
 
 const MAX_FILE = 34 * 1024 * 1024;  // the app takes a request of 48 MiB, base64 included
 const HISTORY_ACCEPT = ".jsonl,application/jsonl,text/plain";
@@ -377,11 +377,11 @@ export async function mount(root, ctx) {
   function receiptReport(receipts) {
     const r = receipts && receipts.report;
     if (!r) return null;
-    const warnings = present(rows("Not carried over", r.losses), rows("Not imported", r.not_imported),
-      rows("Unresolved", r.unresolved), rows("Unresolved in the V1 manifest", r.manifest_unresolved),
+    const warnings = present(rows("Not carried over", r.losses, sourceDiagnostic), rows("Not imported", r.not_imported, sourceDiagnostic),
+      rows("Unresolved", r.unresolved, sourceDiagnostic), rows("Unresolved in the V1 manifest", r.manifest_unresolved, sourceDiagnostic),
       rows("Authored records with pending play behavior", r.authored_play_pending, pendingPlay),
       rows("Authored records with pending artwork", r.authored_art_pending, row => row.legacy_id),
-      rows("Flagged", r.flags), rows("Skipped", r.skipped));
+      rows("Flagged", r.flags, sourceDiagnostic), rows("Skipped", r.skipped, sourceDiagnostic));
     return step("Import report: " + receipts.archive_id + ", run " + r.run,
       facts([["Applied", r.applied_at], ["Files written so far", receipts.written]]),
       portrayalFiles(receipts),

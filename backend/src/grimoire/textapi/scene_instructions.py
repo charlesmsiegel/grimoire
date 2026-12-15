@@ -13,6 +13,7 @@ from grimoire.scene_instructions.steering import steering_field, validate_entrie
 from grimoire.store import RecordNotFound
 from .errors import ApiRefused
 from .recovered import _required
+from .response_lengths import response_override
 
 
 def _steering(api, args, save=False):
@@ -160,11 +161,12 @@ def _operation(api, args, action, save=False):
 
 
 def generate_opener(api, args):
+    response = response_override(args)
     chat, _, _ = _required(api, args)
     mode, seed = args.get("mode"), args.get("seed", "")
     if mode not in ("generate", "adapt") or not isinstance(seed, str) or len(seed) > 1900 or (mode == "adapt" and not seed.strip()):
         raise ApiRefused("invalid_field", "Choose an opening mode and an adaptation seed of up to 1900 characters.")
-    api.runner.generate(chat, api.owner_handle, speakers=(), director=True, _opener=(mode, seed))
+    api.runner.generate(chat, api.owner_handle, speakers=(), director=True, response=response, _opener=(mode, seed))
     return api._scene(chat)
 
 

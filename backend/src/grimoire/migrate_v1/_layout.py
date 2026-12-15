@@ -29,7 +29,7 @@ EXCLUDED_ROOT = frozenset({"llm_connections", "usage", "logs", ".cache", "backup
 #: Settings, presets and user plugins (``calendars/`` holds Python: listed, never run).
 UNSUPPORTED_ROOT_DIRS = frozenset({"sampler_presets", "response_presets", "styles", "climates",
                                    "modules", "calendars"})
-UNSUPPORTED_ROOT_FILES = frozenset({"pricing.json", "chores.json", "regex.json", "prompt_layout.json",
+UNSUPPORTED_ROOT_FILES = frozenset({"pricing.json", "chores.json", "regex.json",
                                     "inference-retired.json", ".char_macros_baked",
                                     ".synthetic-library", ".synth-library.json"})
 _EXCLUDED_FOLDED = frozenset(name.casefold() for name in EXCLUDED_ROOT)
@@ -131,9 +131,13 @@ def classify(parts: tuple[str, ...], is_dir: bool) -> Layout:
     if len(parts) == 1:
         if top == "config.md":
             return _interpreted("config")
+        if top.casefold() == "prompt_layout.json":
+            return Layout(HASHED, "prompt_layout")
         if top in UNSUPPORTED_ROOT_FILES:
             return _unsupported("settings")
         return _UNKNOWN
+    if top.casefold() == "response_presets" and len(parts) == 2 and parts[1].casefold().endswith(".md"):
+        return Layout(HASHED, "response_preset")
     if top == "modules" and len(parts) >= 3:
         role = member_role(parts[2:])
         if role:

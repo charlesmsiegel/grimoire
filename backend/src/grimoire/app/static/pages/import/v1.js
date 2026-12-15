@@ -1,5 +1,10 @@
 // Browse the last full scan offline. Each preview and refresh explicitly names its inventory generation.
 import { trackerPanel } from "../tracker-fields.js";
+import { sourcePathLabel } from "../../shell/ui.js";
+
+export function sourceDiagnostic(row) {
+  return sourcePathLabel(typeof row === "object" ? JSON.stringify(row) : row);
+}
 
 export function pendingPlay(row) {
   const details = [row.audience === "owner" ? "owner-only text" : null,
@@ -41,7 +46,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       if (offset === null) return;
       const page = await ctx.api("imports.v1_file_coverage", { ...args, offset });
       for (const row of page.rows) {
-        entries.append(el("li", {}, el("strong", {}, row.path),
+        entries.append(el("li", {}, el("strong", {}, sourcePathLabel(row.path)),
           el("p", { class: "g-muted" }, row.sha256 || "Digest unavailable"),
           el("ul", {}, row.uses.map(use => el("li", {},
             use.operation.replaceAll("_", " ") + " (" + use.status +
@@ -194,8 +199,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
           rows("Mapped authored records", r.authored_records, row => row.legacy_id + " → " + row.ref),
           rows("Authored records with pending play behavior", r.authored_play_pending, pendingPlay),
           rows("Authored records with pending artwork", r.authored_art_pending, row => row.legacy_id),
-          rows("Unresolved", r.unresolved), rows("Not imported", r.not_imported),
-          rows("Flagged", r.flags), rows("Not carried over", r.losses), rows("Findings for this selection", r.findings)),
+          rows("Unresolved", r.unresolved, sourceDiagnostic), rows("Not imported", r.not_imported, sourceDiagnostic),
+          rows("Flagged", r.flags, sourceDiagnostic), rows("Not carried over", r.losses, sourceDiagnostic), rows("Findings for this selection", r.findings, sourceDiagnostic)),
       }, async () => {
         const receipt = await ctx.api("imports.v1_receipts", { archive_id: found.archive_id });
         const report = reportView(receipt);
@@ -211,8 +216,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       el("h3", {}, "Worlds"), ...picks("worlds"), el("h3", {}, "Campaigns"), ...picks("campaigns"),
       ...(standalone.length ? [el("h3", {}, "Standalone characters and PCs"), ...standalone] : []),
       ...present(packChoices.length ? el("h3", {}, "Rules packs") : null, ...packChoices),
-      parent.node, full.node, preview, rows("Full scan findings", found.findings), rows("Full scan unresolved", found.unresolved),
-      rows("Full scan losses", found.losses)));
+      parent.node, full.node, preview, rows("Full scan findings", found.findings, sourceDiagnostic), rows("Full scan unresolved", found.unresolved, sourceDiagnostic),
+      rows("Full scan losses", found.losses, sourceDiagnostic)));
     syncChoices();
   }
   async function open() {

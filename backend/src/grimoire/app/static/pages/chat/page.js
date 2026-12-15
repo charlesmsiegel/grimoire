@@ -23,6 +23,8 @@ import { makeBackdrop } from "./backdrop.js";
 import { makeAttach } from "./attach.js";
 import { makeTable } from "./table.js";
 import { spokenTurn } from "./spoken-turn.js";
+import { oneTurnLength } from "./response-length.js";
+import { responsePreferences } from "./response-preferences.js";
 import { trackTurn, wantedTurn } from "./find.js";
 import { composerState, isCorrectable, isStopped, replyState, shownTake, stepTake, takeKey, takeLabel } from "./turn.js";
 
@@ -122,15 +124,17 @@ export async function mount(root, ctx) {
   const modes = el("div", { class: "chat-modes" });
   const ask = ui.button("Ask for a reply", () => run(() => answer()));
   const send = ui.button("Post", () => run(post), { kind: "primary" });
+  const oneTurn = oneTurnLength(ui, "continuation");
   const noModel = el("div", { class: "chat-slot" });
   const tray = el("div", { class: "chat-slot" });
   const foot = el("div", { class: "chat-foot" }, tray, noModel,
-    el("div", { class: "chat-composer" }, composer.node,
+    el("div", { class: "chat-composer" }, composer.node, generates() ? oneTurn.node : null,
       el("div", { class: "chat-composer-foot" }, modes, el("div", { class: "chat-send" }, ask, send))));
   const shortcuts = makeQuickReplies(ctx, chat, {
     composer, mode: () => page.mode, chooseSpeech: () => { setMode("speech"); drawModes(); },
     draftRevision: () => draftRevision,
     run, onPosted: (scene) => render(scene, { bottom: true }), canGenerate: generates,
+    captureLength: oneTurn.capture,
   });
   if (shortcuts.node) foot.prepend(shortcuts.node);
   // the chat's backdrop and the pictures on its posts (./backdrop.js, ./attach.js): beside the story, never in it
@@ -164,10 +168,11 @@ export async function mount(root, ctx) {
   if (dictation.end) endDictation = dictation.end;
   // 058's shared turn (./table.js, 115): each player at this screen drafts their own character's part, posted once
   const table = makeTable(ctx, chat, { run, redraw: (scene) => render(scene),
+    captureLength: () => generates() ? oneTurn.capture() : null,
     // `answer: false` when the turn already has a take (a retried submission found it answered): never asked twice
-    posted: async (scene, { answer: ask = true } = {}) => {
+    posted: async (scene, { answer: ask, length }) => {
       render(scene, { bottom: true });
-      if (ask && generates() && !scene.state.waiting.length) await answer();
+      if (ask && length && generates() && !scene.state.waiting.length) await answer(undefined, length);
     } });
   if (table.node) foot.prepend(table.node);
   // The story so far (story.js): the recap under the scene bar, the Story tab and bookmarks.
@@ -214,16 +219,17 @@ export async function mount(root, ctx) {
   // A scene with no NPC who can speak is answered by the director: generate is refused nothing_to_generate
   // before anything is written, so the director reply is asked only then. An ask that fails is not a notice
   // above the page: the transcript says the reply did not arrive, with what to do next.
-  async function answer(args, operation = "generate") {
+  async function answer(args, length = oneTurn.capture(), operation = "generate") {
     page.writing = true;
     render(page.scene, { bottom: true });
     try {
       let scene;
-      try { scene = await call(operation, args || {}); }
+      try { scene = await call(operation, { ...args, ...length.args }); }
       catch (error) {
         if (operation !== "generate" || args || error.reason !== "nothing_to_generate") throw error;
-        scene = await call("generate", { director: true, speakers: [] });
+        scene = await call("generate", { director: true, speakers: [], ...length.args });
       }
+      length.used();
       page.writing = false;
       page.chosen = null;  // the new take is the one on show
       render(scene, { bottom: true });
@@ -241,8 +247,9 @@ export async function mount(root, ctx) {
     const typed = composer.value;
     const text = typed.trim();
     if (!text || !page.scene) return;
+    const length = autoReply && generates() ? oneTurn.capture() : null;
     const before = page.scene.turns.length, pressed = attach.held();
-    const args = { text };
+    const args = { text, ...length?.args };
     if (posting === "play.post") args.mode = page.mode;
     const scene = await call(posting, args);
     // saved as a turn: the draft is done, even if the answer below fails. Whatever was typed after Post was
@@ -260,7 +267,7 @@ export async function mount(root, ctx) {
     // a typed table request ("Grimoire, pause") writes no new turn: nobody is asked to answer it
     const last = scene.turns[scene.turns.length - 1];
     const posted = scene.turns.length > before && last && last.post && last.open;
-    if (autoReply && generates() && posted && !scene.state.waiting.length) await answer();
+    if (length && posted && !scene.state.waiting.length) await answer(undefined, length);
     return posted && !scene.state.waiting.length;
   }
 
@@ -528,7 +535,7 @@ export async function mount(root, ctx) {
       || !page.redirecting.lines.every((line) => lines.includes(line)))) page.redirecting = null;
     const redirect = (which) => () => {
       const same = page.redirecting && page.redirecting.lines.length === which.length && which.every((line) => page.redirecting.lines.includes(line));
-      page.redirecting = same ? null : { turn: turn.turn, take: take.take, lines: which };
+      page.redirecting = same ? null : { turn: turn.turn, take: take.take, lines: which, focus: true };
       render(page.scene);
     };
     const body = el("div", { class: "chat-take-body" });
@@ -566,17 +573,22 @@ export async function mount(root, ctx) {
   // where one can be (not while play is paused, and not with no model).
   function redirectField(oneLine) {
     const direction = el("input", { type: "text", class: "g-input", maxlength: "2000", "aria-label": oneLine ? "How should this line change" : "How should it change",
-      placeholder: "How should it change? e.g. kinder, shorter" });
+      value: page.redirecting.direction || "", placeholder: "How should it change? e.g. kinder, shorter" });
     const go = correction(ui.button("Redirect", () => run(async () => {
+      const length = generates() && !page.stopped ? oneTurn.capture() : null;
       const text = direction.value.trim();
       const lines = page.redirecting.lines;
       page.redirecting = null;
-      await act("play.withdraw", { kind: "redirect", lines, ...(text ? { direction: text } : {}) });
-      if (generates() && !page.stopped) await answer();
+      await act("play.withdraw", { kind: "redirect", lines, ...(text ? { direction: text } : {}), ...length?.args });
+      if (length && generates() && !page.stopped) await answer(undefined, length);
     })));
     go.classList.add("chat-outline");
+    direction.addEventListener("input", () => { page.redirecting.direction = direction.value; });
     direction.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); go.click(); } });
-    setTimeout(() => { if (!ctx.signal.aborted && !direction.disabled) direction.focus(); });
+    if (page.redirecting.focus) {
+      page.redirecting.focus = false;
+      setTimeout(() => { if (!ctx.signal.aborted && !direction.disabled) direction.focus(); });
+    }
     return el("div", { class: "chat-redirect" }, direction, go);
   }
 
@@ -634,7 +646,7 @@ export async function mount(root, ctx) {
   // an action that plays (asks someone to speak): off while play is held up
   function plays(node) { node.setAttribute("data-play", ""); return node; }
   function smallAsk(label, args, name, operation = "generate") {
-    const node = plays(ui.button(label, () => run(() => answer(args, operation)), { size: "small" }));
+    const node = plays(ui.button(label, () => run(() => answer(args, oneTurn.capture(), operation)), { size: "small" }));
     node.classList.add("chat-ask");
     if (name) node.setAttribute("aria-label", name);
     return node;
@@ -760,7 +772,7 @@ export async function mount(root, ctx) {
       scope && scope.title && ctx.registered("campaign") ? ui.buttonLink("Campaign hub", "campaign", [scope.campaign], undefined, { size: "small" }) : null);
     return [el("section", { class: "chat-section" }, facts, actions), directorSection(), voiceReview,
       scene.recovered_history ? trackerSceneSetup(ctx, chat) : null,
-      boundSection(), mending(scene), notesSection(scene)];
+      boundSection(), mending(scene), !scene.recovered_history ? responsePreferences(ctx, chat) : null, notesSection(scene)];
   }
 
   // The director's screens for this chat (115): several NPCs answering at once (051) and the campaign's companions

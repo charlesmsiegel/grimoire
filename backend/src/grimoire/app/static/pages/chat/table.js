@@ -28,7 +28,7 @@ const MODES = ["auto", "speech", "action"];
 
 // `run(work)` is the chat page's way to run one action; `posted(scene)` draws the chat after a turn was posted
 // (and asks for the answer); `redraw(scene)` draws it after anything else changed.
-export function makeTable(ctx, chat, { run, posted, redraw }) {
+export function makeTable(ctx, chat, { run, posted, redraw, captureLength }) {
   const served = ["table.review", "table.submit", "draft", "drop_draft"].every((op) => ctx.has(op));
   if (!served) return { node: null, update() {}, load: async () => {} };
   ctx.styles("table.css");
@@ -260,13 +260,16 @@ export function makeTable(ctx, chat, { run, posted, redraw }) {
 
   async function commit() {
     const shown = review;
+    const length = captureLength();
     try {
-      const answer = await ctx.api("table.submit", { chat, expected: shown.etag, reviewed: reviewed(shown), head: shown.head });
+      const answer = await ctx.api("table.submit", {
+        chat, expected: shown.etag, reviewed: reviewed(shown), head: shown.head, ...length?.args,
+      });
       review = null;
       table = answer.review;
       if (answer.done.already_applied) ctx.notify("That turn was already posted; nothing was posted again.");
       // the table answers the turn once: not again if a take was already asked for (or kept, or the turn passed)
-      await posted(answer.scene, { answer: !answer.done.answered });
+      await posted(answer.scene, { answer: !answer.done.answered, length });
     } catch (error) {
       if (error && error.reason === "changed") {  // the chat moved past the review: read it again
         review = null;

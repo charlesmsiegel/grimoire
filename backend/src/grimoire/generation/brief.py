@@ -893,26 +893,32 @@ def director_messages(brief: DirectorBrief, spoken: Sequence[HeardLine] = ()) ->
     return (("system", system), ("user", f"{said}Narrate what happens next."))
 
 
-def fit_director_schedule(brief: DirectorBrief, spoken: Sequence[HeardLine]):
+def fit_director_schedule(brief: DirectorBrief, spoken: Sequence[HeardLine], *, response_guidance=None):
     """Render against the final dialogue and report whether the request uses the schedule."""
     while True:
         try:
-            return director_messages(brief, spoken), bool(brief.schedule)
+            messages = director_messages(brief, spoken)
+            if response_guidance is not None:
+                messages = response_guidance(messages, brief)
+            return messages, bool(brief.schedule)
         except GenerationError as error:
             if error.reason != "budget_too_small" or not brief.schedule:
                 raise
             brief = replace(brief, schedule=brief.schedule[:-1], _seal=_SEAL)
 
 
-def fit_director_group_state(brief: DirectorBrief, block: str, token_budget: int) -> DirectorBrief | None:
+def fit_director_group_state(brief: DirectorBrief, block: str, token_budget: int, *,
+                             response_guidance=None) -> DirectorBrief | None:
     """Append an optional group block while preserving the baseline assembled prompt."""
     from grimoire.context.model import estimate_tokens
 
     fitted = replace(brief, directory=(*brief.directory, block), _seal=_SEAL)
     try:
         messages = director_messages(fitted)
+        guided = messages if response_guidance is None else response_guidance(messages, fitted)
     except GenerationError as error:
         if error.reason == "budget_too_small":
             return None
         raise
-    return fitted if sum(estimate_tokens(message) for _, message in messages) <= token_budget else None
+    framing = 0 if guided is messages else 4
+    return fitted if sum(estimate_tokens(message) + framing for _, message in guided) <= token_budget else None

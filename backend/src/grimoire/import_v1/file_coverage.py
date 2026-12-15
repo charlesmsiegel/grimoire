@@ -75,7 +75,7 @@ def _relationship_uses(legacy, family, source):
     ]
 
 
-def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=()):
+def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=(), response_lengths=None):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT
     from ._instruction_sources import EVENT_FILE, literal_file_spelling, replay_candidates
@@ -427,6 +427,15 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                                       "observe_scene_date_for_event", "rewind_scheduled_events"):
                         row["uses"].append({"operation": operation, "status": "pending", "reason": "scheduled_event_operation_pending"})
         reviewed[path] = row
+    for path, response in (response_lengths or {}).items():
+        row = reviewed.get(path)
+        if row is None or row["sha256"] != response["sha256"]:
+            reviewed[path] = response
+            continue
+        prior = [use for use in row["uses"] if "record_scope" not in use and
+                 not use["operation"].startswith(("read_response", "retain_response", "edit_response", "use_response",
+                                                   "apply_other_layout"))]
+        reviewed[path] = {**row, "uses": [*prior, *response["uses"]]}
     return reviewed
 
 
@@ -520,6 +529,28 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
 
 
 def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_context=None, actor_entries=None):
+    def verify_response(key, checksum, use):
+        from grimoire.import_v1._plan import read_receipts, receipt_source
+        from grimoire.response_lengths.library import _check_holds, _read_record
+        from grimoire.response_lengths.presets import read_original as read_preset_original
+
+        evidence = {}
+        body = _read_record(store, archive, use["record_scope"], use["ref"], owner, evidence)
+        if use["record_scope"].startswith("preset:"):
+            origin = body["source"]
+        elif use["operation"] == "read_response_budget_visibility":
+            budget = body["budget"]
+            origin = {"path": budget["layout_path"], "sha256": budget["layout_sha256"]}
+        else:
+            origin = body["header"]
+        if (origin.get("path"), origin.get("sha256")) != (key, checksum):
+            raise ValueError("The response preference does not match the reviewed source")
+        receipt = read_receipts(store, archive)
+        if use["operation"] == "read_response_preset_original":
+            read_preset_original(store, archive, owner, receipt.run, origin, evidence)
+        else:
+            _check_holds(store, receipt_source(archive), receipt.run, evidence)
+
     def verify(key, digest, use):
         if use["operation"] == "open_authored_revision":
             found = store.check_definition(SourceRef.parse(use["ref"]))
@@ -604,6 +635,8 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_c
                 visible = visibility(store, current, history)
                 if not visible.qualified or visible.projection_problem or visible.accepted != opened["counts"]["mark"]:
                     raise ValueError("The accepted replay prefix could not be verified")
+        elif "record_scope" in use:
+            verify_response(key, digest, use)
         elif use["operation"] in ("inspect_knowledge", "use_named_post_knowledge"):
             from grimoire.core.identity import ScopeRef
             from .history_knowledge import campaign_ledger
