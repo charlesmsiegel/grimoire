@@ -18,7 +18,7 @@ from textapi_fixtures import Device, serving
 def _libraries(tmp_path, *, second_note=False):
     desk, phone, _ = paired(tmp_path)
     try:
-        ref, _ = stored_history(desk, second_note=second_note)
+        ref, _ = stored_history(desk, second_note=second_note, legacy_prefix=True)
     finally:
         desk.close()
         phone.close()
@@ -156,6 +156,8 @@ def test_receiver_with_unreadable_transcript_directory_never_reports_story_as_sy
             return transfer(desk.table.store, desk.table.authority, PHONE, server.address)
         assert sync().status == "synced"
         ref = TranscriptRef(chat.campaign_id, chat.chat_id, 1)
+        assert story_pages(phone.table.store, chat) == []
+        assert not phone("history.page", chat=str(chat)).get("replay_review_required")
         folder = phone.table.store.root.joinpath(*address_parts(ref)).parent
         (folder / "misfiled.json").write_text("{}", encoding="utf-8")
         with pytest.raises(ValueError, match="page_gap"):
