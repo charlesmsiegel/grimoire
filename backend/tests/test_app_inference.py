@@ -355,6 +355,50 @@ def test_two_writers_of_one_settings_file_never_both_win(model, tmp_path, monkey
     assert not list(tmp_path.glob(".model-*"))  # the new file written meanwhile was removed
 
 
+def test_settings_revision_is_stable_against_a_second_device_settings_instance(model, tmp_path, monkeypatch):
+    from grimoire.app import inference as module
+
+    path = tmp_path / "settings" / "model.json"
+    request, writer = SettingsFile(path), SettingsFile(path)
+    monkeypatch.setattr(module, "LOCK_WAIT", 0)
+    config = parse_model_config(_settings(model))
+    with request.read_revision() as revision:
+        assert revision is None
+        with pytest.raises(ApiRefused) as absent:
+            writer.write(config, revision)
+        assert absent.value.reason == "busy"
+    approved = writer.write(config, None)
+    updated = parse_model_config(_settings(model, director=0))
+    with request.read_revision() as revision:
+        assert revision == approved
+        with pytest.raises(ApiRefused) as locked:
+            writer.write(updated, approved)
+        assert locked.value.reason == "busy"
+    assert writer.write(updated, approved) != approved
+
+
+def test_native_scene_without_sampling_uses_readable_settings_without_a_writable_sidecar(desk, model, tmp_path, monkeypatch):
+    from grimoire.app.adapters import providers
+    from test_v1_play_state_wire import scenario
+
+    path = tmp_path / "model.json"
+    SettingsFile(path).write(parse_model_config(_settings(model)), None)
+
+    def refuse_lock(_):
+        pytest.fail("An unsampled request tried to lock its configuration for sampling.")
+
+    monkeypatch.setattr(SettingsFile, "_hold", refuse_lock)
+    with Device(desk, runtime=False) as device:
+        providers.configure(device.api, path, environ={})
+        device("continue", chat=CHAT)
+        scenario(device, CHAT)
+        device("post", chat=CHAT, text="Who comes to the quay?")
+        opened = device("open", chat=CHAT)
+        actor = next(row["actor"] for row in opened["cast"] if row["role"] == "npc")
+        result = device("generate", chat=CHAT, speakers=[actor])
+        assert REPLY in json.dumps(result)
+
+
 def test_without_a_settings_file_settings_are_read_only_and_play_goes_on(desk, model):
     with Device(desk, runtime=False) as device:
         inference = InferenceApi(device.api, SettingsFile(None), owner=OWNER, environ={})

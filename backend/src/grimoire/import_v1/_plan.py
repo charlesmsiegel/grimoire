@@ -307,6 +307,7 @@ class ImportPlan:
     # None means the post previously had no exact stage.
     stage_heads_before: dict[SourceRef, SourceRef | None] = field(default_factory=dict)
     instruction_mapping: list[dict] = field(default_factory=list)
+    sampler_selections: list[dict] = field(default_factory=list)
     knowledge_sources: list[dict] = field(default_factory=list)
     relationship_heads: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     tracker_heads: dict[str, tuple[str | None, str, dict[str, str | None]]] = field(default_factory=dict)
@@ -470,6 +471,8 @@ class ImportPlan:
         from ._replay_publish import publish_replay
         publish_files(self, admitted)
         publish_quick_replies(self, mapper, admitted)
+        from .scene_sampler_records import publish_selections
+        publish_selections(self, mapper, admitted)
         for campaign, taken in admitted.values():
             publish_clock(self, mapper, campaign)
             for actor in campaign.actors:
@@ -1421,6 +1424,8 @@ class ImportPlan:
             mapping["instruction_sources"] = self.instruction_mapping
         if self.response_length_heads:
             mapping["response_length_heads"] = self.response_length_heads
+        if self.sampler_selections:
+            mapping["scene_sampling"] = self.sampler_selections
         if self.chronicle_mapping:
             mapping["chronicle_admissions"] = self.chronicle_mapping
         if self.tracker_layers:
@@ -1493,6 +1498,8 @@ class ImportPlan:
         }
         from ._instruction_report import reconcile_losses
         resolved_losses = reconcile_losses(self, self._review)
+        prior_samplers = {row["scope"]: row for row in self.receipts.mapping.get("scene_sampling", ())}
+        samplers_changed = any(prior_samplers.get(row["scope"]) != row for row in self.sampler_selections)
         if self.source_origin:
             self._review["source_origin"] = self.source_origin
         if self.source_components or "source_components" in self.receipts.report:
@@ -1513,7 +1520,7 @@ class ImportPlan:
         prior_sidecars = {file_key(row): row for row in self.receipts.mapping.get("portrayal_sidecars", ())}
         reviewed_sidecars = self._review["mapping"].get("portrayal_sidecars", ())
         sidecars_changed = any(prior_sidecars.get(file_key(row)) != row for row in reviewed_sidecars)
-        coverage_changed = (overlays_changed or evidence != previous or sidecars_changed
+        coverage_changed = (overlays_changed or evidence != previous or sidecars_changed or samplers_changed
                             or identities != self.receipts.report.get("scene_identities", {}))
         old_tracker_rows = {render(row) for row in self.receipts.mapping.get("tracker_layers", ())}
         coverage_changed |= any(render(row) not in old_tracker_rows for row in self.tracker_layers)
@@ -1642,6 +1649,10 @@ class ImportPlan:
             if key == "response_length_heads":
                 old_lengths.update((row["scope"], row) for row in rows)
                 mapping[key] = list(old_lengths.values())
+                continue
+            if key == "scene_sampling":
+                prior_samplers.update((row["scope"], row) for row in rows)
+                mapping[key] = list(prior_samplers.values())
                 continue
             if key == "instruction_sources":
                 # The ledger inspector opens the last reviewed edition, including a return to earlier bytes.

@@ -18,8 +18,10 @@ from v1_fixture import frontmatter, write
 
 
 @contextmanager
-def serve(folder, *, steps=()):
+def serve(folder, *, steps=(), configure=None):
     with Device(folder, steps) as device:
+        if configure is not None:
+            configure(device)
         server = AppServer(device.api)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

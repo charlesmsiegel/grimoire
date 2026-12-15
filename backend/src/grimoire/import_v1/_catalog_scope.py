@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from grimoire.core.identity import SourceRef
 from grimoire.migrate_v1 import _layout, _text
 from grimoire.migrate_v1._fs import calendar_plugin_lookup
+from grimoire.migrate_v1._sampling import DIRECTORY as SAMPLER_DIRECTORY, scoped_lookups
 
 from ._art_collections import collection_members, foreign_greeting_collections, greeting_collection_keys
 from ._catalog_files import digest, encoded
@@ -99,6 +100,16 @@ class Scope:
         for root in self.standalone:
             self.members.add(root, tree=True)
         self.evidence.add("config.md")
+        sampling = manifest.get("scene_sampling", {})
+        self.sampling_paths = set()
+        if self.whole:
+            self.members.add(SAMPLER_DIRECTORY, tree=True)
+        else:
+            for path, lookup in scoped_lookups(sampling, self.campaigns).items():
+                self.sampling_paths.add(path)
+                self.members.add(path)
+                if (reached := lookup.get("path")) is not None:
+                    self.members.add(reached)
         if self.campaigns:
             for name in ("regex.json", "prompt_layout.json"):
                 self.members.add(name)

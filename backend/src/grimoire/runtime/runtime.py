@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Literal
 
@@ -54,6 +54,17 @@ DECISION_MAX_OUTPUT_TOKENS = 8
 _SUPPORTED = frozenset({InferenceStage.NPC_GENERATION, InferenceStage.DIRECTOR_GENERATION})
 PromptObserver = Callable[[CallId, NpcBrief, ModelRequest, RouteChoice], None]
 _PROMPT_OBSERVER: ContextVar[tuple[TurnMeter, PromptObserver] | None] = ContextVar("npc_prompt_observer", default=None)
+_TURN_SAMPLING = ContextVar("turn_sampling", default=None)
+
+
+@contextmanager
+def use_turn_sampling(meter: TurnMeter, sampling) -> Iterator[None]:
+    """Scope reviewed sampling and its send guard to the current turn's meter."""
+    token = _TURN_SAMPLING.set((meter, sampling))
+    try:
+        yield
+    finally:
+        _TURN_SAMPLING.reset(token)
 
 _RESPONSE_OPTIONS = ContextVar("response_turn_options", default=None)
 
@@ -589,6 +600,8 @@ class GenerationRuntime:
         options = scoped_options[1] if scoped_options is not None and scoped_options[0] is meter else {}
         response_guidance = options.get("response_guidance")
         ordinary_send_guard = options.get("ordinary_send_guard")
+        turn_sampling = _TURN_SAMPLING.get()
+        sampling = turn_sampling[1] if turn_sampling is not None and turn_sampling[0] is meter else None
         if director is not None and not isinstance(director, DirectorBrief):
             raise GenerationError("bad_brief", "director must be a DirectorBrief")
         if token is not None and not isinstance(token, FenceToken):
@@ -627,6 +640,14 @@ class GenerationRuntime:
                 status = "stale"
             return TurnOutcome(status, () if status == "stale" else tuple(lines), tuple(outcomes + rest),
                                meter_token=meter.token)
+
+        @contextmanager
+        def combined_guard(base_guard):
+            with ExitStack() as stack:
+                if base_guard is not None:
+                    stack.enter_context(base_guard())
+                stack.enter_context(sampling[1]())
+                yield
 
         try:
             for call, brief in pairs:
@@ -675,6 +696,14 @@ class GenerationRuntime:
                         request = reader.prepare(request, brief.heard, self._routes[0])
                         if any(message.images for message in request.messages):
                             options["post_images"] = reader
+                    variants = None
+                    if sampling is not None:
+                        temperatures = sampling[0]
+                        options["send_guard"] = lambda base_guard=guard: combined_guard(base_guard)
+                        if temperatures:
+                            variants = {route: replace(request, temperature=temperatures[route]) if route in temperatures
+                                        else request for route in self._routes}
+                            options["request_variants"] = variants
                     result = self._adapter.execute(meter, call, request, self._routes,
                                                    self._handle, approvals=self._approvals, cancel=cancel, **options)
                 except Exception as error:  # keep earlier lines when a later call cannot complete
@@ -695,7 +724,8 @@ class GenerationRuntime:
                                                brief.voice.portrayal, result.reply.strip()))  # type: ignore[union-attr]
                     if tracker_request is None and observe_prompt is not None and result.accepted_route is not None:
                         try:
-                            observe_prompt(call.call_id, brief, request, result.accepted_route)
+                            sent_request = request if variants is None else variants[result.accepted_route]
+                            observe_prompt(call.call_id, brief, sent_request, result.accepted_route)
                         except Exception:
                             pass  # an optional observer never changes an accepted provider result
                 else:

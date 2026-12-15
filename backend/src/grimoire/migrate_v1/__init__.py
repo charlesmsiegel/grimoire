@@ -241,9 +241,13 @@ def open_verified(source, manifest: Mapping, *, destination, environ=None, home:
 
 
 def _interpret(ctx: Context) -> dict:
+    from ._sampling import FAMILY
+
     progress.phase("reading V1 records, campaigns and scenes")
     lib = _records.Library()
     markers = _records.read_config(ctx, lib)
+    for entry in ctx.snap.files(FAMILY):
+        ctx.read(entry)
     worlds = _records.read_worlds(ctx, lib)
     _records.read_flat_records(ctx, lib)
     _records.read_actors(ctx, lib)
@@ -287,6 +291,12 @@ def _interpret(ctx: Context) -> dict:
     requested_modules.update(row["module"] for row in mechanics_sheets)
     mechanics_packs = _mechanics.inventory(ctx, requested_modules)
     _report.path_findings(ctx)
+    from ._sampling import catalog_paths, paths as sampler_paths
+
+    sampling = {"global": lib.scene_sampling, "campaigns": {cid: campaigns[cid].scene_sampling for cid in sorted(campaigns)}}
+    referenced = {path for fields in (sampling["global"], *sampling["campaigns"].values()) for path in sampler_paths(fields)}
+    sampling["lookups"] = {path: ctx.snap.sampler_path(path) for path in sorted(referenced)}
+    sampling["catalog"] = catalog_paths(ctx.snap)
     manifest = {
         "_markers": markers,
         "source_fingerprint": _report.fingerprint(entries),
@@ -298,6 +308,7 @@ def _interpret(ctx: Context) -> dict:
         "actors": _records.actor_rows(lib),
         "campaigns": campaign_rows,
         "tracker_settings": tracker_settings,
+        "scene_sampling": sampling,
         "scenes": scenes,
         "images": images,
         "identity_candidates": identity,

@@ -663,8 +663,10 @@ def validate_legacy_path(path: str) -> None:
     if any(part in ("", ".", "..") for part in parts):
         raise ValueError(f"legacy path must be relative with no empty, '.' or '..' parts: {path!r}")
     stem, _, extension = parts[-1].rpartition(".")
-    # A flat preset keeps its witnessed physical spelling even when its ID contains a format character.
-    portable_preset = (len(parts) == 2 and parts[0].casefold() == "response_presets" and extension.casefold() == "md"
+    # Flat preset catalogs keep the witnessed spelling of names containing format characters.
+    portable_preset = (len(parts) == 2
+                       and (parts[0].casefold(), extension.casefold()) in
+                       (("response_presets", "md"), ("sampler_presets", "json"))
                        and stem not in ("", ".", "..") and ":" not in stem and not stem.endswith((".", " ")))
     unsafe = _UNSAFE_PATH_CATEGORIES - {"Cf"} if portable_preset else _UNSAFE_PATH_CATEGORIES
     if "\\" in path or any(unicodedata.category(char) in unsafe for char in path):

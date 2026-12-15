@@ -97,7 +97,7 @@ def _names(directory, fd, *, root):
                 if name != ".migrated":
                     raise _refused()
             elif folded.endswith(".md"):
-                if (not name.endswith(".md") or not safe_id(name[:-3]) or _windows_reserved(name)
+                if (not name.endswith(".md") or not safe_id(name.removesuffix(".md")) or _windows_reserved(name)
                         or not name.isprintable() or any(c in '<>"|?*' for c in name)):
                     raise _refused()
             else:
@@ -108,9 +108,14 @@ def _names(directory, fd, *, root):
     return sorted(found.values())
 
 
-def _read_file(path, fd, device, remaining):
+def _read_file(path, fd, device, remaining, *, optional=False):
     target = path if fd is None else path.name
-    prior = os.stat(target, dir_fd=fd, follow_symlinks=False)
+    try:
+        prior = os.stat(target, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise
     _check_kind(prior, directory=False)
     limit = min(_MAX_FILE_BYTES, remaining)
     if prior.st_dev != device or prior.st_size > limit:
@@ -132,7 +137,7 @@ def _read_file(path, fd, device, remaining):
     return data, _identity(prior)
 
 
-def _capture(source, source_key):
+def _capture(source, source_key, campaign=None, models_for=None):
     if not source.is_absolute() or ".." in source.parts or any(is_link(p) for p in (*source.parents, source)):
         raise _refused()
     files = {}
@@ -148,8 +153,21 @@ def _capture(source, source_key):
             raise changed()
         root_names = _names(source, root_fd, root=True)
         inputs = []
+        provider_directory = None
         if "config.md" in root_names:
             inputs.append(("config.md", root_fd))
+        if campaign is not None:
+            parent = source / "campaigns"
+            folder = parent / campaign
+            if any(path in mountpoints for path in (parent, folder)):
+                raise _refused()
+            inspected.update((parent, folder))
+            parent_fd, parent_key = stack.enter_context(_directory(parent, root_fd))
+            campaign_fd, campaign_key = stack.enter_context(_directory(folder, parent_fd))
+            if parent_key[0] != key[0] or campaign_key[0] != key[0]:
+                raise _refused()
+            fingerprint.update(repr((parent_key, campaign_key)).encode("ascii"))
+            inputs.append((f"campaigns/{campaign}/campaign.md", campaign_fd))
         if "llm_connections" in root_names:
             folder = source / "llm_connections"
             if folder in mountpoints:
@@ -159,30 +177,49 @@ def _capture(source, source_key):
             if identity[0] != key[0]:
                 raise _refused()
             fingerprint.update(repr(identity).encode("ascii"))
+            provider_directory = folder, directory_fd
             names = _names(folder, directory_fd, root=False)
             if len(names) - (".migrated" in names) > _MAX_FILES:
                 raise _refused()
             inputs.extend((f"llm_connections/{name}", directory_fd) for name in names)
-        for rel, parent_fd in inputs:
-            path = source / rel
-            if path in mountpoints:
+        def capture(paths, *, optional=False):
+            nonlocal remaining
+            for rel, parent_fd in paths:
+                path = source / rel
+                if path in mountpoints:
+                    raise _refused()
+                inspected.add(path)
+                found = _read_file(path, parent_fd, key[0], remaining, optional=optional)
+                if found is None:
+                    continue
+                data, identity = found
+                files[rel] = data
+                remaining -= len(data)
+                # Names cannot contain NUL. The digest has a fixed width, and identity also binds replacements.
+                fingerprint.update(os.fsencode(rel) + b"\0" + repr(identity).encode("ascii") + hashlib.sha256(data).digest())
+        capture(inputs)
+        if provider_directory is not None and models_for is not None:
+            _, directory_fd = provider_directory
+            # V1 opens the literal profile coordinate on the source filesystem. Use that lookup
+            # rather than treating an equal folded spelling as either a match or a missing file.
+            profiles = sorted(models_for(files))
+            if any(not safe_id(profile) or _windows_reserved(profile) for profile in profiles):
                 raise _refused()
-            inspected.add(path)
-            data, identity = _read_file(path, parent_fd, key[0], remaining)
-            files[rel] = data
-            remaining -= len(data)
-            # Names cannot contain NUL. The digest has a fixed width, and identity also binds replacements.
-            fingerprint.update(os.fsencode(rel) + b"\0" + repr(identity).encode("ascii") + hashlib.sha256(data).digest())
+            capture(((f"llm_connections/{profile}{suffix}", directory_fd)
+                     for profile in profiles for suffix in (".models.json", ".facts.json")), optional=True)
         if any(mount.point in inspected for mount in library_paths._mounts()):
             raise changed()
     return files, fingerprint.hexdigest()
 
 
-def read_provider_files(source: Path, source_key: tuple):
+def read_provider_files(source: Path, source_key: tuple, *, campaign=None, models_for=None):
     """A second bounded pass checks that filenames, file identities and bytes stayed fixed."""
     try:
-        files, fingerprint = _capture(source, source_key)
-        if _capture(source, source_key)[1] != fingerprint:
+        if campaign is not None and (not safe_id(campaign) or not campaign.isprintable() or _windows_reserved(campaign)):
+            raise _refused()
+        selection = {"campaign": campaign, "models_for": models_for} if campaign is not None else {}
+        files, fingerprint = _capture(source, source_key, **selection)
+        if _capture(source, source_key, **selection)[1] != fingerprint:
             raise changed()
         return files, fingerprint
     except (OSError, library_paths.LibraryPathError):

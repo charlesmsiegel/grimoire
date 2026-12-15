@@ -89,6 +89,7 @@ class Library:
     records: dict[tuple, Record] = field(default_factory=dict)
     actors: dict[tuple, Actor] = field(default_factory=dict)
     markers: dict[str, str] = field(default_factory=dict)
+    scene_sampling: dict = field(default_factory=dict)
 
     def scope_root(self, scope: str, scope_id: str) -> str:
         return f"{'worlds' if scope == 'world' else 'campaigns'}/{scope_id}"
@@ -102,10 +103,13 @@ def _unknown(ctx: Context, path: str, meta: dict, known: frozenset | set) -> lis
 
 
 def read_config(ctx: Context, lib: Library) -> dict:
-    """Format markers only: no other value of config.md is ever copied out."""
+    """Capture format markers and the portable scene sampler lookup."""
+    from ._sampling import coordinate
+
     for entry in ctx.snap.files("config"):
         text = ctx.read_text(entry)
         meta = _text.parse_frontmatter(text)[0] if text is not None else {}
+        lib.scene_sampling.update(coordinate(meta))
         for key in ("inference_format", "inference_retired"):
             if key in meta:
                 lib.markers[key] = meta[key]

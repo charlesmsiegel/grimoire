@@ -27,7 +27,7 @@ UNREADABLE = "unreadable"
 EXCLUDED_ROOT = frozenset({"llm_connections", "usage", "logs", ".cache", "backups",
                            ".world-staging", ".module-staging"})
 #: Settings, presets and user plugins (``calendars/`` holds Python: listed, never run).
-UNSUPPORTED_ROOT_DIRS = frozenset({"sampler_presets", "response_presets", "styles", "climates",
+UNSUPPORTED_ROOT_DIRS = frozenset({"response_presets", "styles", "climates",
                                    "modules", "calendars"})
 UNSUPPORTED_ROOT_FILES = frozenset({"pricing.json", "chores.json", "regex.json",
                                     "inference-retired.json", ".char_macros_baked",
@@ -120,6 +120,8 @@ def _interpreted(family: str, **coords) -> Layout:
 
 def classify(parts: tuple[str, ...], is_dir: bool) -> Layout:
     """The layout of the entry at source-relative `parts`."""
+    from ._sampling import DIRECTORY, FAMILY
+
     top = parts[0]
     if len(parts) == 1 and top.casefold() in _EXCLUDED_FOLDED:
         # Case-folded: on a case-insensitive filesystem V1 kept its credentials in `LLM_Connections`.
@@ -142,6 +144,8 @@ def classify(parts: tuple[str, ...], is_dir: bool) -> Layout:
         role = member_role(parts[2:])
         if role:
             return Layout(HASHED, "module_member", {"role": role})
+    if top.casefold() == DIRECTORY and len(parts) == 2 and parts[-1].casefold().endswith(".json"):
+        return _interpreted(FAMILY)
     if top in UNSUPPORTED_ROOT_DIRS:
         return _unsupported("settings")
     if top in ("worlds", "campaigns") and len(parts) >= 3:

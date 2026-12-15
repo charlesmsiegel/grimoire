@@ -75,6 +75,31 @@ def _relationship_uses(legacy, family, source):
     ]
 
 
+def _sampling_uses(legacy, editions, selections):
+    uses = []
+    for edition in editions:
+        location = {"legacy_id": legacy, "scope": edition["scope"], "ref": edition["native_sampler_preset"]}
+        status = edition["sampler_disposition"]
+        diagnostics = edition.get("sampler_diagnostics", {})
+        scopes = [{"operation": "review_sampler_scene_scope", "status": "planned", **location,
+                   "campaign_scope": selection["scope"], "selection": selection["ref"], "requested_preset": name}
+                  for selection in selections for name, lookup in selection.get("lookups", {}).items()
+                  if lookup.get("edition") == location["ref"]]
+        typed = {"status": "planned"} if status in ("available", "known_empty") else {"status": "pending", "reason": status}
+        uses.extend((
+            {"operation": "read_sampler_original", "status": "planned", **location},
+            {"operation": "open_sampler_preset", **typed, **location},
+            {"operation": "apply_scene_temperature", "status": "pending", "reason": edition["sampler_temperature"], **location},
+            {"operation": "apply_other_sampling_controls", "status": "pending", "reason": "sampler_controls_pending",
+             **({"diagnostics": diagnostics} if diagnostics else {}), **location},
+            {"operation": "apply_non_scene_sampling_routes", "status": "pending", "reason": "sampler_routes_pending",
+             **location},
+        ))
+        uses.extend(scopes or [{"operation": "review_sampler_scene_scope", "status": "pending",
+                                "reason": "sampler_scope_selection_unreviewed", **location}])
+    return uses or [{"operation": "import_sampler_preset", "status": "pending", "reason": "sampler_source_unavailable"}]
+
+
 def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=(), response_lengths=None):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT
@@ -82,6 +107,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
     from .tracker_layer_input import _lookup
+    from grimoire.migrate_v1._sampling import FAMILY as SAMPLER, scoped_lookups
 
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
     selected_campaigns = set(selection.campaigns)
@@ -112,6 +138,16 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     clocks = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] in CAMPAIGN_CLOCK_FILES.values()}
     tracker_files = {path: row for row in mapping.get("tracker_history", ()) for path in row["inputs"]}
     schedules = {row["path"]: row for row in mapping.get("instruction_sources", ()) if row["family"] == EVENT_FILE}
+    samplers = defaultdict(list)
+    sampler_inventory = manifest.get("scene_sampling", {})
+    sampler_catalog = sampler_inventory.get("catalog", {})
+    sampler_whole = manifest.get("artwork_whole_library", False)
+    sampler_requests = (sampler_inventory.get("lookups", {}) if sampler_whole
+                        else scoped_lookups(sampler_inventory, selected_campaigns))
+    sampler_lookups = {match["path"] for match in sampler_requests.values() if "path" in match}
+    for saved in mapping.get("instruction_sources", ()):
+        if saved["family"] == SAMPLER:
+            samplers[saved["path"]].append(saved)
     pending = defaultdict(set)
     for omission in not_imported:
         if omission.get("reason") == "authored_runtime_pending":
@@ -163,8 +199,9 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         replay = entry["family"] == "campaign_replay" and parts[1] in selected_campaigns
         tracker_history = entry["family"] in (TRACKER_INDEX, TRACKER_SNAPSHOT) and parts[1] in selected_campaigns
         commitments = entry["family"] == "campaign_commitments" and parts[1] in selected_campaigns
+        sampler = entry["family"] == SAMPLER and (sampler_whole or path in sampler_requests or path in sampler_lookups)
         if not (is_scene or is_authored or journal or scheduled_events or state or group_state or is_knowledge
-                or commitments or imported_chronicle or relationship or is_clock or is_facts or is_quick_replies or tracker or tracker_history or replay):
+                or commitments or imported_chronicle or relationship or is_clock or is_facts or is_quick_replies or tracker or sampler or tracker_history or replay):
             continue
         row = {"sha256": entry["sha256"], "uses": []}
         before = previous.get(path)
@@ -273,6 +310,17 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                                    if source.get("native_projection") else
                                    {"operation": "open_imported_chronicle", "status": "pending",
                                     "reason": "chronicle_document_unreadable"})
+        elif sampler:
+            if not samplers.get(path) and sampler_catalog.get(path) == "excluded" and path not in sampler_lookups:
+                row["uses"] = [{"operation": "v1_file_lookup", "status": "excluded", "reason": "filename_not_effective"}]
+            elif path not in samplers and before and before["sha256"] == row["sha256"]:
+                continue
+            else:
+                row["uses"] = _sampling_uses(legacy, samplers[path], mapping.get("scene_sampling", ()))
+                if before and before["sha256"] == row["sha256"]:
+                    scopes = {edition["scope"] for edition in samplers[path]}
+                    row["uses"].extend(use for use in before["uses"]
+                                       if "scope" in use and use["scope"] not in scopes)
         elif journal:
             source = journals.get(path)
             if not source and before and before["sha256"] == row["sha256"]:
@@ -764,6 +812,32 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_c
             from .scheduled_event_view import coverage
 
             return coverage(store, owner, ScopeRef.parse(use["scope"]), archive, key, digest, use)
+        elif use["operation"] == "review_sampler_scene_scope":
+            from grimoire.core.identity import ScopeRef
+            from .scene_sampler_view import _reviewed_lookup, _selection
+
+            campaign = ScopeRef.parse(use["campaign_scope"]).campaign_id
+            data, receipt, _ = _selection(store, owner, archive, campaign)
+            selection = next((row for row in receipt["mapping"].get("scene_sampling", ())
+                              if row["scope"] == use["campaign_scope"]), None)
+            if data is None or selection is None or selection["ref"] != use["selection"]:
+                raise ValueError("The reviewed sampler scope changed.")
+            preset = _reviewed_lookup(store, owner, archive, use["campaign_scope"], receipt, data, use["requested_preset"])
+            if (preset is None or preset["revision"] != use["ref"]
+                    or (preset["original"]["path"], preset["original"]["sha256"]) != (key, digest)):
+                raise ValueError("The approved scope does not use this source edition.")
+        elif use["operation"] in {"open_sampler_preset", "read_sampler_original"}:
+            from grimoire.core.identity import ScopeRef
+            from .scene_sampler_records import LIBRARY
+            from .scene_sampler_view import catalog, original
+
+            campaign = None if use["scope"] == LIBRARY else ScopeRef.parse(use["scope"]).campaign_id
+            if use["operation"] == "read_sampler_original":
+                original(store, owner, archive, key, digest, 1, campaign=campaign, scope=use["scope"])
+            elif not any(edition["revision"] == use["ref"] and edition["original"]["sha256"] == digest
+                         and edition["original"]["path"] == key and edition["source"] is not None
+                         for row in catalog(store, owner, archive, campaign=campaign) for edition in row["editions"]):
+                raise ValueError("The approved native preset does not match the requested original.")
         elif use["operation"] == "read_original":
             from .portrayal_sidecars import reviewed_original
 

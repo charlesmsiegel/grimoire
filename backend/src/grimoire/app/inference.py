@@ -27,7 +27,8 @@ import re
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from dataclasses import replace
 
@@ -62,6 +63,8 @@ from .config import (
     parse_model_config,
     policy_for,
     runtime_for,
+    temperature_range,
+    temperature_route,
 )
 from .agendas import simple_agenda, simple_view
 from .provider_profiles import ProfileStore
@@ -154,6 +157,30 @@ class SettingsFile:
             return None, None
         return data, etag(data)
 
+    @contextmanager
+    def read_revision(self) -> Iterator[str | None]:
+        """Keep an app settings revision stable for an already prepared request's write."""
+        if self.path is None:
+            yield None
+            return
+        with self._locked_file():
+            yield self.read()[1]
+
+    @contextmanager
+    def _locked_file(self) -> Iterator[None]:
+        with self._lock:
+            self._destination()
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._destination()
+                held = self._hold()
+            except OSError as error:
+                raise ApiRefused("settings_unwritable", f"the settings file cannot be locked ({error.strerror})") from None
+            try:
+                yield
+            finally:
+                _LOCKER.release(held)
+
     def write(self, config: ModelConfig, expected: str | None) -> str:
         """Replace the file with ``config`` if it is still at ``expected`` (``None``: it must not exist yet).
         Returns the new etag. Refused ``changed`` when it moved on: nothing is written."""
@@ -162,37 +189,26 @@ class SettingsFile:
         data = (json.dumps(config_json(config), indent=2, sort_keys=True) + "\n").encode("utf-8")
         if len(data) > MAX_CONFIG_BYTES:
             raise ApiRefused("settings_too_large", "the configuration file is too large")
-        with self._lock:
-            self._destination()
+        with self._locked_file():
+            self._check(expected)
             try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                self._destination()
-                held = self._hold()
+                handle, temporary = tempfile.mkstemp(prefix=".model-", suffix=".tmp", dir=self.path.parent)
+                try:
+                    with os.fdopen(handle, "wb") as out:
+                        out.write(data)
+                        out.flush()
+                        os.fsync(out.fileno())
+                    self._check(expected)  # a hand edit while the new file was written wins: refused, not lost
+                    self._destination()
+                    os.replace(temporary, self.path)
+                except BaseException:
+                    try:
+                        os.unlink(temporary)
+                    except OSError:
+                        pass
+                    raise
             except OSError as error:
                 raise ApiRefused("settings_unwritable", f"the settings file cannot be written ({error.strerror})") from None
-            try:
-                self._check(expected)
-                try:
-                    handle, temporary = tempfile.mkstemp(prefix=".model-", suffix=".tmp", dir=self.path.parent)
-                    try:
-                        with os.fdopen(handle, "wb") as out:
-                            out.write(data)
-                            out.flush()
-                            os.fsync(out.fileno())
-                        self._check(expected)  # a hand edit while the new file was written wins: refused, not lost
-                        self._destination()
-                        os.replace(temporary, self.path)
-                    except BaseException:
-                        try:
-                            os.unlink(temporary)
-                        except OSError:
-                            pass
-                        raise
-                except OSError as error:
-                    raise ApiRefused("settings_unwritable",
-                                     f"the settings file cannot be written ({error.strerror})") from None
-            finally:
-                _LOCKER.release(held)
         return etag(data)
 
     def _destination(self) -> None:
@@ -317,6 +333,7 @@ class InferenceApi:
         self._ops: dict[str, Callable[[Mapping[str, object]], dict]] = {
             "models": self._models, "check_models": self._check, "save_models": self._save,
             "activate_profile": self._activate_profile,
+            "sampler_capabilities": self._sampler_capabilities, "sampler_capability_save": self._sampler_capability_save,
             "usage": self._usage, "diagnostics": self._diagnostics, "test_call": self._test_call,
             "context": self._context, "save_agenda": self._save_agenda, "preview_context": self._preview,
         }
@@ -408,15 +425,23 @@ class InferenceApi:
         self._access = None
         runner = self.text_api.runner
         runner.runtime = runtime
+        runner.scene_sampling = self._scene_sampling if runtime is not None else None
         configure_extractor(self.text_api, getattr(runtime, "continuity_extractor", None))
         runner.policy = policy if policy is not None else InferencePolicy()
         self.text_api.runtime = runtime
+
+    def _scene_sampling(self, campaign):
+        from .scene_sampling import options
+
+        return options(self.settings, self.profiles, self.config, self._loaded, self.text_api.store, self.owner, campaign)
 
     def _settings_view(self, config: ModelConfig | None) -> dict | None:
         if config is None:
             return None
         view = config_json(config)
         view.pop("profile_models", None)
+        view.pop("temperature_capabilities", None)
+        view.pop("sampling_sources", None)
         view.setdefault("key_env", None)
         view.setdefault("critique", 0)
         view.setdefault("planning", 0)
@@ -619,7 +644,9 @@ class InferenceApi:
         config, problems = self._draft(args)
         if config is None:
             raise ApiRefused("invalid_settings", problems[0]["message"])
-        self._save_config(config, expected)
+        capabilities = self.config.temperature_capabilities if self.config is not None else ()
+        sources = self.config.sampling_sources if self.config is not None else ()
+        self._save_config(replace(config, temperature_capabilities=capabilities, sampling_sources=sources), expected)
         return self._models({})
 
     def _save_config(self, config: ModelConfig, expected: str | None) -> None:
@@ -632,9 +659,44 @@ class InferenceApi:
             except ConfigError as error:
                 raise ApiRefused("profile_unavailable", str(error)) from None
             choices[config.profile_id] = config.model
-        config = replace(config, profile_models=tuple(sorted(choices.items())))
+        routes = {index: temperature_route(config, model) for index, model in enumerate(config.models)}
+        retained = tuple(row for row in config.temperature_capabilities if row[0] in routes.values())
+        sources = tuple((key, proof) for key, proof in config.sampling_sources
+                        if all(routes.get(row.get("index")) == row["route"] for row in proof["routes"]))
+        config = replace(config, profile_models=tuple(sorted(choices.items())), temperature_capabilities=retained,
+                         sampling_sources=sources)
         self._loaded = self.settings.write(config, expected)
         self._build(config, access)
+
+    def _sampler_capabilities(self, args):
+        shown = self._models({})
+        config = self.config
+        bounds = {key: [low, high] for key, low, high in config.temperature_capabilities} if config else {}
+        models = [] if config is None else [{"model": model, "limits": bounds.get(temperature_route(config, model))}
+                                             for model in config.models]
+        return {"expected": shown["etag"], "writable": self.settings.writable and config is not None, "models": models}
+
+    def _sampler_capability_save(self, args):
+        if self.text_api.player != self.owner:
+            raise ApiRefused("not_authorized", "The library owner reviews the temperature range for this device.")
+        shown = self._sampler_capabilities({})
+        config = self.config
+        if config is None or args.get("model") not in config.models:
+            raise ApiRefused("unknown_model", "Choose a configured model on this device.")
+        if "expected" not in args or args["expected"] != shown["expected"]:
+            raise ApiRefused("changed", "The model settings changed. Review the temperature range again.")
+        bounds = args.get("limits")
+        key = temperature_route(config, args["model"])
+        retained = tuple(row for row in config.temperature_capabilities if row[0] != key)
+        if bounds is not None:
+            if not isinstance(bounds, list) or len(bounds) != 2:
+                raise ApiRefused("invalid_temperature_range", "Enter the minimum and maximum supported temperatures.")
+            try:
+                retained += ((key, *temperature_range(*bounds)),)
+            except ConfigError as error:
+                raise ApiRefused("invalid_temperature_range", str(error)) from error
+        self._save_config(replace(config, temperature_capabilities=tuple(sorted(retained))), shown["expected"])
+        return self._sampler_capabilities({})
 
     def _activate_profile(self, args: Mapping[str, object]) -> dict:
         """Resolve the saved route on this device before replacing the currently usable settings."""
