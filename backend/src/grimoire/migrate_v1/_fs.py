@@ -223,6 +223,7 @@ class Snapshot:
     _bytes: OrderedDict[str, bytes] = field(default_factory=OrderedDict, repr=False)
     _cached_bytes: int = 0
     _actor_directories: dict = field(default_factory=dict, repr=False)
+    _native_children: dict = field(default_factory=dict, repr=False)
 
     # ---- lifecycle ----------------------------------------------------------------
 
@@ -281,6 +282,9 @@ class Snapshot:
             for (parent, aid), result in self._actor_directories.items():
                 if again.actor_directory(parent, aid) != result:
                     raise SourceChanged.during_read("/".join((*parent, aid)), "native actor directory lookup changed")
+            for (parent, name), result in self._native_children.items():
+                if again.native_child(parent, name) != result:
+                    raise SourceChanged.during_read("/".join((*parent, name)), "native lookup changed")
         finally:
             again.close()
 
@@ -613,6 +617,58 @@ class Snapshot:
             return "pending", None
         finally:
             if fd is not None:
+                os.close(fd)
+            elif not self.descriptor_walk:
+                for depth in range(len(parent) + 1):
+                    self._same_directory(parent[:depth])
+
+    def native_child(self, parent: tuple[str, ...], name: str) -> tuple[str, str | None]:
+        """Prove the enumerated child selected by an exact native lookup without following links."""
+        if any(not part or part in (".", "..") or any(c in part for c in "/\\:\0")
+               for part in (*parent, name)):
+            raise ValueError("invalid native child coordinate")
+        key = parent, name
+        if key not in self._native_children:
+            self._native_children[key] = self._native_child(parent, name)
+        return self._native_children[key]
+
+    @cached_property
+    def _children_by_identity(self):
+        children = {}
+        for entry in self.entries.values():
+            if entry.identity[1]:
+                key = entry.path.rpartition("/")[0], entry.identity
+                children.setdefault(key, []).append(entry)
+        return children
+
+    def _native_child(self, parent: tuple[str, ...], name: str) -> tuple[str, str | None]:
+        directory = "/".join(parent)
+        if parent and not self.is_dir(directory):
+            return "pending", None
+        path = "/".join((*parent, name))
+        fd = None
+        try:
+            if self.descriptor_walk:
+                fd = self._open_dir(parent)
+            else:
+                for depth in range(len(parent) + 1):
+                    self._same_directory(parent[:depth])
+            info = self._lstat((*parent, name), fd)
+            identity = info.st_dev, info.st_ino
+            entry = self.entries.get(path)
+            if entry is None or entry.identity != identity:
+                candidates = self._children_by_identity.get((directory, identity), ())
+                entry = candidates[0] if len(candidates) == 1 else None
+            if (entry is not None and not _is_reparse(info) and _kind(info.st_mode) == entry.kind and
+                    (self.is_dir(entry.path) or self.is_file(entry.path))):
+                return "present", entry.path
+            return "pending", entry.path if entry else None
+        except FileNotFoundError:
+            return "absent", None
+        except (OSError, ValueError):
+            return "pending", None
+        finally:
+            if fd is not None and fd != self._root_fd:
                 os.close(fd)
             elif not self.descriptor_walk:
                 for depth in range(len(parent) + 1):

@@ -12,6 +12,7 @@ from grimoire.migrate_v1._fs import calendar_plugin_lookup
 from ._art_collections import collection_members, foreign_greeting_collections, greeting_collection_keys
 from ._catalog_files import digest, encoded
 from ._map import ImportRefused, Selection, revision_of
+from ._response_lengths import PRESETS, selected_catalog
 
 
 def fold(path: str) -> str:
@@ -92,6 +93,9 @@ class Scope:
         if not self.whole and not (self.worlds or self.campaigns or self.standalone or self.packs):
             raise ImportRefused("Select a character, world, campaign or rules pack first.", "empty_selection")
         self.members, self.evidence = Witness(), Witness()
+        self.response_lengths = selected_catalog(manifest, self.campaigns, self.whole)
+        self.response_paths = {path for _, path in self.response_lengths["lookups"].values() if path}
+        self.response_paths.update(row["path"] for row in self.response_lengths["headers"].values() if row.get("path"))
         for root in self.standalone:
             self.members.add(root, tree=True)
         self.evidence.add("config.md")
@@ -480,7 +484,11 @@ class Scope:
         return result
 
     def visits(self, parts):
-        return (self.members.visits(parts) or self.evidence.visits(parts)
+        preset_root = len(parts) == 1 and fold(parts[0]) == PRESETS and self.response_lengths["lookups"]
+        return bool(preset_root) or self.compares(parts)
+
+    def compares(self, parts):
+        return (self.members.visits(parts) or self.evidence.visits(parts) or "/".join(parts) in self.response_paths
                 or bool(self.campaigns) and calendar_plugin_lookup(parts))
 
     def describe(self):

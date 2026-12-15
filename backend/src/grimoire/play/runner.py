@@ -27,7 +27,7 @@ from functools import partial
 from grimoire.adjudication import Outcome
 from grimoire.adjudicationstore import AdjudicationLibrary
 from grimoire.chats import ChatCodecError
-from grimoire.context import Budget
+from grimoire.context import Budget, ContextError
 from grimoire.contextstore import actor_context, chat_lore
 from grimoire.decisionstore import DecisionLibrary
 from grimoire.decisions import DecisionError, DecisionRecord, record_decision, replay
@@ -70,6 +70,7 @@ from grimoire.play.history import chat_history, generation_guard
 from grimoire.play.labels import label_action
 from grimoire.play.mixed import keep_lines
 from grimoire.play.obstacles import pass_attempt
+from grimoire.play.response_lengths import generation_options as response_length_options
 from grimoire.play.scene import (
     DEFAULT_BUDGET, NOW, WRITE_RETRIES, Scene, _assigned, _Context, _declined, _find_line, _first_text,
     _follows, _has_imported, _human_of, _latest, _macros, _mark, _no_clock, _no_id, _payload,
@@ -85,7 +86,7 @@ from grimoire.providers.meter import TurnMeter
 from grimoire.providers.request import freeze_messages
 from grimoire.runtime import GenerationRuntime, LabelRuntime, RunFence
 from grimoire.runtime.runtime import (
-    observe_npc_prompts, use_npc_tracker, use_reviewed_knowledge_guard,
+    observe_npc_prompts, use_npc_tracker, use_response_turn_options, use_reviewed_knowledge_guard,
 )
 from grimoire.providers.transport import RequestNotSent
 from grimoire.narration_review import ExtractionRuntime
@@ -268,12 +269,17 @@ class SceneRunner:
                 entries.update(brief.reviewed_entry_ids)
             return frozenset(entries)
 
-    def _reviewed_actor_brief(self, context: _Context, actor: InstanceRef) -> NpcBrief:
+    def _reviewed_actor_brief(self, context: _Context, actor: InstanceRef, *, response=None) -> NpcBrief:
         scene = context.scene
         _, voice, ledger, decision = self._inspectable(scene.chat, actor, context=context)
         _room(scene, actor)
+        options = response_length_options(
+            self.store, scene.chat, self.store.read(scene.chat).record.owner, response or {}, opening=False,
+            speakers=(actor,), turns=scene.records, current_turns=lambda: scene.records,
+            budget=self.budget.max_tokens if self.budget is not None else None)
         return self._actor_assembly(context, actor, voice, scene.records, ledger,
-                                    recorded=decision.record if decision is not None else None)["brief"]
+                                    recorded=decision.record if decision is not None else None,
+                                    response_guidance=options.get("response_guidance"))["brief"]
 
     def _inspectable(self, chat: ChatRef, actor: InstanceRef, *, context: _Context | None = None):
         """The checks inspection makes before assembling ``actor``'s context (112, and 085's draft preview):
@@ -744,7 +750,7 @@ class SceneRunner:
 
     @traced("generate")
     def generate(self, chat: ChatRef, by, *, speakers: Iterable[InstanceRef] | None = None,
-                 director: bool = False, _direction=None, _opener=None, _offscreen=False,
+                 director: bool = False, response=None, _direction=None, _opener=None, _offscreen=False,
                  _quick_turn=None, _director_groups=False) -> Take:
         """One new proposed take for the open turn (a turn with no post is opened when none is).
 
@@ -844,10 +850,19 @@ class SceneRunner:
         tracker = {}
         try:
             with self.store.lock:
+                owner = self.store.read(chat).record.owner
+                speakers_for_lengths = (*[actor for actor, _ in chosen], *((None,) if director else ()))
+                response_options = {} if _offscreen or _direction is not None else response_length_options(
+                    self.store, chat, owner, response or {}, opening=_opener is not None,
+                    speakers=speakers_for_lengths, turns=scene.records,
+                    current_turns=lambda: self.scenes.turns(chat).records(),
+                    budget=self.budget.max_tokens if self.budget is not None else None)
+                response_guidance = response_options.get("response_guidance")
                 assemblies = {}
                 ledger = self._knowledge(chat)[0] if chosen else None
                 briefs, intentions = self._briefs(context, chosen, heard_turns, number,
-                                                  existing=existing, assemblies=assemblies, ledger=ledger)
+                                                  existing=existing, assemblies=assemblies, ledger=ledger,
+                                                  response_guidance=response_guidance)
                 if (ledger is not None and not (ledger.quarantined or ledger.problems) and
                         _opener is None and not _offscreen and _direction is None and scene.imported is not None):
                     from grimoire.import_v1.tracker_play_context import context as tracker_context
@@ -856,22 +871,25 @@ class SceneRunner:
                         evidence = tracker_context(self.store, self.owner, scene, actor)
                         if evidence is not None:
                             tracker[actor] = evidence
+                director_view = None
                 if _direction is not None:
-                    director_view = self._director_brief(context, heard_turns, direction=_direction.text)
-                else:
-                    director_view = (self._director_brief(context, (), opener=_opener) if _opener is not None
-                                     else self._director_brief(context, heard_turns, offscreen=True) if _offscreen and director
-                                     else self._director(context, heard_turns) if director else None)
+                    director_view = self._director_brief(context, heard_turns, direction=_direction.text,
+                                                         response_guidance=response_guidance)
+                elif _opener is not None:
+                    director_view = self._director_brief(context, (), opener=_opener,
+                                                         response_guidance=response_guidance)
+                elif _offscreen and director:
+                    director_view = self._director_brief(context, heard_turns, offscreen=True,
+                                                         response_guidance=response_guidance)
+                elif director:
+                    director_view = self._director(context, heard_turns, response_guidance=response_guidance)
                 if _director_groups:
-                    from .group_state import context as group_context
-
-                    prepared_groups = group_context(self.store, self.owner, scene, heard_turns,
-                                                    director_view[0], self.budget)
+                    prepared_groups = self._fit_director_groups(scene, heard_turns, director_view[0], response_guidance)
                     director_view = (prepared_groups.brief, *director_view[1:])
                 if full_plan is not plan:
                     captured = continuity_snapshot(self, context, choices=tuple(
                         brief.intention for brief in briefs if brief.intention is not None))
-        except GenerationError as error:
+        except (ContextError, GenerationError) as error:
             raise _refuse(error.reason, "a brief cannot be built") from None
         planned = tuple(CallRecord(call.call_id.phase, call.stage, call.call_id.actor_id, call.call_id.ordinal,
                                    "planned") for call in full_plan.calls)
@@ -907,7 +925,7 @@ class SceneRunner:
         decisions = existing
         try:
             try:
-                knowledge_guard = partial(self._guard_reviewed_knowledge, scene)
+                knowledge_guard = partial(self._guard_reviewed_knowledge, scene, response=response)
                 with span("provider", calls=len(plan.calls)), use_reviewed_knowledge_guard(meter, knowledge_guard):
                     if self.decisions is not None:
                         briefs, intentions, decisions = self._decide(context, record, stored, running, plan, meter,
@@ -933,13 +951,13 @@ class SceneRunner:
                                 continue
                             guard = partial(self._guard_tracker, chat, by, context, stored, number, token, brief.actor,
                                             rooms[brief.actor], evidence, decisions, (lines, restricted), bool(self.secrets),
-                                            provider_options.get("send_guard"))
+                                            provider_options.get("send_guard"), response_guidance)
                             tracker_requests[brief.actor] = NpcTrackerRequest(lines, restricted, public,
                                                                              self.budget.max_tokens, guard)
                     if prepared_groups is not None and prepared_groups.groups:
                         provider_options["send_guard"] = partial(
                             self._guard_group_state, chat, by, context, stored, number, token,
-                            prepared_groups, provider_options.get("send_guard"))
+                            prepared_groups, provider_options.get("send_guard"), response_guidance)
                     history_briefs = [*briefs, director_view[0]] if director_view else briefs
                     if any(line.pictures for brief in history_briefs for line in brief.heard):
                         from .heard_pictures import HeardPictures
@@ -950,7 +968,8 @@ class SceneRunner:
                         provider_options["director_schedule_guard"] = event_send_guard(self.store, self.owner, chat, director_view[2],
                                                                             provider_options.get("send_guard"))
                     with (observe_npc_prompts(meter, observe_prompt if ticket is not None else None),
-                          use_npc_tracker(meter, tracker_requests)):
+                          use_npc_tracker(meter, tracker_requests),
+                          use_response_turn_options(meter, response_options)):
                         outcome = self.runtime.run_turn(meter, briefs, controls=scene.controls,
                                                         director=director_view[0] if director_view else None,
                                                         token=token, scene_voices=silent, hears=_hearing(scene, rooms),
@@ -1011,7 +1030,7 @@ class SceneRunner:
             raise _refuse("unassigned_actor", f"nobody controls {unseated}; seat the chat first")
 
     @contextmanager
-    def _guard_reviewed_knowledge(self, frozen: Scene, prepared: NpcBrief):
+    def _guard_reviewed_knowledge(self, frozen: Scene, prepared: NpcBrief, *, response=None):
         """Recheck the actor's current brief under the lock held through the provider write."""
         with self.store.read_pass():
             try:
@@ -1022,7 +1041,7 @@ class SceneRunner:
                 check_decided(self, scene.pending)
                 if (scene.stage, scene.cast, scene.controls) != (frozen.stage, frozen.cast, frozen.controls):
                     raise RequestNotSent("knowledge_changed")
-                current = self._reviewed_actor_brief(context, prepared.actor)
+                current = self._reviewed_actor_brief(context, prepared.actor, response=response)
                 if not set(prepared.reviewed_entry_ids).issubset(current.reviewed_entry_ids):
                     raise RequestNotSent("knowledge_changed")
             except (StoreError, ValueError, OSError) as error:
@@ -1090,16 +1109,16 @@ class SceneRunner:
                                                                                      requested_by=DIRECTOR)
             return ledger, _latest(ledger.knowledge)
 
-    def _actor_assembly(self, context, actor, voice, turns, ledger, *, recorded=None, budget=None, read_memory=True):
+    def _actor_assembly(self, context, actor, voice, turns, ledger, *, recorded=None, budget=None, read_memory=True, response_guidance=None):
         """One shared pack/brief assembly for generation and read-only inspection. ``budget`` replaces the
         runner's own for a read-only answer only (085's preview packs once without limits to see what was shed)."""
         with span("brief.npc") as timed:
             built = self._assemble_actor(context, actor, voice, turns, ledger, recorded=recorded, budget=budget,
-                                         read_memory=read_memory)
+                                         read_memory=read_memory, response_guidance=response_guidance)
             timed.count(heard=len(built["brief"].heard))
             return built
 
-    def _assemble_actor(self, context, actor, voice, turns, ledger, *, recorded=None, budget=None, read_memory=True):
+    def _assemble_actor(self, context, actor, voice, turns, ledger, *, recorded=None, budget=None, read_memory=True, response_guidance=None):
         scene, snap, chat = context.scene, context.captured.snapshot, context.scene.chat
         as_of = _latest(ledger.knowledge)
         _, bare = outcome_lines(self, turns, scene.names)
@@ -1111,8 +1130,11 @@ class SceneRunner:
             knowledge = corrected_knowledge(knowledge, memory)
         with span("pack") as packed:
             seed = _literal_seed(turns, actor)
+            context_budget = self.budget if budget is None else budget
+            if response_guidance is not None:
+                context_budget = response_guidance.reserve(context_budget, actor)
             built = actor_context(context.view, chat, ledger, actor, as_of=as_of,
-                                  budget=self.budget if budget is None else budget,
+                                  budget=context_budget,
                                   present=seen, scene_text=render(heard), memory=memory,
                                   literal_seed=seed,
                                   mechanics=scene_rules(self.store, scene, context.captured, self.owner,
@@ -1141,10 +1163,16 @@ class SceneRunner:
                 except DecisionError as error:
                     raise _refuse(error.reason, "the recorded decision cannot be replayed") from None
             brief = npc_brief(view, voice, **kwargs, intention=choice)
-        if brief.standing:
+        if brief.standing or response_guidance is not None:
             from grimoire.generation.brief import npc_messages
+
+            def preflight(candidate):
+                messages = npc_messages(candidate)
+                if response_guidance is not None:
+                    response_guidance(messages, candidate)
+
             try:
-                npc_messages(brief)  # preflight the complete audible prompt before reserving provider work
+                preflight(brief)
             except GenerationError as error:
                 # The carried state is optional: leave it out before letting it cost the turn.
                 if error.reason != "budget_too_small" or not (kwargs["carried_state"] or kwargs.get("reviewed_history")):
@@ -1152,7 +1180,7 @@ class SceneRunner:
                 kwargs["carried_state"] = kwargs["carried_state_source"] = ""
                 kwargs["reviewed_history"] = ()
                 brief = npc_brief(view, voice, **kwargs, intention=choice)
-                npc_messages(brief)
+                preflight(brief)
         return dict(brief=brief, pack=built.pack, choice=choice, view=view, voice=voice,
                     kwargs=kwargs, knowledge=knowledge, agenda=agenda)
 
@@ -1181,7 +1209,7 @@ class SceneRunner:
             raise _refuse("memory_unreadable", "the actor's consolidated memory cannot be read") from None
 
     def _briefs(self, context: _Context, chosen, turns: Sequence[TurnRecord], take: int,
-                *, existing=None, assemblies=None, ledger=None) -> tuple[list, tuple[Intention, ...]]:
+                *, existing=None, assemblies=None, ledger=None, response_guidance=None) -> tuple[list, tuple[Intention, ...]]:
         if not chosen:
             return [], ()
         if ledger is None:
@@ -1189,7 +1217,7 @@ class SceneRunner:
         briefs, intentions = [], []
         for actor, voice in chosen:
             built = self._actor_assembly(context, actor, voice, turns, ledger,
-                                         recorded=(existing or {}).get(actor))
+                                         recorded=(existing or {}).get(actor), response_guidance=response_guidance)
             if assemblies is not None:
                 assemblies[actor] = built
             briefs.append(built["brief"])
@@ -1280,13 +1308,17 @@ class SceneRunner:
             context.authored_lore = batch_authored_evidence(self.store, context.view, pins, context.scene.chat.campaign_id)
         return context.authored_lore.__contains__
 
-    def _director(self, context: _Context, turns: Sequence[TurnRecord]):
+    def _director(self, context: _Context, turns: Sequence[TurnRecord], *, response_guidance=None):
         with span("brief.director"):
-            return self._director_brief(context, turns)
+            return self._director_brief(context, turns, response_guidance=response_guidance)
 
-    def preview_director_groups(self, chat: ChatRef, by):
+    def _fit_director_groups(self, scene, turns, brief, response_guidance):
         from .group_state import context as group_context
 
+        return group_context(self.store, self.owner, scene, turns, brief, self.budget,
+                             response_guidance=response_guidance)
+
+    def preview_director_groups(self, chat: ChatRef, by):
         with self.store.read_pass():
             context = self._context(chat)
             scene = context.scene
@@ -1295,13 +1327,18 @@ class SceneRunner:
                 raise _refuse("not_authorized", "Campaign group context is available to the owner.")
             self._ready(scene)
             check_presented(self, chat, _table_audience(scene, principal), complete=_table_known(scene))
-            brief = self._director(context, scene.records)[0]
-            current = group_context(self.store, self.owner, scene, scene.records, brief, self.budget)
+            owner = self.store.read(chat).record.owner
+            options = response_length_options(
+                self.store, chat, owner, {}, opening=False, speakers=(None,), turns=scene.records,
+                current_turns=lambda: scene.records, budget=self.budget.max_tokens if self.budget is not None else None)
+            guidance = options.get("response_guidance")
+            brief = self._director(context, scene.records, response_guidance=guidance)[0]
+            current = self._fit_director_groups(scene, scene.records, brief, guidance)
             return {"groups": current.groups, "pending": current.pending}
 
     @contextmanager
     def _guard_tracker(self, chat, by, original, running, number, token, actor, prepared_room,
-                       expected, decisions, prompt, had_secrets, history_guard):
+                       expected, decisions, prompt, had_secrets, history_guard, response_guidance):
         from grimoire.import_v1.tracker_play_context import context as tracker_context
         from grimoire.import_v1.tracker_play_projection import prompt_lines
 
@@ -1336,7 +1373,7 @@ class SceneRunner:
                     raise RequestNotSent("tracker_changed")
                 if had_secrets or self.secrets:
                     brief = self._actor_assembly(context, actor, voice, scene.records, ledger,
-                                                 recorded=recorded.get(actor))["brief"]
+                                                 recorded=recorded.get(actor), response_guidance=response_guidance)["brief"]
                     if prompt_lines(expected.projection, brief, self.secrets) != prompt:
                         raise RequestNotSent("tracker_changed")
             except RequestNotSent:
@@ -1346,9 +1383,7 @@ class SceneRunner:
             yield
 
     @contextmanager
-    def _guard_group_state(self, chat, by, original, running, number, token, expected, history_guard):
-        from .group_state import context as group_context
-
+    def _guard_group_state(self, chat, by, original, running, number, token, expected, history_guard, response_guidance):
         with self.store.read_pass(), (history_guard() if history_guard is not None else nullcontext()):
             try:
                 context = self._context(chat)
@@ -1364,8 +1399,8 @@ class SceneRunner:
                         or context.captured.scope_etag != original.captured.scope_etag
                         or scene.controls != original.scene.controls):
                     raise RequestNotSent("group_state_changed")
-                brief = self._director(context, scene.records)[0]
-                actual = group_context(self.store, self.owner, scene, scene.records, brief, self.budget)
+                brief = self._director(context, scene.records, response_guidance=response_guidance)[0]
+                actual = self._fit_director_groups(scene, scene.records, brief, response_guidance)
                 if actual.basis != expected.basis or director_messages(actual.brief) != director_messages(expected.brief):
                     raise RequestNotSent("group_state_changed")
             except RequestNotSent:
@@ -1375,7 +1410,7 @@ class SceneRunner:
             yield
 
     def _director_brief(self, context: _Context, turns: Sequence[TurnRecord], *, direction: str | None = None,
-                        opener=None, offscreen=False):
+                        opener=None, offscreen=False, response_guidance=None):
         scene, chat = context.scene, context.scene.chat
         scenario = _scenario_text(context)
         if opener is not None:
@@ -1390,9 +1425,10 @@ class SceneRunner:
             raise _refuse("no_scenario", "a director reply needs a bound scenario or a premise")
         table = table_lines(turns, scene.names, before=scene.imported if opener is None else None,  # the opener starts at turn zero
                             outcomes=outcome_lines(self, turns, scene.names)[0], as_heard=True)
+        context_budget = self.budget if response_guidance is None else response_guidance.reserve(self.budget, None)
         with span("pack") as packed:
             seed = _literal_seed(turns, None)
-            lore = chat_lore(context.view, chat, table_text=render(table), budget=self.budget,
+            lore = chat_lore(context.view, chat, table_text=render(table), budget=context_budget,
                              literal_seed=seed, authored_evidence=self._authored_evidence(context),
                              mechanics=scene_rules(self.store, scene, context.captured, self.owner,
                                                    actor=None, heard=table, seed=seed)).lore
@@ -1407,7 +1443,7 @@ class SceneRunner:
 
         prepared = director_events(self.store, self.owner, chat)
         schedule = prepared[0]
-        budget = self.budget.max_tokens - lore.tokens
+        budget = context_budget.max_tokens - lore.tokens
         while schedule and sum(estimate_tokens(line) for line in schedule) > budget:
             schedule = schedule[:-1]
         room = budget - sum(estimate_tokens(section) for section in directory)
@@ -1424,12 +1460,14 @@ class SceneRunner:
 
         states = director_states(self.store, self.owner, scene)
         brief = build(states)
-        if brief.standing:
+        if brief.standing or response_guidance is not None:
             from grimoire.generation.brief import director_messages
 
             while True:
                 try:
-                    director_messages(brief)
+                    messages = director_messages(brief)
+                    if response_guidance is not None:
+                        response_guidance(messages, brief)
                     break
                 except GenerationError as error:
                     if error.reason != "budget_too_small" or not (states or schedule):

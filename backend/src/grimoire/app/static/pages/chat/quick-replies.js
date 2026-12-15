@@ -1,4 +1,6 @@
-export function makeQuickReplies(ctx, chat, { composer, mode, draftRevision, chooseSpeech, run, onPosted, canGenerate }) {
+export function makeQuickReplies(ctx, chat, {
+  composer, mode, draftRevision, chooseSpeech, run, onPosted, canGenerate, captureLength,
+}) {
   if (!ctx.has("play.quick_replies")) return { node: null, load: async () => {}, draw() {} };
   const { ui } = ctx;
   const { el } = ui;
@@ -75,9 +77,10 @@ export function makeQuickReplies(ctx, chat, { composer, mode, draftRevision, cho
     }
     const claim = submitted;
     return run(async () => {
+      const length = canGenerate() ? captureLength() : null;
       let landed;
       try {
-        landed = await ctx.api("play.quick_reply_send", { chat, ...claim });
+        landed = await ctx.api("play.quick_reply_send", { chat, ...claim, ...length?.args });
       } catch (error) {
         if (!ctx.signal.aborted) notice.replaceChildren(ui.errorBox(error));
         await load();
@@ -87,10 +90,11 @@ export function makeQuickReplies(ctx, chat, { composer, mode, draftRevision, cho
       if (ctx.signal.aborted) return;
       notice.textContent = "";
       onPosted(landed.scene);
-      if (landed.posted && canGenerate() && !landed.scene.state.waiting.length) {
+      if (landed.posted && length && canGenerate() && !landed.scene.state.waiting.length) {
         const next = await ctx.api("play.quick_reply_answer", {
-          chat, turn: landed.turn, revision: landed.revision, activation: claim.activation,
+          chat, turn: landed.turn, revision: landed.revision, activation: claim.activation, ...length.args,
         });
+        length.used();
         if (!ctx.signal.aborted) onPosted(next);
       }
     });

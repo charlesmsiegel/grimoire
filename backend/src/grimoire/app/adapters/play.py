@@ -183,6 +183,9 @@ def _start(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
 # -- while playing -----------------------------------------------------------------------------------------
 def _post(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """The core ``post`` with 008's typed intent: ``speech``, ``action`` or ``auto`` (the runner decides)."""
+    from grimoire.textapi.response_lengths import response_override
+
+    response_override(args)
     chat = _chat(args)
     text = _text(args, "text")
     assert text is not None
@@ -213,6 +216,9 @@ def _add_card(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
 def _withdraw(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """035's line request: ``skip``, ``redirect`` or ``rephrase`` the named ``lines`` (by the ``line`` ids the
     scene shows). ``direction`` is recorded on the take for a redirect or rephrase."""
+    from grimoire.textapi.response_lengths import response_override
+
+    response_override(args)
     chat = _chat(args)
     kind = args.get("kind")
     if kind not in LINE_REQUESTS:
@@ -281,7 +287,9 @@ def _insert_quick_reply(ctx: AdapterContext, args: Mapping[str, object]) -> dict
 
 def _send_quick_reply(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     from grimoire.play.quick_replies import post
+    from grimoire.textapi.response_lengths import response_override
 
+    response_override(args)
     chat = _chat(args)
     stored, posted = post(ctx.runner, chat, ctx.handle, _text(args, "shortcut", limit=64),
                           _text(args, "expected", limit=80), _text(args, "activation", limit=80))
@@ -290,16 +298,18 @@ def _send_quick_reply(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
 
 def _answer_quick_reply(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     from grimoire.scene.model import SceneRefused
+    from grimoire.textapi.response_lengths import response_override
 
+    response = response_override(args)
     chat = _chat(args)
     target = (_text(args, "turn", limit=128), _text(args, "revision", limit=80),
               _text(args, "activation", limit=80))
     try:
-        ctx.runner.generate(chat, ctx.handle, _quick_turn=target)
+        ctx.runner.generate(chat, ctx.handle, response=response, _quick_turn=target)
     except SceneRefused as error:
         if error.reason != "nothing_to_generate":
             raise
-        ctx.runner.generate(chat, ctx.handle, director=True, speakers=(), _quick_turn=target)
+        ctx.runner.generate(chat, ctx.handle, director=True, speakers=(), response=response, _quick_turn=target)
     return _scene(ctx, chat)
 
 
@@ -308,8 +318,11 @@ def _director_group_preview(ctx: AdapterContext, args: Mapping[str, object]) -> 
 
 
 def _ask_director_with_group_state(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
+    from grimoire.textapi.response_lengths import response_override
+
     chat = _chat(args)
-    ctx.runner.generate(chat, ctx.handle, director=True, speakers=(), _director_groups=True)
+    ctx.runner.generate(chat, ctx.handle, director=True, speakers=(), response=response_override(args),
+                        _director_groups=True)
     return _scene(ctx, chat)
 
 

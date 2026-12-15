@@ -84,6 +84,15 @@ def v1_library(root: Path, *, append_scene: str = "") -> Path:
     return root / "v2"
 
 
+def hide_response_budget(device, chat):
+    """Isolate small context-pack tests from the independently imported response ceiling."""
+    scope = {"scope": chat}
+    current = device("response_lengths.read", **scope)
+    change = {**scope, "edits": {"budget_enabled": False}, "expected": current["expected"]}
+    review = device("response_lengths.preview", **change)
+    device("response_lengths.apply", **change, digest=review["digest"])
+
+
 # -- cards ------------------------------------------------------------------------------------------
 
 MARA_VELL = SourceRef("card:mara-vell", "character", "mara-vell")

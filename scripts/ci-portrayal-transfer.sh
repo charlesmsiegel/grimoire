@@ -10,7 +10,8 @@ previous_group_editor=84719f55dd21c8ee2f1ed891df0b34a2e9354297
 previous_replay=4ea35c4e977ee75fe165c33d072f8bc74426573b
 previous_tracker_history=91be0d6b5bf4020b1d9ea6fe1ba92b24a52ca95e
 previous_tracker_fields=42525e8004d18450e9f443ec56e7510fcf5ec9a9
-for revision in "$release" "$previous" "$previous_state_and_history" "$previous_group_editor" "$previous_tracker" "$previous_tracker_history" "$previous_tracker_fields" "$previous_replay" "$previous_scheduled_calendar"; do
+previous_response_writer=a4407783816d8c1dd34d847c49ff34551dc23735
+for revision in "$release" "$previous" "$previous_state_and_history" "$previous_group_editor" "$previous_tracker" "$previous_tracker_history" "$previous_tracker_fields" "$previous_replay" "$previous_response_writer" "$previous_scheduled_calendar"; do
   if ! git cat-file -e "$revision^{commit}"; then
     git fetch --no-tags --depth=1 origin "$revision"
   fi
@@ -45,6 +46,8 @@ python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_v1_tracker_layers.py backend/tests/test_v1_tracker_history.py backend/tests/test_v1_tracker_play.py \
   'backend/tests/test_import_v1_stage_art.py::test_imported_stage_matches_tagged_reader[private]' \
   backend/tests/test_v1_history_knowledge_grants.py \
+  backend/tests/test_v1_response_lengths.py backend/tests/test_v1_response_lengths_browser.py \
+  backend/tests/test_v1_response_lengths_previous_client.py \
   backend/tests/test_variant_reader_compatibility.py::test_played_response_choice_upgrade_refuses_the_preceding_v2_reader \
   backend/tests/test_v1_chronicle_release.py backend/tests/test_v1_scheduled_events.py \
   backend/tests/test_v1_quick_reply_release.py \
@@ -70,7 +73,10 @@ required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge
                  "test_v1_scheduled_events",
                  "test_v1_commitment_release",
                  "test_v1_replay_release",
-                 "test_v1_tracker_play"})
+                 "test_v1_tracker_play",
+                 "test_v1_response_lengths",
+                 "test_v1_response_lengths_browser",
+                 "test_v1_response_lengths_previous_client"})
 required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_variants",
                   "test_native_secret_screen_withholds_all_parts_of_an_atomic_grant[False]",
                   "test_native_secret_screen_withholds_all_parts_of_an_atomic_grant[True]",
@@ -115,6 +121,21 @@ required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_va
                   "test_cold_tracker_requires_the_decision_used_by_a_played_native_take[cold-after-later-failure]",
                   "test_cold_tracker_requires_the_decision_used_by_a_played_native_take[no-intention]",
                   "test_cold_tracker_requires_the_decision_used_by_a_played_native_take[failed-intention]",
+                  "test_tracker_coverage_uses_the_fitted_response_guidance[base-ceiling]",
+                  "test_tracker_coverage_uses_the_fitted_response_guidance[correction-only]",
+                  "test_held_response_preference_leaves_tracker_custody_available[response ceiling]",
+                  "test_imported_drift_uses_only_verified_accepted_replay_parts[accepted]",
+                  "test_imported_drift_uses_only_verified_accepted_replay_parts[unprotected]",
+                  "test_imported_drift_uses_only_verified_accepted_replay_parts[waiting]",
+                  "test_imported_drift_uses_only_verified_accepted_replay_parts[missing-frozen]",
+                  "test_imported_drift_uses_only_verified_accepted_replay_parts[frozen-at-connect]",
+                  "test_imported_drift_uses_only_verified_accepted_replay_parts[unrelated-at-connect]",
+                  "test_imported_drift_uses_only_verified_accepted_replay_parts[within-target-at-connect]",
+                  "test_imported_drift_uses_only_verified_accepted_replay_parts[restored-at-connect]",
+                  "test_imported_drift_uses_ordinary_history_in_a_reopened_replay_sibling",
+                  "test_response_coverage_tracks_the_current_approved_file_editions",
+                  "test_clearing_the_last_response_opinion_updates_file_coverage",
+                  "test_response_coverage_preserves_other_proof_for_the_same_scene_edition",
                   "test_tracker_coverage_waits_when_the_open_turn_has_no_take_room",
                   "test_tracker_speaking_room_is_rechecked_at_connection[assumed]",
                   "test_tracker_speaking_room_is_rechecked_at_connection[closed]",
@@ -216,7 +237,20 @@ required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_va
                   "test_tracker_receipt_uses_the_ordinary_actor_brief_privacy_filter",
                   "test_tracker_receipt_rejects_an_impossible_budget_before_continue",
                   "test_exclusion_applies_to_tracker_receipt_and_ordinary_actor_wire[expires]",
-                  "test_exclusion_applies_to_tracker_receipt_and_ordinary_actor_wire[permanent]"}
+                  "test_exclusion_applies_to_tracker_receipt_and_ordinary_actor_wire[permanent]",
+                  "test_format_character_response_preset_preserves_each_tagged_selection_and_original",
+                  "test_format_character_response_preset_uses_witnessed_mixed_case_path",
+                  "test_literal_response_preset_names_download_and_apply_on_cold_peer",
+                  "test_switching_archive_discards_the_pending_response_preference_review",
+                  "test_first_native_response_preference_holds_the_prepared_director_request",
+                  "test_director_fits_schedule_with_the_approved_response_ceiling[185]",
+                  "test_director_fits_schedule_with_the_approved_response_ceiling[200]",
+                  "test_paired_response_preset_conflict_shows_distinct_literal_filename_choices[plain]",
+                  "test_paired_response_preset_conflict_shows_distinct_literal_filename_choices[inherit]",
+                  "test_native_response_revisions_preserve_independent_source_metadata[preset]",
+                  "test_native_response_revisions_preserve_independent_source_metadata[scene]",
+                  "test_director_reserves_the_one_shot_response_limit_before_fitting_groups[225]",
+                  "test_director_reserves_the_one_shot_response_limit_before_fitting_groups[228]"}
 executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
 skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
 passed = {case.attrib["name"] for case in cases if all(case.find(tag) is None for tag in ("failure", "error", "skipped"))}

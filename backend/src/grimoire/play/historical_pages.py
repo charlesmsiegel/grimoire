@@ -81,7 +81,7 @@ def _original_cast(store, stored, history):
     return found
 
 
-def story_pages(store, chat, phase="stored"):
+def story_pages(store, chat, phase="stored", *, choices=None):
     """None means an ordinary chat; an incomplete recovered file refuses the entire projection."""
     try:
         current = store.read(chat)
@@ -98,7 +98,7 @@ def story_pages(store, chat, phase="stored"):
     ledger = scoped_policy(store, stored, history) if phase == "prompt" else None
     candidates = {}
     if replay.accepted is None and (stored.extra.get("response_state") or stored.extra.get("response_files")):
-        projected = _selected_pages(store, stored, history, audience, phase, ledger, candidates)
+        projected = _selected_pages(store, current, history, audience, phase, ledger, candidates, choices=choices)
         return _apply_knowledge(store, stored, history, audience, ledger, candidates, projected)
     physical = store.chat_transcript(chat)
     if physical.problems or page_set_gap(history, physical.records) is not None:
@@ -300,13 +300,15 @@ def _without_media(text, occurrences):
     return ("".join(parts) + text[offset:]).strip()
 
 
-def _selected_pages(store, stored, history, audience, phase, ledger, candidates):
+def _selected_pages(store, current, history, audience, phase, ledger, candidates, *, choices=None):
+    stored = current.record
     from grimoire.scene_responses.library import load_choices
     from grimoire.transcripts import MAX_POSTS_PER_PAGE
 
-    current = store.read(history.ref)
     from grimoire.scene_responses.evidence import source_part
-    groups, rows = load_choices(store, history, current, stored.owner)
+    if choices is None:
+        choices = load_choices(store, history, current, stored.owner)
+    groups, rows = choices
     raw_rows = rows
     author_evidence = ledger is not None and groups and response_author_evidence(store, history.ref, stored, history)
     if phase in ("display","prompt") and stored.extra.get("response_rules"):

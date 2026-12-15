@@ -4,6 +4,11 @@
 
 import { href } from "./router.js";
 
+export function sourcePathLabel(value) {
+  return String(value ?? "").replace(/\p{Cf}/gu, char =>
+    "\\u{" + char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0") + "}");
+}
+
 // el(tag, attrs, ...children): attrs are attributes, except `class`, `on<event>` (a listener) and `text`. A
 // `style` attribute is refused: the page's policy drops inline styles, so it would only look like it worked.
 export function el(tag, attrs, ...children) {

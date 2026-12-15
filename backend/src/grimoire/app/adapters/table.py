@@ -133,6 +133,9 @@ def _answered(turn: Mapping[str, object]) -> bool:
 
 def _submit(ctx: AdapterContext, args: Mapping[str, object]) -> dict:
     """Post the drafts reviewed (``reviewed``, at revision ``expected``, after the turn ``head``) as one turn."""
+    from grimoire.textapi.response_lengths import response_override
+
+    response_override(args)
     chat = _chat(args)
     expected = args.get("expected")
     if type(expected) is not str:

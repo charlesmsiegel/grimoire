@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from grimoire.core.identity import SourceRef
 from grimoire.store import RecordEnvelope, SourceManifest, StoredDefinition, StoredSource
@@ -93,6 +93,9 @@ def stage(store, txn, field, owner, value, expected):
             raise InstructionRefused("instruction_conflict", "The instruction revision has different contents.")
     else:
         txn.put(record, None)
-    txn.put(SourceManifest(ref.source, owner, heads={"direction/value": revision},
-                           extra={"instruction": field.key}), found.etag if found else None)
+    if found:
+        manifest = replace(found.manifest, heads={**found.manifest.heads, "direction/value": revision})
+    else:
+        manifest = SourceManifest(ref.source, owner, heads={"direction/value": revision}, extra={"instruction": field.key})
+    txn.put(manifest, found.etag if found else None)
     return True

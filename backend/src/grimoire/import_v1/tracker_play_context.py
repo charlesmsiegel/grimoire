@@ -178,6 +178,7 @@ def has_current_actor_context(runner, owner, chat, selected):
     from grimoire.generation import npc_messages
     from grimoire.play.adjudicate import check_decided
     from grimoire.play.boundaries import check_presented
+    from grimoire.play.response_lengths import generation_options
     from grimoire.play.scene import _room, _table_audience, _table_known, next_take_number
     from grimoire.runtime.runtime import NpcTrackerRequest
     from grimoire.scene import SceneRefused
@@ -203,7 +204,13 @@ def has_current_actor_context(runner, owner, chat, selected):
             ledger, _ = runner._knowledge(chat)
             if ledger.quarantined or ledger.problems:
                 return False
-            for actor, voice in runner._speakers(current, None):
+            speakers = runner._speakers(current, None)
+            options = generation_options(
+                runner.store, chat, runner.store.read(chat).record.owner, {}, opening=False,
+                speakers=tuple(actor for actor, _ in speakers), turns=scene.records,
+                current_turns=lambda: scene.records, budget=runner.budget.max_tokens)
+            guidance = options.get("response_guidance")
+            for actor, voice in speakers:
                 prospective = actor.instance_id in unseated
                 if prospective and runner.secrets:
                     continue
@@ -216,15 +223,18 @@ def has_current_actor_context(runner, owner, chat, selected):
                     # unread until the Director has the actual authority to open it.
                     brief = runner._actor_assembly(current, actor, voice, scene.records, ledger,
                                                    recorded=recorded.get(actor),
-                                                   read_memory=not prospective)["brief"]
+                                                   read_memory=not prospective, response_guidance=guidance)["brief"]
+                    lines, restricted = prompt_lines(projection.projection, brief, runner.secrets)
+                    if lines:
+                        request = NpcTrackerRequest(lines, restricted, (), runner.budget.max_tokens, None)
+                        standing = brief.standing.budget if brief.standing else None
+                        messages = npc_messages(brief)
+                        if guidance is not None:
+                            messages = guidance(messages, brief)
+                        if request.messages(messages, standing) is not None:
+                            return True
                 except (ApiRefused, SceneRefused, *_UNAVAILABLE):
                     continue
-                lines, restricted = prompt_lines(projection.projection, brief, runner.secrets)
-                if lines:
-                    request = NpcTrackerRequest(lines, restricted, (), runner.budget.max_tokens, None)
-                    standing = brief.standing.budget if brief.standing else None
-                    if request.messages(npc_messages(brief), standing) is not None:
-                        return True
             return False
     except (SceneRefused, ApiRefused, *_UNAVAILABLE):
         return False

@@ -484,6 +484,14 @@ def tracker_play_library(tmp_path, tagged, request, monkeypatch):  # noqa: F811
         appearances["characters/seraphine"]["base"] = sha(SERAPHINE_CARD)
         write(env.v1, ledger, json.dumps(appearances))
         setting = getattr(request, "param", "")
+        if setting in ("response ceiling", "response correction"):
+            limit = 99 if setting == "response ceiling" else 9
+            config = (env.v1 / "config.md").read_text(encoding="utf-8")
+            write(env.v1, "config.md", config.replace(
+                "---\n", f"---\nprompt_layout_enabled: on\nresponse_continuation_words: {limit}\n", 1))
+            write(env.v1, "prompt_layout.json", json.dumps({
+                "sections": [{"id": "response_budget", "enabled": setting == "response ceiling"}],
+            }))
         expires_on_next_post = setting == "expiring pin"
         permanent_exclusion = setting == "permanent exclusion"
         variants = setting in ("variants", "frozen variant")
@@ -2099,6 +2107,11 @@ def test_tracker_receipt_rejects_an_impossible_budget_before_continue(tracker_pl
             row, = app.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": original["path"]})["rows"]
             return {item["operation"]: item["status"] for item in row["uses"]}
 
+        settings = {"scope": chat}
+        opened = app.call("response_lengths.read", settings)
+        edits = {**settings, "edits": {"budget_enabled": False}, "expected": opened["expected"]}
+        reviewed = app.call("response_lengths.preview", edits)
+        app.call("response_lengths.apply", {**edits, "digest": reviewed["digest"]})
         runner = device.api.runner
         previous_budget = runner.budget
         runner.budget = Budget(32)
@@ -2388,6 +2401,161 @@ def test_tracker_consent_change_at_connection_holds_the_ordinary_request(tracker
         device("generate", chat=chat, speakers=[str(MARA)])
         reply, = device.prompts()
         assert "The cargo holds blue stones" in reply
+
+
+@pytest.mark.parametrize(
+    ("tracker_play_library", "correction"),
+    (("response ceiling", False), ("response correction", True)),
+    indirect=["tracker_play_library"], ids=("base-ceiling", "correction-only"),
+)
+def test_tracker_coverage_uses_the_fitted_response_guidance(tracker_play_library, correction):
+    from grimoire.app.appapi import AppApi
+    from grimoire.context.model import Budget, estimate_tokens
+    from grimoire.generation import npc_messages
+    from grimoire.import_v1.tracker_play_context import context
+    from grimoire.import_v1.tracker_play_projection import prompt_lines
+    from grimoire.response_lengths.library import imported_preferences
+    from grimoire.runtime.runtime import NpcTrackerRequest
+    from grimoire.testing.fileops import snapshot
+    from import_fixtures import ARCHIVE
+    from scene_fixtures import MARA, SERAPHINE, V1_CHAT, say
+    from store_helpers import OWNER
+    from test_v1_play_state_wire import prompts, scenario
+    from textapi_fixtures import Device
+
+    root, _ = tracker_play_library
+    long_actor = "I remember the pale markers carved into every post along the river before the docks were built."
+    long_sibling = "A cold wind carries the sound of distant bells across the gray water toward the empty harbor."
+    replies = [long_sibling, long_actor] if correction else []
+    replies.extend(("Mara looks up.", "Mara listens.", "Mara waits.", "Mara nods."))
+    with Device(root, [say(reply) for reply in replies]) as device:
+        chat = str(V1_CHAT)
+        runner, store = device.api.runner, device.api.store
+        app = AppApi(device.api)
+        device("continue", chat=chat)
+        scenario(device, chat)
+        active = imported_preferences(store, V1_CHAT, OWNER)
+        assert active.show_budget is not correction
+        assert active.targets.continuation.words.count == (9 if correction else 99)
+        original, = [row for row in app.call("tracker_history.list", {"chat": chat, "audience": "director"})["originals"]
+                     if "/p-" in row["path"]]
+
+        def coverage():
+            before = snapshot(root)
+            transport = device.table.harness.transport
+            connections, sent = len(transport.connects), len(transport.sends)
+            row, = app.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": original["path"]})["rows"]
+            assert (len(transport.connects), len(transport.sends)) == (connections, sent)
+            assert snapshot(root) == before
+            return {item["operation"]: item["status"] for item in row["uses"]}
+
+        if correction:
+            for actor in (SERAPHINE, MARA):
+                device("post", chat=chat, text="What did you see?")
+                device("generate", chat=chat, speakers=[str(actor)])
+                assert "recent contributions have run long" not in prompts(device)[-1]
+                pending = runner.read_scene(V1_CHAT).pending
+                device("keep", chat=chat, turn=pending.turn_id, take=pending.takes[-1].take)
+
+        device("post", chat=chat, text="What comes next?")
+        if correction:
+            with store.read_pass():
+                current = runner._context(V1_CHAT)
+                brief = runner._reviewed_actor_brief(current, MARA, response={"response_continuation_words": 99})
+                tracker = context(store, OWNER, current.scene, MARA)
+                lines, restricted = prompt_lines(tracker.projection, brief, runner.secrets)
+                request = NpcTrackerRequest(lines, restricted, (), runner.budget.max_tokens, None)
+                messages = request.messages(npc_messages(brief), None)
+                small = sum(estimate_tokens(text) + 4 for _, text in messages)
+        else:
+            small = 300
+        runner.budget = Budget(small)
+        uses = coverage()
+        device("generate", chat=chat, speakers=[str(MARA)])
+        first = prompts(device)[-1]
+        body = "recent contributions have run long" if correction else "At most 99 words"
+        assert body in first and "Tracker state available" not in first
+        assert uses["use_tracker_history_in_play"] == "pending"
+        assert uses["read_tracker_history"] == uses["read_tracker_history_original"] == "verified"
+
+        if correction:
+            device("generate", chat=chat, speakers=[str(MARA)], response={"response_continuation_words": "99"})
+            override = prompts(device)[-1]
+            assert body not in override and "At most 99 words" not in override
+            assert "The cargo holds blue stones" in override
+            assert coverage()["use_tracker_history_in_play"] == "pending"
+            assert imported_preferences(store, V1_CHAT, OWNER) == active
+            device("generate", chat=chat, speakers=[str(MARA)])
+            assert body in prompts(device)[-1] and "Tracker state available" not in prompts(device)[-1]
+
+            runner.budget = Budget(small + 80)
+        else:
+            settings = {"scope": chat}
+            opened = app.call("response_lengths.read", settings)
+            edits = {**settings, "edits": {"budget_enabled": False}, "expected": opened["expected"]}
+            reviewed = app.call("response_lengths.preview", edits)
+            app.call("response_lengths.apply", {**edits, "digest": reviewed["digest"]})
+        assert coverage()["use_tracker_history_in_play"] == "supported"
+        device("generate", chat=chat, speakers=[str(MARA)])
+        current = prompts(device)[-1]
+        assert (body in current) is correction
+        assert "The cargo holds blue stones" in current
+
+
+@pytest.mark.parametrize("tracker_play_library", ("response ceiling",), indirect=True)
+def test_held_response_preference_leaves_tracker_custody_available(tracker_play_library, tmp_path):
+    from grimoire.app.appapi import AppApi
+    from grimoire.response_lengths.editing import scope_field
+    from grimoire.store.layout import manifest_parts
+    from grimoire.sync.turns import open_conflicts
+    from grimoire.textapi import ApiRefused
+    from import_fixtures import ARCHIVE
+    from scene_fixtures import MARA, V1_CHAT, say
+    from store_helpers import OWNER
+    from textapi_fixtures import DESKTOP, Device, pair_devices, phone_library, serving
+
+    root, _ = tracker_play_library
+    phone_root = phone_library(tmp_path / "phone")
+    pair_devices(root, phone_root)
+    chat = str(V1_CHAT)
+    with Device(root, runtime=False) as desktop, serving(desktop) as sender:
+        with Device(phone_root, [say("Mara watches.")], peers={DESKTOP: sender.address}) as phone:
+            def approve(device, words):
+                prefs = {"scope": chat}
+                opened = device("response_lengths.read", **prefs)
+                args = {**prefs, "edits": {"response_continuation_words": words}, "expected": opened["expected"]}
+                reviewed = device("response_lengths.preview", **args)
+                device("response_lengths.apply", **args, digest=reviewed["digest"])
+
+            approve(desktop, 70)
+            assert phone("sync", peer=DESKTOP)["status"] == "synced"
+            phone("continue", chat=chat)
+            phone("post", chat=chat, text="What comes next?")
+            app = AppApi(phone.api)
+            original, = [row for row in app.call("tracker_history.list", {"chat": chat, "audience": "director"})["originals"]
+                         if "/p-" in row["path"]]
+
+            def coverage():
+                row, = app.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": original["path"]})["rows"]
+                return {item["operation"]: item["status"] for item in row["uses"]}
+
+            assert coverage()["use_tracker_history_in_play"] == "supported"
+            approve(phone, 72)
+            approve(desktop, 71)
+            store = phone.api.store
+            field, _ = scope_field(store, OWNER, V1_CHAT)
+            path = "/".join(manifest_parts(field.ref.source))
+            before = store.read_exact(path)
+            assert phone("sync", peer=DESKTOP)["status"] == "conflicts"
+            conflicts, complete = open_conflicts(store, path, (path,), require_kept=True)
+            assert complete and path in conflicts and store.read_exact(path) == before
+            uses = coverage()
+            assert uses["use_tracker_history_in_play"] == "pending"
+            assert uses["read_tracker_history"] == uses["read_tracker_history_original"] == "verified"
+            with pytest.raises(ApiRefused) as refused:
+                phone("generate", chat=chat, speakers=[str(MARA)])
+            assert refused.value.reason == "response_lengths_conflict"
+            assert not phone.prompts()
 
 
 @pytest.mark.parametrize("change", ("removed", "same-id-edit", "unseated"))

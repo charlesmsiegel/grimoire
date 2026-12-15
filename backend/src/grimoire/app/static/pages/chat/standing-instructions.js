@@ -1,3 +1,6 @@
+import { oneTurnLength } from "./response-length.js";
+import { responsePreferences } from "./response-preferences.js";
+
 // The owner can revise one hierarchy level without resaving another level.
 export function standingInstructions(ctx, scene) {
   if (!ctx.has("instructions.read")) return null;
@@ -42,8 +45,11 @@ export function standingInstructions(ctx, scene) {
   const actors = scene.recovered_history.cast.filter(a => a.ref.startsWith("characters/") && a.availability === "available");
   const switches = actors.map(a => button("Instructions for " + a.ref, () => ctx.act(() => show(a.ref))));
   const seed = field("Opening cue or text to adapt", {multiline:true});
+  const openingLength = oneTurnLength(ctx.ui, "opening");
   const generate = mode => ctx.act(async () => {
-    await ctx.api("scene.generate_opener", {chat, mode, seed:seed.value});
+    const length = openingLength.capture();
+    await ctx.api("scene.generate_opener", {chat, mode, seed:seed.value, ...length.args});
+    length.used();
     ctx.navigate(ctx.href("chat", [chat]));
   });
   const offscreen = async speaker => {
@@ -51,8 +57,10 @@ export function standingInstructions(ctx, scene) {
     ctx.navigate(ctx.href("chat", [chat]));
   };
   return el("section", {class:"g-stack"}, button("Standing instructions", () => ctx.act(() => show())),
-    ...switches, content, scene.recovered_history.playable ? el("details", {}, el("summary", {}, "Generate scene text"),
-      seed.node, button("Generate opener", () => generate("generate")), button("Adapt opener", () => generate("adapt")),
+    ...switches, content, responsePreferences(ctx, chat),
+    scene.recovered_history.playable ? el("details", {}, el("summary", {}, "Generate scene text"),
+      seed.node, openingLength.node, button("Generate opener", () => generate("generate")),
+      button("Adapt opener", () => generate("adapt")),
       button("Generate offscreen director turn", () => ctx.act(() => offscreen("director"))),
       ...(scene.cast || []).filter(a => a.actor).map(a => button("Generate offscreen turn for " + (a.name || a.actor),
         () => ctx.act(() => offscreen(a.actor))))) : null);

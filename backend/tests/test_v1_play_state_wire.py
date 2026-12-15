@@ -8,7 +8,7 @@ from grimoire.import_v1.play_state import (
     Sections, director_states, fit_director, render_director, render_speaker, speaker_state,
 )
 from import_fixtures import CAMPAIGN_ID, Env
-from scene_fixtures import MARA, SERAPHINE, SERAPHINE_CARD, SERAPHINE_DIR, V1_CHAT, WINIFRED, say, secure
+from scene_fixtures import MARA, SERAPHINE, SERAPHINE_CARD, SERAPHINE_DIR, V1_CHAT, WINIFRED, hide_response_budget, say, secure
 from textapi_fixtures import Device
 from v1_fixture import CAMPAIGN, sha, write
 
@@ -137,6 +137,7 @@ def test_a_tight_pack_drops_the_whole_speaker_block(tmp_path):
     with Device(root, [say("Three."), say("Evening.")]) as device:
         chat = str(V1_CHAT)
         device("continue", chat=chat)
+        hide_response_budget(device, chat)
         device.api.runner.budget = Budget(24)
         device("post", chat=chat, text="Who is watching?")
         device("generate", chat=chat)

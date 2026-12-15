@@ -1,4 +1,5 @@
 import { contextPanel } from "./context.js";
+import { archiveResponsePreferences } from "../chat/response-preferences.js";
 
 // Models and costs (112): the model the table plays with, the calls a turn may make, what each chat's calls
 // used and this device's recent call timings (docs/INFERENCE_UI.md).
@@ -178,7 +179,8 @@ export async function mount(root, ctx) {
     pictures.hidden = false;
   }
   root.replaceChildren(el("div", { class: "g-stack g-loose" }, status, live, profiles, pictures,
-    el("div", { class: "providers-columns" }, model, stages), usageSection, context.node, diagnostics, missing));
+    el("div", { class: "providers-columns" }, model, stages), archiveResponsePreferences(ctx), usageSection, context.node,
+    diagnostics, missing));
 
   // -- the status card ----------------------------------------------------------------------------------------
   function statusCard() {

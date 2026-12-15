@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Literal
 
 from grimoire.core.authority import DIRECTOR
@@ -53,6 +54,19 @@ DECISION_MAX_OUTPUT_TOKENS = 8
 _SUPPORTED = frozenset({InferenceStage.NPC_GENERATION, InferenceStage.DIRECTOR_GENERATION})
 PromptObserver = Callable[[CallId, NpcBrief, ModelRequest, RouteChoice], None]
 _PROMPT_OBSERVER: ContextVar[tuple[TurnMeter, PromptObserver] | None] = ContextVar("npc_prompt_observer", default=None)
+
+_RESPONSE_OPTIONS = ContextVar("response_turn_options", default=None)
+
+
+@contextmanager
+def use_response_turn_options(meter: TurnMeter, options) -> Iterator[None]:
+    """Apply reviewed length guidance and its fence without changing runtime overrides' call signature."""
+    token = _RESPONSE_OPTIONS.set((meter, options))
+    try:
+        yield
+    finally:
+        _RESPONSE_OPTIONS.reset(token)
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +122,18 @@ def observe_npc_prompts(meter: TurnMeter, observer: PromptObserver | None) -> It
         yield
     finally:
         _PROMPT_OBSERVER.reset(token)
+
+
+def _ordinary_guard(shared, ordinary):
+    if ordinary is None:
+        return shared
+
+    @contextmanager
+    def guarded():
+        with shared() if shared is not None else nullcontext(), ordinary():
+            yield
+
+    return guarded
 
 
 SendGuard = Callable[[], AbstractContextManager[None]]
@@ -559,6 +585,10 @@ class GenerationRuntime:
             raise GenerationError("bad_meter", "run_turn needs the turn's TurnMeter")
         observer = _PROMPT_OBSERVER.get()
         observe_prompt = observer[1] if observer is not None and observer[0] is meter else None
+        scoped_options = _RESPONSE_OPTIONS.get()
+        options = scoped_options[1] if scoped_options is not None and scoped_options[0] is meter else {}
+        response_guidance = options.get("response_guidance")
+        ordinary_send_guard = options.get("ordinary_send_guard")
         if director is not None and not isinstance(director, DirectorBrief):
             raise GenerationError("bad_brief", "director must be a DirectorBrief")
         if token is not None and not isinstance(token, FenceToken):
@@ -615,25 +645,29 @@ class GenerationRuntime:
                 tracker_request = tracker.get(listener) if call.stage is InferenceStage.NPC_GENERATION else None
                 spoken = tuple(HeardLine(line.speaker, line.text, line.actor) for line in lines
                                if hears is None or hears(listener, line.actor) is True)
-                guard = send_guard
-                if isinstance(brief, NpcBrief):
-                    messages = npc_messages(brief, spoken, mode=modes.get(brief.actor))
-                    if brief.actor in suggestions:
-                        messages = with_suggestion(messages, suggestions[brief.actor])
-                    if tracker_request is not None:
-                        fitted = tracker_request.messages(messages, brief.standing.budget if brief.standing else None)
-                        if fitted is None:
-                            tracker_request = None
-                        else:
-                            messages = fitted
-                else:
-                    messages, uses_schedule = fit_director_schedule(brief, spoken)
-                    if uses_schedule and director_schedule_guard is not None:
-                        guard = director_schedule_guard
+                length_guard = partial(ordinary_send_guard, listener) if ordinary_send_guard is not None else None
+                guard = _ordinary_guard(send_guard, length_guard)
                 # No on_delta: nothing is shown before acceptance, and a consumer would block retries.
                 try:
+                    if isinstance(brief, NpcBrief):
+                        messages = npc_messages(brief, spoken, mode=modes.get(brief.actor))
+                        if brief.actor in suggestions:
+                            messages = with_suggestion(messages, suggestions[brief.actor])
+                        if response_guidance is not None:
+                            messages = response_guidance(messages, brief)
+                        if tracker_request is not None:
+                            fitted = tracker_request.messages(messages, brief.standing.budget if brief.standing else None)
+                            if fitted is None:
+                                tracker_request = None
+                            else:
+                                messages = fitted
+                    else:
+                        messages, uses_schedule = fit_director_schedule(brief, spoken, response_guidance=response_guidance)
+                        if uses_schedule and director_schedule_guard is not None:
+                            guard = _ordinary_guard(director_schedule_guard, length_guard)
                     request = self._request(messages)
-                    guard = tracker_request.write_guard if tracker_request is not None else guard
+                    if tracker_request is not None:
+                        guard = _ordinary_guard(tracker_request.write_guard, length_guard)
                     guard = _knowledge_send_guard(meter, brief, guard)
                     options = {"send_guard": guard} if guard is not None else {}
                     if picture_reader and any(line.pictures for line in brief.heard):
@@ -643,7 +677,7 @@ class GenerationRuntime:
                             options["post_images"] = reader
                     result = self._adapter.execute(meter, call, request, self._routes,
                                                    self._handle, approvals=self._approvals, cancel=cancel, **options)
-                except Exception as error:  # an approvals callback or adapter bug: keep the lines so far
+                except Exception as error:  # keep earlier lines when a later call cannot complete
                     outcomes.append(CallOutcome(call.call_id, "failed", getattr(error, "reason", type(error).__name__)))
                     return ended("halted")
                 if result.status != "accepted":

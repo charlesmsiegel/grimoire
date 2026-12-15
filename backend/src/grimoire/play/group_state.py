@@ -224,7 +224,7 @@ def coverage_status(store, owner, campaign, group, source_path):
     raise ValueError("The reviewed group is no longer effective in this campaign.")
 
 
-def context(store, owner, scene, turns, brief, budget):
+def context(store, owner, scene, turns, brief, budget, *, response_guidance=None):
     posts = _visible_posts(scene, turns)
     groups, pending, revisions = [], [], []
     campaign = scene.chat.campaign_id
@@ -266,7 +266,8 @@ def context(store, owner, scene, turns, brief, budget):
         if not visible:
             continue
         lines = "\n".join(f"{LABELS[key]}: {text}" for key, text in visible.items())
-        candidate = fit_director_group_state(brief, f"Campaign group state:\n{name}\n{lines}", budget.max_tokens)
+        candidate = fit_director_group_state(brief, f"Campaign group state:\n{name}\n{lines}", budget.max_tokens,
+                                             response_guidance=response_guidance)
         if candidate is None:
             pending.append({**shown, "reason": "group_state_over_budget"})
             continue
