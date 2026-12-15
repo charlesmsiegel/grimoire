@@ -1,49 +1,81 @@
 """A historical V1 scene opens from Chats with original labels and explicit stage directions."""
 import base64
+import json
+from dataclasses import replace
 from hashlib import sha256
 
 import pytest
 
 from grimoire import recovered_history as h
-from grimoire.history_original import original_records
+from grimoire.core.identity import ChatRef, LegacyId, ScopeRef, SourceRef, TranscriptRef
+from grimoire.import_v1 import plan_import, read_receipts
 from grimoire.peersync import transfer
+from grimoire.store import ScopeRecord
+from grimoire.store.envelope import scope_record_document
+from grimoire.store.jsonfmt import render
+from grimoire.store.layout import address_parts
 from grimoire.textapi import ApiRefused
-
-from grimoire.core.identity import ChatRef, TranscriptRef
-from grimoire.store import ScopeRecord, SourceManifest
+from grimoire.transcripts import TRANSCRIPT_SCHEMA, Post, Speaker, TranscriptPage, Variant, page_to_payload
+from import_fixtures import ARCHIVE, CLOCK, build_two_npc_library, reviewed_manifest
 from peersync_helpers import DESKTOP, PHONE, Device, paired, serving
 from store_helpers import OWNER
 from textapi_fixtures import Device as Screen
+from v1_fixture import CAMPAIGN, SID, STAMP, frontmatter, write
 
 
-def stored_history(desk, *, second_note=False):
-    ref = ChatRef("shore", "late-tide")
-    raw = b"**You:** A bell.\n"
-    source = h.HistorySource("fixture", "shore", "campaigns/shore/scenes/01--shore.md",
-                             sha256(raw).hexdigest(), len(raw), "a" * 32)
-    history = h.RecoveredChat(ref, "Late tide", source, (), "cast_pending", page_count=1, first_page=2)
-    posts = (h.HistoricalPost(0, None, "You", "user", "text", "A bell."),
-             h.HistoricalPost(1, "repeat", "Rowan", "unresolved", "text", "Faded.", excluded=True),
-             h.HistoricalPost(2, "repeat", "Roll", "system", "roll", "A six."),
-             h.HistoricalPost(3, None, "Note", "system", "note", "Let the bell echo."))
+def stored_history(desk, *, second_note=False, legacy_prefix=False):
+    root = desk.store.root.parent
+    v1 = build_two_npc_library(root / "v1")
+    home = root / "home"
+    home.mkdir()
+    path = f"{CAMPAIGN}/scenes/{SID}.md"
+    ledger = v1 / CAMPAIGN / "appearances.json"
+    appearances = json.loads(ledger.read_text(encoding="utf-8"))
+    appearances["pcs/winifred"]["version"] = "missing"
+    ledger.write_text(json.dumps(appearances), encoding="utf-8")
+    body = (
+        "**You:** A bell.\n\n"
+        '**Rowan:** <!-- grimoire-response {"excluded": "2026-01-01T00:00:00Z"} -->\nFaded.\n\n'
+        "**\u2063Roll:** A six.\n\n"
+        "**\u2063Note:** Let the bell echo.\n"
+    )
     if second_note:
-        posts += (h.HistoricalPost(4, None, "Note", "system", "note", "Keep the light steady."),)
-    address = TranscriptRef(ref.campaign_id, ref.chat_id, 2)
-    first = h.HistoryPage(address, source.sha256, posts)
-    txn = desk.store.transaction()
-    txn.put(SourceManifest(f"import:{source.archive_id}", OWNER, "Import source files"), None)
-    for record in original_records(ref, source, raw, OWNER):
-        txn.put(record, None)
-    txn.put(ScopeRecord(ref, h.RECOVERED_CHAT_SCHEMA, h.recovered_chat_to_payload(history), owner=OWNER), None)
-    from grimoire.transcripts import TRANSCRIPT_SCHEMA, Post, Speaker, TranscriptPage, Variant, page_to_payload
-    from grimoire.core.identity import LegacyId
-    prefix = TranscriptRef(ref.campaign_id, ref.chat_id, 1)
-    old = TranscriptPage(prefix, (Post("p1", Speaker("user", None, "You"), (Variant("A bell."),), 0),),
-                         {"legacy_id": str(LegacyId(source.archive_id, source.path)), "sha256": source.sha256})
-    txn.put(ScopeRecord(prefix, TRANSCRIPT_SCHEMA, page_to_payload(old), owner=OWNER), None)
-    txn.put(ScopeRecord(address, h.HISTORY_PAGE_SCHEMA, h.history_page_to_payload(first), owner=OWNER), None)
-    txn.commit(desk.handle)
+        body += "\n**\u2063Note:** Keep the light steady.\n"
+    raw = frontmatter([("title", "Late tide"), ("created", STAMP), ("updated", STAMP),
+                       ("identity", "00000000000000000000000000000001")], body).encode()
+    write(v1, path, raw)
+    reviewed = reviewed_manifest(v1, desk.store.root, home)
+    plan_import(desk.store, v1, reviewed, handle=desk.handle, owner=OWNER,
+                clock=lambda: CLOCK, home=home, environ={}).apply()
+    scene, = read_receipts(desk.store, ARCHIVE).mapping["scenes"]
+    ref = ChatRef.parse(scene["chat"])
+    assert scene["legacy_id"] == str(LegacyId(ARCHIVE, path))
+    assert scene["sha256"] == sha256(raw).hexdigest() and scene["original"]
+    v1.rename(root / "offline")
+    if legacy_prefix:
+        _add_legacy_prefix(desk, ref)
     return ref, raw
+
+
+def _add_legacy_prefix(desk, ref):
+    """Keep the test's mixed older prefix plus verified typed page layout."""
+    stored = desk.store.read(ref)
+    history = h.recovered_chat_from_payload(ref, stored.record.schema, stored.record.payload)
+    assert history.first_page == 1 and history.page_count == 1
+    prefix = TranscriptRef(ref.campaign_id, ref.chat_id, 1)
+    typed = desk.store.read(prefix)
+    following = TranscriptRef(ref.campaign_id, ref.chat_id, 2)
+    old = TranscriptPage(prefix, (Post("p1", Speaker("user", None, "You"), (Variant("A bell."),), 0),),
+                         {"legacy_id": str(LegacyId(history.source.archive_id, history.source.path)),
+                          "sha256": history.source.sha256})
+    txn = desk.store.transaction()
+    txn.put(replace(stored.record, payload=h.recovered_chat_to_payload(replace(history, first_page=2))), stored.etag)
+    txn.put(replace(typed.record, address=following), None)
+    txn.commit(desk.handle)
+    # Build the older store layout before it is ever read or synced by this test.
+    # The native transaction API correctly treats transcript pages as create-only.
+    legacy = ScopeRecord(prefix, TRANSCRIPT_SCHEMA, page_to_payload(old), owner=OWNER)
+    desk.store.root.joinpath(*address_parts(prefix)).write_bytes(render(scope_record_document(legacy, None)))
 
 
 def test_table_and_author_can_read_original_history_without_seating_anyone(tmp_path):
@@ -53,12 +85,14 @@ def test_table_and_author_can_read_original_history_without_seating_anyone(tmp_p
     with Screen(tmp_path / DESKTOP) as screen:
         opened = screen("open", chat=str(ref))
         assert opened["label"] == "Late tide"
-        assert opened["recovered_history"]["status"] == "cast_pending"
+        assert opened["recovered_history"]["status"] == "cast_review_required"
+        assert not opened["state"]["seated"]
         assert "Let the bell echo." not in str(opened)
         assert screen("chats", limit=50)["chats"][0]["label"] == "Late tide"
         args = {"chat": str(ref), "page": 1}
         table = screen("history.page", **args)
-        assert [row["label"] for row in table["posts"]] == ["You", "Rowan", "Roll"]
+        assert [row["label"].removeprefix("\u2063") for row in table["posts"]] == ["You", "Rowan", "Roll"]
+        assert (table["posts"][2]["kind"], table["posts"][2]["text"]) == ("roll", "A six.")
         assert table["posts"][1]["excluded"] and table["posts"][1]["role"] == "unresolved"
         director = screen("history.page", **args, directions=True)
         assert director["posts"][-1]["text"] == "Let the bell echo."
@@ -107,8 +141,39 @@ def test_owner_edits_synced_direction_and_reopens_unchanged_original_on_both_dev
         assert sender.prompts() == []
 
 
+@pytest.mark.parametrize("missing", ("scope", "receipt"))
+def test_incomplete_replay_scope_holds_ordinary_history_and_checks_independent_original(tmp_path, missing):
+    desk = Device(tmp_path, DESKTOP)
+    try:
+        chat, raw = stored_history(desk)
+        root = desk.store.root
+        approval = (ScopeRef(chat.campaign_id) if missing == "scope"
+                    else SourceRef(f"import:{ARCHIVE}", "receipt", "runs", "r1"))
+    finally:
+        desk.close()
+    root.joinpath(*address_parts(approval)).unlink()
+    with Screen(root) as screen:
+        args = {"chat": str(chat), "page": 1}
+        table = screen("history.page", **args)
+        assert table["posts"] == [] and table["replay_review_required"]
+        assert screen("history.page", **args, directions=True)["posts"] == []
+        with pytest.raises(ApiRefused) as edit:
+            screen("history.edit_direction", **args, ordinal=3, expected="original", text="Changed.")
+        assert edit.value.reason == "replay_review_required"
+        with pytest.raises(ApiRefused) as table_original:
+            screen("history.original", **args)
+        assert table_original.value.reason == "original_requires_director"
+        if missing == "scope":
+            original = screen("history.original", **args, audience="director")
+            assert base64.b64decode(original["data"]) == raw
+        else:
+            with pytest.raises(ApiRefused) as director_original:
+                screen("history.original", **args, audience="director")
+            assert director_original.value.reason == "original_unavailable"
+        assert not screen.prompts()
+
+
 def test_original_of_previously_edited_chat_opens_via_its_receipt(tmp_path, monkeypatch):
-    from dataclasses import replace
     from grimoire.app.appapi import AppApi
     from image_fixtures import handle
     from import_fixtures import ARCHIVE, Env
@@ -187,7 +252,6 @@ def test_grimoire_label_survives_normal_chat_and_copy_without_becoming_actor_dia
 
 
 def test_malformed_old_attachment_leaves_the_current_chat_readable(tmp_path):
-    from dataclasses import replace
     from textapi_fixtures import desktop_library
 
     folder, chat = desktop_library(tmp_path)

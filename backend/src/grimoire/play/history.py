@@ -13,6 +13,7 @@ from dataclasses import replace
 from grimoire.archaeologystore import read_transcript
 from grimoire.core.identity import ChatRef, InstanceRef
 from grimoire.import_v1.history_knowledge import dispatch_guard, guard_basis
+from grimoire.import_v1.replay_safety import dispatch_basis as replay_basis
 from grimoire.scene import ImportedHistory, imported_history
 from grimoire.scene.transcript import imported_table
 from grimoire.store import LibraryStore, StoreError
@@ -32,12 +33,19 @@ def chat_history(store: LibraryStore, chat: ChatRef, record, snapshot
     with store.read_pass():
         pages, problems, recovered = _history_pages(store, chat, "prompt")
         basis = guard_basis(store, chat) if recovered and not problems else None
-    visibility = (basis, tuple(pages) if basis[1] is True else None) if basis is not None else None
+        replay = replay_basis(store, chat)
+    visibility = (basis, tuple(pages) if basis is not None and basis[1] is True else None, replay)
     if basis is not None and basis[1] is False:
         problems.append(("imported_visibility_unavailable", "Repair the reviewed V1 visibility file to use its history in play."))
+    if replay is not None and replay.projection_problem:
+        message = ("Review the original scene and Replay before using its imported history."
+                   if replay.projection_problem in ("replay_scene_unreviewed", "replay_scope_unverified")
+                   else "The selected response or rendering rules have no approved replay projection.")
+        problems.append((replay.projection_problem, message))
     if not pages:
+        protected_replay = replay is not None and replay.accepted is not None
         return (ImportedHistory(frozenset(), (), (), 0, visibility_basis=visibility)
-                if basis is not None else None), problems
+                if basis is not None or protected_replay else None), problems
     names = _imported_names(snapshot, record)
     history = imported_history(pages, imported_cast(record), names, player=_imported_player(record, names))
     return replace(history, visibility_basis=visibility), problems
@@ -58,8 +66,8 @@ def generation_guard(store, scene):
     visibility = scene.imported.visibility_basis if scene.imported is not None else None
     if visibility is None:
         return {}
-    basis, projected = visibility
-    return {"send_guard": dispatch_guard(store, scene.chat, basis, projected=projected)}
+    basis, projected, replay = visibility
+    return {"send_guard": dispatch_guard(store, scene.chat, basis, projected=projected, replay=replay)}
 
 
 def history_pages(store: LibraryStore, chat: ChatRef) -> tuple[list, list[tuple[str, str]]]:

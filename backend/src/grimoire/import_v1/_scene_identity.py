@@ -145,16 +145,21 @@ def history_base(record, history, label):
 
 
 def _identity_record(record):
-    from grimoire.chats.schemas import KNOWLEDGE_BINDING, base_schema, knowledge_protected
+    from grimoire.chats.schemas import KNOWLEDGE_BINDING, base_schema, knowledge_protected, replay_protected
+    from .replay_archive import MARKER as REPLAY
 
-    if not knowledge_protected(record.schema):
-        return record
-    binding = record.extra.get(KNOWLEDGE_BINDING, {})
-    schema = binding.get("identity_schema") if isinstance(binding, Mapping) else None
-    if knowledge_protected(schema) or base_schema(schema) != base_schema(record.schema):
-        return record
-    return replace(record, schema=schema, extra={key: value for key, value in record.extra.items()
-                                                if key != KNOWLEDGE_BINDING})
+    extra = dict(record.extra)
+    schema = record.schema
+    for field, protected in ((KNOWLEDGE_BINDING, knowledge_protected), (REPLAY, replay_protected)):
+        marker = extra.get(field)
+        if not isinstance(marker, Mapping):
+            continue
+        prior = marker.get("identity_schema")
+        if protected(schema) and not protected(prior) and base_schema(prior) == base_schema(schema):
+            schema = prior
+        if not protected(schema):
+            extra.pop(field)
+    return replace(record, schema=schema, extra=extra)
 
 
 def identity_evidence(plan, inventory):

@@ -60,7 +60,7 @@ CAMPAIGN_UNSUPPORTED_FILES = frozenset({
     "sheet_baselines.json", "proposals.json", "plot.json",
     "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json",
     "weather.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
-    "commits.json", "provenance.json", "played.json", "attempts.json", "replay.json",
+    "commits.json", "provenance.json", "played.json", "attempts.json",
     "authors_notes.json", "membership_review_tokens.json", "revision.txt",
     "activity.txt", "plotmap.json"})
 CAMPAIGN_UNSUPPORTED_DIRS = frozenset({"response-prompts", "tracker", "rewrites", "prompts",
@@ -160,6 +160,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted("campaign_knowledge", **scope)
         if campaign and name.casefold() == "commitments.json":
             return _interpreted("campaign_commitments", **scope)
+        if campaign and name.casefold() == "replay.json":
+            return _interpreted("campaign_replay", **scope)
         if campaign and name.casefold() in ("chronicle.json", "timeline.md"):
             family = "campaign_chronicle" if name.casefold() == "chronicle.json" else "campaign_search_timeline"
             return _interpreted(family, **scope)

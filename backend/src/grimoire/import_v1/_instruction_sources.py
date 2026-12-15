@@ -25,6 +25,7 @@ CHRONICLE_FILES = frozenset(("chronicle_source", "search_timeline_source"))
 EVENT_FILE = "scheduled_events_source"
 EVENT_CALENDAR = CAMPAIGN_CLOCK_FILES["calendar.json"]
 COMMITMENTS = "commitments_source"
+REPLAY = "replay_source"
 _DIGEST_FILE = re.compile(r"(?:primary|resume)-([a-f0-9]{64})\.json")
 _RESPONSE = re.compile(r"[a-f0-9]{32}")
 
@@ -38,6 +39,8 @@ def _campaign_file(rest, scenes, identities):
         return "history_knowledge"
     if len(rest) == 1 and rest[0].casefold() == "commitments.json":
         return COMMITMENTS
+    if len(rest) == 1 and rest[0].casefold() == "replay.json":
+        return REPLAY
     if len(rest) == 1 and rest[0].casefold() in ("chronicle.json", "timeline.md"):
         return _CAMPAIGN_FILES[rest[0].casefold()]
     if len(rest) == 1 and rest[0].casefold() == "journal.json":
@@ -111,6 +114,15 @@ def commitment_candidates(entries, campaign):
     return eligible
 
 
+def replay_candidates(entries, campaign):
+    canonical = f"campaigns/{campaign}/replay.json"
+    if canonical in entries:
+        return [canonical]
+    return [path for path, row in entries.items()
+            if path.rpartition("/")[0] == f"campaigns/{campaign}" and path.casefold() == canonical.casefold()
+            and (row.get("flat_lower_alias") or row["disposition"] in (REFUSED, UNREADABLE))]
+
+
 def map_files(mapper):
     from .tracker_layer_input import capture
 
@@ -147,6 +159,7 @@ def map_files(mapper):
             fact_paths.setdefault(parts[1], []).append(path)
     clock_paths = _clock_files(mapper, campaigns)
     commitments = {cid: commitment_candidates(mapper.entries, cid) for cid in campaigns}
+    replays = {cid: replay_candidates(mapper.entries, cid) for cid in campaigns}
     snapshot_members = {}
     for path, row in sorted(mapper.entries.items(), key=lambda item: (not item[0].endswith("/responses.json"), item[0])):
         parts = path.split("/")
@@ -218,7 +231,12 @@ def map_files(mapper):
         if family == COMMITMENTS:
             if commitments[scope] != [path] or mapper.skipped(mapper.legacy(f"campaigns/{scope}/commitments.json")):
                 continue
-        if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL, CAMPAIGN_FACTS, COMMITMENTS)
+        if family == REPLAY:
+            if len(replays[scope]) != 1 or path != replays[scope][0]:
+                continue
+            if mapper.skipped(mapper.legacy(f"campaigns/{scope}/replay.json")):
+                continue
+        if scope in partial and (family in ("history_knowledge", CHANGE_JOURNAL, CAMPAIGN_FACTS, COMMITMENTS, REPLAY)
                                  or family in CHRONICLE_FILES or family in RELATIONSHIP_FILES.values()):
             mapper.unresolved(legacy, "whole_file_excluded_by_selection")
             continue

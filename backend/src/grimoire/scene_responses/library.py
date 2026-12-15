@@ -89,6 +89,9 @@ def scene_posts(store, history, owner, players):
 
 
 def load_choices(store, history, current, owner):
+    from grimoire.import_v1.replay_safety import refusal
+
+    refusal(store, current, history)
     files = source_files(store, history, owner, current.record)
     marker = current.record.payload.get("v1_import", {})
     players = current.record.extra.get("response_players", marker.get("response_players") if isinstance(marker, Mapping) else None)

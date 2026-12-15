@@ -40,9 +40,13 @@ def inspect(api, chat, history, current):
 
 
 def resolve(api, args):
-    chat, _, _ = _required(api,args)
+    from grimoire.import_v1.replay_safety import refusal
+
+    chat, history, current = _required(api,args)
+    refusal(api.store, current, history)
     def view():
         ref, history, current = _required(api,args)
+        refusal(api.store, current, history)
         return inspect(api, ref, history, current)
     try:
         return resolve_versions(api, args, "/".join(address_parts(chat)), view)

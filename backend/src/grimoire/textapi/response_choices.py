@@ -256,22 +256,38 @@ def export(api, args):
         return {"format":fmt, "content":output}
 
 
+def _original_rows(api, args):
+    from grimoire.import_v1.replay_safety import refusal_frozen
+    from grimoire.scene_responses.library import pinned_files
+
+    _, history, here = recovered._required(api, args)
+    if args.get("audience") != "director":
+        # A response ledger or captured request may include withheld posts from a sibling chat.
+        try:
+            refusal_frozen(api.store, here, history)
+        except ApiRefused as error:
+            if error.reason != "replay_review_required":
+                raise
+            return None
+    return pinned_files(api.store, history, here.record, api.owner)
+
+
 def sources(api, args):
     from dataclasses import asdict
-    from grimoire.scene_responses.library import pinned_files
     with api.store.read_pass():
-        _, history, here = recovered._required(api, args)
-        rows = pinned_files(api.store, history, here.record, api.owner)
+        rows = _original_rows(api, args)
+        if rows is None:
+            return {"files": [], "director_required": True}
         return {"files": [dict(asdict(source), ref=str(pin)) for pin, source in rows.values()]}
 
 
 def original(api, args):
     import base64
-    from grimoire.scene_responses.library import pinned_files
     from grimoire.scene_material import file_page
     with api.store.read_pass():
-        _, history, here = recovered._required(api, args)
-        rows = pinned_files(api.store, history, here.record, api.owner)
+        rows = _original_rows(api, args)
+        if rows is None:
+            raise ApiRefused("original_requires_director", "Open the Director history to download original response files.")
         row = next((v for v in rows.values() if str(v[0]) == args.get("ref")), None)
         if row is None:
             raise ApiRefused("source_not_found", "Choose an original belonging to this chat.")

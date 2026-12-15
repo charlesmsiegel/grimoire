@@ -114,10 +114,16 @@ def resolved(store, history, record, owner, actor=None):
 
 
 def cadence_basis(store, history, record, owner, values):
+    from grimoire.import_v1.replay_safety import visibility
     from grimoire.scene_responses.library import scene_posts
     conditional = {k for k,v in values.items() if isinstance(v,dict) and v.get("every",1)>1}
     if not history or not conditional:
         return [], {}
+    replay = visibility(store, store.read(history.ref), history)
+    if replay.accepted is not None and (not replay.qualified or replay.projection_problem):
+        return [], dict.fromkeys(conditional, "replay_cadence_unverified")
     _, posts = scene_posts(store, history, owner, record.extra.get("response_players"))
+    if replay.qualified:
+        posts = [row for row in posts if replay.permits(row["ordinal"])]
     unresolved = any(row["role"] == "unresolved" and row["kind"] == "text" for row in posts)
     return posts, dict.fromkeys(conditional, "cadence_unverified") if unresolved else {}

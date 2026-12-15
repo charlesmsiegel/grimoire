@@ -7,7 +7,7 @@ from collections.abc import Mapping
 
 from grimoire import history_directions as directions
 from grimoire.chats import CHAT_SCHEMA, chat_from_payload
-from grimoire.chats.schemas import KNOWLEDGE_BINDING, base_schema, knowledge_protected
+from grimoire.chats.schemas import KNOWLEDGE_BINDING, base_schema, knowledge_protected, replay_protected
 from grimoire.core.identity import ChatRef, ScopeRef, SourceRef, TranscriptRef
 from grimoire.history_original import ORIGINAL_SCHEMA, OriginalUnavailable, decode_part, descriptors
 from grimoire.recovered_history import (
@@ -167,6 +167,82 @@ def _require_current_knowledge_schema(current, candidate, path):
     if knowledge_protected(schema):
         if not knowledge_protected(parse_strict(candidate).get("schema")):
             raise _Missing(path, "a protected V1 visibility scene cannot be replaced with unprotected metadata")
+
+
+def replay_downgrade(path, before, after):
+    """A kept protected version is also sufficient evidence against unprotected replacement."""
+    from grimoire.import_v1.replay_archive import MARKER
+
+    kind, _ = _kind(path)
+    if before is None or kind not in ("chat", "scope"):
+        return False
+    try:
+        previous, _ = parse_scope_record(parse_strict(before))
+        current = parse_scope_record(parse_strict(after))[0] if after is not None else None
+        if kind == "chat":
+            return replay_protected(previous.schema) and (
+                current is None or not replay_protected(current.schema) or current.extra.get(MARKER) is None)
+        prior = previous.extra.get(MARKER)
+        if prior is None:
+            return False
+        candidate = current.extra.get(MARKER) if current is not None else None
+        return (not isinstance(candidate, Mapping) or prior["archive"] != candidate["archive"]
+                or prior["campaign"] != candidate["campaign"] or not prior["chats"].keys() <= candidate["chats"].keys())
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return True
+
+
+def _replay_dependencies(files, ref, path):
+    from grimoire.import_v1.chronicle_records import revision
+    from grimoire.import_v1.replay_archive import APPROVAL, EDITION, INDEX, MARKER, address, approval_address
+
+    record = _document(files, path, parse_scope_record, "replay-protected chat is unavailable")
+    witness = record.extra.get(MARKER)
+    if witness is None and not replay_protected(record.schema):
+        return
+    if not isinstance(witness, Mapping) or not replay_protected(record.schema):
+        raise _Missing(path, "replay-protected chat has incomplete metadata")
+    coords = thaw(witness["coordinates"])
+    scope = ScopeRef(ref.campaign_id)
+    scope_path = _path(scope)
+    home = _document(files, scope_path, parse_scope_record, "replay-protected campaign is unavailable")
+    if coords["scope"] != str(scope) or home.owner != record.owner:
+        raise _Missing(scope_path, "replay-protected chat and campaign differ")
+    binding = witness["binding"]
+    if not binding:
+        return
+    if binding["chat"] != str(ref):
+        raise _Missing(path, "replay assignment names a different chat")
+    source = address(coords)
+    manifest_path = "/".join(manifest_parts(source.source))
+    header = _document(files, manifest_path, parse_source, "replay selector is unavailable")
+    if header.owner != record.owner or header.extra.get(MARKER) != coords:
+        raise _Missing(manifest_path, "replay selector has different owner or scope")
+    selector = source.at(header.heads["index/current"])
+    selected = _document(files, _path(selector), parse_record, "replay selector revision is unavailable")
+    if (selected.owner != record.owner or selected.extra.get("schema") != INDEX
+            or revision(source, INDEX, record.owner, thaw(selected.payload)).address != selector):
+        raise _Missing(_path(selector), "replay selector differs from its pinned revision")
+    index = selected.payload
+    selection = witness["selection"]
+    # Offline competing choices may remain canonical. Readers independently withhold mismatched selections.
+    if index["current"] != selection or index["binding"] != binding:
+        return
+    pin = SourceRef.parse(selection["edition"])
+    proof = SourceRef.parse(selection["approval"])
+    if pin.source != source.source or pin.kind != "edition" or proof.unpinned() != approval_address(pin):
+        raise _Missing(path, "replay approval crosses archive boundaries")
+    expected = {}
+    for key, schema in ((pin, EDITION), (proof, APPROVAL)):
+        location = _path(key)
+        record_at_key = _document(files, location, parse_record, "replay approval dependency is unavailable")
+        body = thaw(record_at_key.payload)
+        if (record_at_key.owner != record.owner or record_at_key.extra.get("schema") != schema
+                or revision(key.unpinned(), schema, record.owner, body).address != key):
+            raise _Missing(location, "replay approval dependency differs from its pinned revision")
+        expected[schema] = body
+    if expected[APPROVAL] != {"edition": str(pin), "file": expected[EDITION]["file"]}:
+        raise _Missing(_path(proof), "replay edition and approval differ")
 
 
 def _responses(files, chat, env, verified, dependencies):
@@ -376,6 +452,10 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
             if path in changed:
                 problems[path] = f"{failure}: {failure.path}"
 
+    for path in (*writes, *removals):
+        if replay_downgrade(path, current.get(path), files.get(path)):
+            block((path,), _Missing(path, "V1 replay closure cannot be removed by synchronization"))
+
     def read_original(pin):
         if pin not in checked:
             try:
@@ -424,6 +504,7 @@ def invalid_changes(current, writes, removals=(), *, inspect=(), uncertain=(), r
         try:
             if ref in chats:
                 _require_current_knowledge_schema(current, files[path], path)
+                _replay_dependencies(files, ref, path)
             entry = _history(files[path], ref)
             if entry is None:
                 continue

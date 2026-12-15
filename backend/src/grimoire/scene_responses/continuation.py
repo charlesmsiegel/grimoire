@@ -163,6 +163,7 @@ def _joiner(text, mode):
 
 def generate(api, args, mode):
     from grimoire.textapi.recovered import _required
+    from grimoire.import_v1.replay_safety import dispatch_basis, refusal_frozen
     chat = api._chat(args)
     request = args.get("request_id")
     allowed = {"request_id","group","variant","expected","guidance","chat"}
@@ -175,12 +176,14 @@ def generate(api, args, mode):
         home = api.store.read(chat)
         if home.record.owner != api.owner or api.owner != api.player:
             refusal("not_owner", "This response belongs to a different owner.")
+        _, history, here = _required(api, args)
+        refusal_frozen(api.store, here, history)
+        replay = dispatch_basis(api.store, chat)
         previous, expected_slot, _ = current(api.store, slot, api.owner)
         if previous is not None:
             if previous["submitted"] != claim_args:
                 refusal("request_collision", "This request ID already names a different generation.")
             return previous["result"]
-        _, history, here = _required(api, args)
         if args.get("expected",here.etag) != here.etag:
             refusal("changed", "The scene changed after this request was prepared.")
         from grimoire.chats.schemas import knowledge_protected
@@ -190,7 +193,7 @@ def generate(api, args, mode):
         if (knowledge_protected(here.record.schema) or here.record.extra.get(POLICY) is not None
                 or visibility is not None and visibility[1] is False):
             refusal("history_visibility_unverified", "This saved request cannot be checked against the imported visibility policy.")
-        visibility_guard = dispatch_guard(api.store, chat, visibility)
+        visibility_guard = dispatch_guard(api.store, chat, visibility, replay=replay)
         if api.runtime is None:
             refusal("no_runtime", "No local generation runtime is configured.")
         rid, parent = args.get("group"), args.get("variant")
@@ -252,6 +255,7 @@ def generate(api, args, mode):
             if token.cancelled:
                 refusal("cancelled", "Generation was cancelled before dispatch.")
             fresh = api.store.read(chat)
+            refusal_frozen(api.store, fresh, history)
             if fresh.etag != here.etag:
                 refusal("changed", "The target changed before dispatch.")
             _guard(api, history, fresh, group, posts, mode)

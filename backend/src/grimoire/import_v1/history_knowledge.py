@@ -252,23 +252,28 @@ def guard_basis(store, chat):
         return stored.etag, policy.intact if policy is not None else None
 
 
-def dispatch_guard(store, chat, basis, *, projected=None):
-    if basis is None:
+def dispatch_guard(store, chat, basis, *, projected=None, replay=None):
+    if basis is None and replay is None:
         return None
 
     @contextmanager
     def check():
         from grimoire.play.historical_pages import story_pages
+        from grimoire.import_v1.replay_safety import dispatch_basis
         from grimoire.textapi.errors import ApiRefused
 
         # Hold the same lock that import and sync use through the request write.
         with store.read_pass():
-            current = guard_basis(store, chat)
+            knowledge_changed = guard_basis(store, chat) != basis
+            used_knowledge = basis is not None and basis[1] is True
+            if not (used_knowledge and knowledge_changed) and replay is not None and dispatch_basis(store, chat) != replay:
+                raise ApiRefused("replay_changed", "V1 replay evidence changed. Reopen the scene before generation.")
             try:
-                fresh = tuple(story_pages(store, chat, "prompt") or ()) if current == basis and projected is not None else None
+                fresh = (tuple(story_pages(store, chat, "prompt") or ())
+                         if not knowledge_changed and projected is not None else None)
             except (StoreError, ValueError, OSError):
                 fresh = None
-            if current != basis or fresh != projected:
+            if knowledge_changed or fresh != projected:
                 raise ApiRefused("knowledge_changed", "Imported history visibility changed. Reopen the scene before generation.")
             yield
 

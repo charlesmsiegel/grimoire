@@ -24,6 +24,13 @@ export async function historicalChat(root, ctx, scene) {
     const answer = await ctx.api("history.page", { chat: scene.chat, page: number, directions: filter.checked });
     if (current !== request || ctx.signal.aborted) return;
     page = answer.page;
+    if (answer.replay_review_required) {
+      lines.replaceChildren(el("li", {}, answer.replay_projection_reason
+        ? "The response selection or rendering rules need a verified replay projection."
+        : "The accepted replay history needs review."));
+      pages.replaceChildren();
+      return;
+    }
     lines.replaceChildren(...answer.posts.map(post => {
       const eventLabel = { roll: "Dice roll", transition: "Scene transition", note: "Stage direction" }[post.kind];
       const heading = eventLabel ? ui.pill(eventLabel) : el("strong", {}, post.label || "Unattributed");
@@ -55,12 +62,15 @@ export async function historicalChat(root, ctx, scene) {
   }
   filter.addEventListener("change", () => ctx.act(() => draw(page)));
   if (history.pages) controls.append(el("label", {}, filter, " Show stage directions"));
-  controls.append(ui.button("Save original Markdown", () => ctx.act(async () => {
+  const director = ctx.query?.get("audience") === "director";
+  const showOriginal = !history.original_requires_director || director;
+  if (!showOriginal) controls.append(ui.link("Director history", "chat", [scene.chat], { history: "1", audience: "director" }));
+  if (showOriginal) controls.append(ui.button("Save original Markdown", () => ctx.act(async () => {
     const parts = [];
     let number = 1;
     let pages;
     do {
-      const chunk = await ctx.api("history.original", { chat: scene.chat, page: number });
+      const chunk = await ctx.api("history.original", { chat: scene.chat, page: number, ...(director ? { audience: "director" } : {}) });
       if (chunk.sha256 !== history.sha256 || chunk.size !== history.size || chunk.page !== number ||
           (pages !== undefined && pages !== chunk.pages)) throw new Error("The original file changed during the download.");
       pages = chunk.pages;
@@ -92,10 +102,10 @@ export async function historicalChat(root, ctx, scene) {
   root.replaceChildren(el("section", { class: "g-stack g-loose", "aria-label": "V1 scene history" },
     ...explanation, controls, trackerSceneSetup(ctx, scene.chat), trackerHistoryDirector(ctx, scene.chat),
     review, standingInstructions(ctx, scene),
-    sceneSteering(ctx, scene.chat), savedResponses(ctx, scene.chat, history.pages ? () => draw(page) : null),
+    sceneSteering(ctx, scene.chat), savedResponses(ctx, scene.chat, history.pages ? () => draw(page) : null, { director }),
     cast.length ? el("details", {}, el("summary", {}, "Historical cast"), el("ul", {}, cast)) : null,
     history.pages ? lines : ui.empty(history.status.startsWith("scene_") && history.playable
-      ? "Your current chat retains its history. The original V1 scene is available above."
+      ? "Your current chat retains its history."
       : "This scene has no historical posts."), pages));
   if (history.pages) await draw(1);
 }

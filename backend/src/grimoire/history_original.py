@@ -23,7 +23,9 @@ def is_attachment_kind(source: str, kind: str) -> bool:
     commitment_attachment = (kind in {"index", "index-page", "document", "approval", "member", "members",
                                       "beats", "problems", "lineage", "correction"}
                              and re.fullmatch(r"import:cmt:[a-z2-7]{26}", source) is not None)
-    return (commitment_attachment
+    replay_attachment = (kind in {"index", "edition", "approval", "page"}
+                         and re.fullmatch(r"import:rpl:[a-z2-7]{26}", source) is not None)
+    return (commitment_attachment or replay_attachment
             or kind == "layer" and source.startswith(("v1-tracker:", "v1-tracker-edit:"))
             or stage_attachment and source.startswith(("view:", "cast:")) or source.startswith("import:") and
             (kind in {"scene-file", "scene-file-chunk", "instruction-file", "response-state"} or (source.endswith(":history") and kind == "v1-direction")

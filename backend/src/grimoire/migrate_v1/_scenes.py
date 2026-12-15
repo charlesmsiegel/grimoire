@@ -21,10 +21,16 @@ SYNTHETIC_PREFIX = "⁣"
 _MARKER = re.compile(r"^\*\*([^*\n]{1,64}?)(?: \(([^)\n]+)\))?:\*\*[ ]?", re.MULTILINE)
 _METADATA = re.compile(r"<!-- grimoire-response (\{.*?\}) -->\s*")
 _LEGACY_NAME = re.compile(r"\d{4}-\d{2}-\d{2}-.+\Z")
+_POST_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 SCENE_KEYS = frozenset({"title", "model", "created", "updated", "identity", "pcless", "suggested_date",
                         "focus", "location_history", "time_history", "done", "one_line", "summary",
                         "turn_sizes", "greeting", "branch_of", "branch_group", "group_play", "dismissed"})
 SCENE_KEY_PREFIXES = ("rolling_", "break_")
+
+
+def post_address(value: object) -> str | None:
+    """The stored post ID that the released writer would preserve."""
+    return value if isinstance(value, str) and _POST_ID.fullmatch(value) else None
 
 
 @dataclass

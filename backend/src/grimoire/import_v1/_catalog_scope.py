@@ -71,7 +71,8 @@ def standalone_members(manifest):
 
 class Scope:
     def __init__(self, manifest, raw, receipts):
-        fields = {"worlds", "campaigns", "standalone", "packs", "whole_library", "parent_policy", "overrides"}
+        fields = {"worlds", "campaigns", "standalone", "packs", "whole_library", "parent_policy", "overrides",
+                  "replay_bindings"}
         if not isinstance(raw, Mapping) or set(raw) - fields:
             raise ImportRefused("Choose a world, a campaign or the whole library.", "invalid_selection")
         self.archive = manifest["archive_id"]
@@ -247,7 +248,8 @@ class Scope:
         declined = receipts.report.get("selection_skip", receipts.report.get("skipped", ()))
         self.selection = Selection(*selected_maps, skip=frozenset(declined),
                                    unproposed=tuple(v for v in proposed.unproposed if self.whole),
-                                   standalone=self.whole or bool(self.standalone), packs=frozenset(self.packs))
+                                   standalone=self.whole or bool(self.standalone), packs=frozenset(self.packs),
+                                   replay_bindings=raw.get("replay_bindings", ()))
 
     def _version_art(self, campaign, actor_root, version):
         tree = f"{actor_root}/assets/{version}"
@@ -485,6 +487,7 @@ class Scope:
         return {"worlds": sorted(self.worlds), "campaigns": sorted(self.campaigns), "packs": sorted(self.packs),
                 "whole_library": self.whole,
                 **({"standalone": sorted(self.standalone)} if self.standalone else {}),
+                **({"replay_bindings": list(self.selection.replay_bindings)} if self.selection.replay_bindings else {}),
                 "parent_policy": self.policy, "dependencies": self.dependencies, "full_worlds": sorted(self.full_worlds)}
 
     def proof(self, projected):

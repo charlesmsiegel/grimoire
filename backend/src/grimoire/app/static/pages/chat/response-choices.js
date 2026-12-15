@@ -1,7 +1,7 @@
 // Response actions operate on the exact candidate and scene revision the user reviewed.
 import { sourceDownloads } from "./response-sources.js";
 
-export function savedResponses(ctx, chat, refresh) {
+export function savedResponses(ctx, chat, refresh, { director } = {}) {
   if (!ctx.has("responses.list")) return null;
   const {el, button, field} = ctx.ui;
   const body = el("div", {class: "g-stack", "aria-live": "polite"});
@@ -141,5 +141,5 @@ export function savedResponses(ctx, chat, refresh) {
         }))))), conflict.reason ? el("p", {}, conflict.reason) : null) : null;
     body.replaceChildren(...(choices ? [choices] : []), ...(rows.length ? rows : [el("p", {}, "No saved responses.")]));
   }
-  return el("section", {class:"g-stack"}, button("Saved responses", () => ctx.act(list)), body, sourceDownloads(ctx,chat));
+  return el("section", {class:"g-stack"}, button("Saved responses", () => ctx.act(list)), body, sourceDownloads(ctx, chat, { director }));
 }

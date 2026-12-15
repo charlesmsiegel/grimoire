@@ -400,13 +400,13 @@ class TextApi:
                 history, identity_problem = recovered.presented_history(self.store, history, current, self.runner.scenes.turns)
                 found = history, current
                 if history.future is None or identity_problem:
-                    return recovered.pending_scene(history, current.etag, identity_problem)
+                    return recovered.pending_scene(self.store, history, current, identity_problem)
         try:
             scene = self.runner.open(chat)
         except SceneRefused as error:
             if found is None or base_schema(current.record.schema) != recovered.RECOVERED_CHAT_SCHEMA:
                 raise
-            reply = recovered.pending_scene(history, current.etag)
+            reply = recovered.pending_scene(self.store, history, current)
             reply["problems"].append({"code": error.reason, "detail": str(error)})
             return reply
         names = scene.names
@@ -456,7 +456,7 @@ class TextApi:
         if scene.imported is not None:  # the whole imported chat, not the runner's 40-line prompt window
             history = [{"speaker": speaker, "text": text} for speaker, text in self._imported(chat)]
         return {
-            **({"recovered_history": recovered.summary(found[0], found[1].etag, playable=True)} if found else {}),
+            **({"recovered_history": recovered.summary(self.store, *found, playable=True)} if found else {}),
             "chat": str(chat), "label": label, "scope": scope, "launch": launch,
             "persona": None if scene.persona is None else {"actor": str(scene.persona),
                                                            "name": names.get(scene.persona)},

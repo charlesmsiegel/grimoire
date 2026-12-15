@@ -13,6 +13,7 @@ from grimoire.core.identity import LegacyId, TranscriptRef
 from grimoire.import_v1.history_knowledge import (
     denial_address, original_posts, response_author_evidence, restrict_witnesses, scoped_policy,
 )
+from grimoire.import_v1.replay_safety import visibility
 from grimoire.recovered_history import RECOVERED_CHAT_SCHEMA, page_set_gap, recovered_chat_from_payload, verified_page
 from grimoire.scene.transcript import WitnessedPage
 from grimoire.store import RecordNotFound
@@ -71,15 +72,19 @@ def _original_cast(store, stored, history):
 def story_pages(store, chat, phase="stored"):
     """None means an ordinary chat; an incomplete recovered file refuses the entire projection."""
     try:
-        stored = store.read(chat).record
+        current = store.read(chat)
     except RecordNotFound:
         return None
+    stored = current.record
     history = history_record(stored, chat)
+    replay = visibility(store, current, history)
+    if replay.accepted == 0 or replay.projection_problem:
+        return []
     if history is None:
         return None
     audience = _original_cast(store, stored, history)
     restriction = _restriction(store, stored, history, audience) if phase == "prompt" else None
-    if stored.extra.get("response_state") or stored.extra.get("response_files"):
+    if replay.accepted is None and (stored.extra.get("response_state") or stored.extra.get("response_files")):
         return _selected_pages(store, stored, history, audience, phase, restriction)
     physical = store.chat_transcript(chat)
     if physical.problems or page_set_gap(history, physical.records) is not None:
@@ -93,7 +98,7 @@ def story_pages(store, chat, phase="stored"):
         posts, witnesses = [], []
         for row in parsed.posts:
             next_ordinal += 1
-            if row.kind != "text" or row.excluded:
+            if not replay.permits(row.ordinal) or row.kind != "text" or row.excluded:
                 continue
             # The historical owner view reads the typed original, including unresolved labels.
             # A copied or prompted line must be ordinary prose and retain the exact speaker label.
