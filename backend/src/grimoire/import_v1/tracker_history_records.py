@@ -15,6 +15,7 @@ from .chronicle_records import _source_id, _token, revision
 MARKER = "v1_tracker_history"
 EDITION = "grimoire.v1-tracker-history/1"
 SNAPSHOT = "grimoire.v1-tracker-post-snapshot/1"
+PLAY_WITNESS = "grimoire.v1-tracker-play-witness/1"
 ROW_PAGE = "grimoire.v1-tracker-history-rows/1"
 ROW_PAGE_BYTES = 512 * 1024
 
@@ -25,6 +26,10 @@ def address(archive, scope, lifetime):
 
 def snapshot_address(source, payload):
     return SourceRef(source, "snapshot", "k-" + _token(sha256(render(payload)).digest()))
+
+
+def play_witness_address(source, payload):
+    return SourceRef(source, "play-witness", "k-" + _token(sha256(render(payload)).digest()))
 
 
 def evidence_digest(value):

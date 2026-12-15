@@ -110,7 +110,7 @@ def capture_stage(mapper, campaign, scene, definitions, earlier_heads, *, source
         publish(checkpoint_ref(history, token, source=source), payload, "Historical checkpoint", mapper.legacy(path))
 
 
-def checkpoint(mapper, path, identity, token):
+def checkpoint_state(mapper, path, identity, token):
     entry = mapper.entries.get(path)
     if not entry or entry.get("kind") != "file" or not entry.get("sha256") or mapper.skipped(mapper.legacy(path)):
         return None
@@ -121,12 +121,22 @@ def checkpoint(mapper, path, identity, token):
         if (_sha(data) != entry["sha256"] or type(raw["format"]) is not int or raw["format"] != 1
                 or _sha(json.dumps([identity, state], sort_keys=True, separators=(",", ":"))) != token):
             return None
+        return state if isinstance(state, dict) else None
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def checkpoint(mapper, path, identity, token):
+    state = checkpoint_state(mapper, path, identity, token)
+    if state is None:
+        return None
+    try:
         actors = [{"ref": a["ref"], "version_id": a["version_id"]} for a in state["actors"]]
         if not all(isinstance(r["ref"], str) and isinstance(r["version_id"], str) for r in actors):
             return None
         location = state.get("location_id")
         return {"status": "recorded", "actors": actors, "location_id": location if isinstance(location, str) else None}
-    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+    except (KeyError, TypeError):
         return None
 
 def presentation(mapper, campaign, identity):

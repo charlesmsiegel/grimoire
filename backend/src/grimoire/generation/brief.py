@@ -516,6 +516,13 @@ def _screened(label: str, hidden: tuple[SecretFact, ...], exposed: Sequence[str]
     return SOMEONE if leaks(label, hidden, exposed) is not None else label
 
 
+def tracker_field_line(brief: NpcBrief, subject: str, label: str, value: str) -> str | None:
+    """Render a qualified Tracker value using the same secret boundary as ordinary actor context."""
+    name = _screened(_one_line(subject), brief.hidden, brief.exposed)
+    line = f"{name} / {label}: {value}"
+    return None if leaks(line, brief.hidden, brief.exposed) is not None else line
+
+
 def _label(line: HeardLine, names: Mapping[InstanceRef, str], hidden: tuple[SecretFact, ...],
            exposed: Sequence[str]) -> str:
     """Who spoke, as this listener labels them; "Someone" when the label would state a hidden secret."""

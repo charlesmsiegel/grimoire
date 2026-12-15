@@ -33,7 +33,7 @@ def _json(data, *, array=False):
     return parse_segments(chain((b'{"rolls":',), chunks, (b"}",)))["rolls"] if array else parse_segments(chunks)
 
 
-def knowledge_parts(data, source, original, accepted):
+def accepted_parts(data, source, original, accepted):
     """Read selected parts from the exact response file already qualified against this Replay prefix."""
     from grimoire.scene_responses.evidence import source_part
 
@@ -49,7 +49,7 @@ def knowledge_parts(data, source, original, accepted):
         row = {"response_id": rid, "post_id": post.post_id, "response_part": post.response.get("response_part")}
         part = source_part({rid: {"record": record, "active": record.get("active_variant")}}, row, source.sha256)
         if part is not None:
-            parts[post.index] = part, record.get("actor_ref"), post.content
+            parts[post.index] = part, record, post.content
     return parts
 
 

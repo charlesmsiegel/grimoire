@@ -196,7 +196,8 @@ def _report_of(fields: Mapping) -> dict:
     report: dict = {"run": fields.get("run")}
     for key in ("source_fingerprint", "source_origin", "scope_history", "source_components", "reviewed_scope",
                 "reference_evidence", "scene_identities", "scene_mechanics", "group_activation",
-                "replay_scope_attestations"):
+                "replay_scope_attestations",
+                "tracker_play_heads", "tracker_play_layers"):
         if key in fields:
             report[key] = thaw(fields[key])
     selection = fields.get("selection", {})
@@ -308,8 +309,9 @@ class ImportPlan:
     instruction_mapping: list[dict] = field(default_factory=list)
     knowledge_sources: list[dict] = field(default_factory=list)
     relationship_heads: dict[str, tuple[str, str | None]] = field(default_factory=dict)
-    tracker_heads: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+    tracker_heads: dict[str, tuple[str | None, str, dict[str, str | None]]] = field(default_factory=dict)
     tracker_layers: list[dict] = field(default_factory=list)
+    tracker_play_layers: dict[str, dict] = field(default_factory=dict)
     tracker_source_guard: Callable[[], object] | None = None
     tracker_originals: list[dict] = field(default_factory=list)
     visibility_only: set[ChatRef] = field(default_factory=set)
@@ -322,6 +324,8 @@ class ImportPlan:
     replay_candidates: list[dict] = field(default_factory=list)
     replay_bound: set[str] = field(default_factory=set)
     replay_scope_attestations: dict[str, str] = field(default_factory=dict)
+    tracker_prior_witnesses: dict[ChatRef, dict[str, str]] = field(default_factory=dict)
+    tracker_field_witnesses: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     chronicle_admission_etags: dict[str, str] = field(default_factory=dict)
     chronicle_mapping: list[dict] = field(default_factory=list)
     quick_reply_heads: set[str] = field(default_factory=set)
@@ -474,7 +478,6 @@ class ImportPlan:
             publish_journal(self, mapper, campaign)
             publish_relationships(self, mapper, campaign)
             publish_facts(self, mapper, campaign)
-            publish_tracker_history(self, mapper, campaign)
             publish_events(self, mapper, campaign)
             publish_commitments(self, mapper, campaign)
             publish_replay(self, mapper, campaign)
@@ -482,6 +485,8 @@ class ImportPlan:
             raise ImportRefused("The selected replay did not qualify for an assignment.", "stale_replay_binding")
 
         publish_tracker_layers(self, mapper, admitted)
+        for campaign, _ in admitted.values():
+            publish_tracker_history(self, mapper, campaign)
         stage_sources = self.plan_stages(mapper, admitted, cast)
         self.extend_sources({**cast, **stage_sources})
 
@@ -1508,6 +1513,22 @@ class ImportPlan:
                             or identities != self.receipts.report.get("scene_identities", {}))
         old_tracker_rows = {render(row) for row in self.receipts.mapping.get("tracker_layers", ())}
         coverage_changed |= any(render(row) not in old_tracker_rows for row in self.tracker_layers)
+        old_tracker_heads = self.receipts.report.get("tracker_play_heads", {})
+        tracker_play_heads = dict(old_tracker_heads)
+        if self.tracker_history_mapping:
+            from .tracker_history_records import address
+
+            for row in self.tracker_history_mapping:
+                tracker = address(self.archive_id, row["scope"], row["lifetime"])
+                tracker_play_heads[tracker.source] = row["ref"] if row["chat"] is not None else None
+        if tracker_play_heads:
+            self._review["tracker_play_heads"] = tracker_play_heads
+        coverage_changed |= tracker_play_heads != old_tracker_heads
+        old_play_layers = self.receipts.report.get("tracker_play_layers", {})
+        play_layers = {**old_play_layers, **self.tracker_play_layers}
+        if play_layers:
+            self._review["tracker_play_layers"] = play_layers
+        coverage_changed |= play_layers != old_play_layers
         from .file_coverage import review_files
         prior_files = self.receipts.report.get("file_coverage", {})
         reviewed_files = review_files(manifest, self.selection, self._review["mapping"],
@@ -1754,6 +1775,23 @@ class ImportPlan:
                     current = store.read_exact(path)
                     if (etag(current) if current is not None else None) != expected or held(store, path, required):
                         raise StaleWrite([(path, "Tracker history approval changed or has a held revision")])
+            if self.tracker_prior_witnesses:
+                from .tracker_history_view import prior_play_witnesses
+
+                for chat, expected in self.tracker_prior_witnesses.items():
+                    known = prior_play_witnesses(store, self.owner, chat, expected)
+                    if any(known.get(key) is None or known[key][0] != pin for key, pin in expected.items()):
+                        raise StaleWrite([(str(chat), "Earlier Tracker play evidence changed since the plan")])
+            if self.tracker_field_witnesses:
+                from .tracker_history_view import _UNAVAILABLE, registered_play_fields
+
+                for (scope, lifetime), expected in self.tracker_field_witnesses.items():
+                    try:
+                        known = registered_play_fields(store, self.owner, self.archive_id, scope, lifetime, expected)
+                    except _UNAVAILABLE:
+                        known = {}
+                    if any(known.get(key) is None or known[key][0] != pin for key, pin in expected.items()):
+                        raise StaleWrite([(scope, "Earlier Tracker field evidence changed since the plan")])
             if self.chronicle_heads:
                 from .chronicle_view import held
 
@@ -1825,10 +1863,15 @@ class ImportPlan:
             if self.tracker_heads:
                 from .tracker_layer_records import held as tracker_held
 
-                for path, (expected, destination) in self.tracker_heads.items():
+                for path, (expected, destination, previous) in self.tracker_heads.items():
                     current = store.read_exact(path)
-                    if tracker_held(store, path, (destination,)) or (etag(current) if current is not None else None) != expected:
+                    if (tracker_held(store, path, (destination, *previous))
+                            or (etag(current) if current is not None else None) != expected):
                         raise StaleWrite([(path, "reviewed tracker layers changed since the plan")])
+                    for dependency, revision in previous.items():
+                        checked = store.read_exact(dependency)
+                        if (etag(checked) if checked is not None else None) != revision:
+                            raise StaleWrite([(dependency, "a Tracker field incarnation changed after review")])
             for source, keys in self.direction_absences.items():
                 if keys.intersection(store.source_entities(source)):
                     raise StaleWrite([(source, "a historical direction changed since the plan")])
@@ -1913,7 +1956,9 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
                   source_origin=None, guard=None, scope_evidence=None, expected_receipts=None, instruction_origin=None,
                   reviewed_visits=None):
     phase("Mapping verified V1 records")
-    mapper = map_verified(manifest, chosen, read, owner)
+    from .tracker_history_view import prior_play_witnesses
+
+    mapper = map_verified(manifest, chosen, read, owner, prior_tracker=partial(prior_play_witnesses, store, owner))
     desired = mapper.out
     from ._instruction_closure import extend
     extend(desired, manifest, read, *(instruction_origin or (None, None)))
@@ -1933,6 +1978,10 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
                                 "reconciliation_required")
         plan = ImportPlan(store, handle, owner, at, archive, manifest["source_fingerprint"], chosen, desired,
                           receipts, reviewed_scope, source_origin, guard, scope_evidence or {})
+        for trackers in mapper.tracker_history_inputs.values():
+            for tracker in trackers:
+                if tracker.prior_play:
+                    plan.tracker_prior_witnesses[tracker.scene.ref] = tracker.prior_play
         plan.source_components = thaw(receipts.report.get("source_components", {}))
         library = ImageLibrary(store, handle, owner=owner)
         plan.select_collection_images(library)

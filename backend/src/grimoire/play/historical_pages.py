@@ -154,11 +154,11 @@ def _apply_knowledge(store, stored, history, audience, ledger, candidates, pages
         named = _named_actors(store, stored, history, chat_snapshot, receipt) if unique_scene else {}
         replay_parts = {}
         if replay is not None and replay.response_file is not None:
-            from grimoire.import_v1._replay_response_proof import knowledge_parts
+            from grimoire.import_v1._replay_response_proof import accepted_parts
             from grimoire.scene_material import read_file
 
-            replay_parts = knowledge_parts(read_file(store, replay.response_file, stored.owner),
-                                           history.source, originals, replay.accepted)
+            replay_parts = accepted_parts(read_file(store, replay.response_file, stored.owner),
+                                          history.source, originals, replay.accepted)
     except (OriginalUnavailable, StoreError, ValueError, KeyError, TypeError, OSError):
         return [replace(page, witnesses=(frozenset(),) * len(page.posts)) for page in pages]
     original_counts = Counter(denial_address(post) for post in originals)
@@ -166,10 +166,11 @@ def _apply_knowledge(store, stored, history, audience, ledger, candidates, pages
     authors = frozenset(refs.values())
     for post_id, (ordinal, pid, rid, part, verified, author, raw) in candidates.items():
         if ordinal in replay_parts:
-            witness, source_author, source_text = replay_parts[ordinal]
+            witness, response, source_text = replay_parts[ordinal]
             if witness["post_id"] == pid:
                 rid, part = witness["response_id"], witness["response_part"]
                 verified, raw = witness, source_text
+                source_author = response.get("actor_ref")
                 author = source_author if source_author in authors else None
         old = originals[ordinal] if type(ordinal) is int and 0 <= ordinal < len(originals) else None
         unkeyed = old is not None and bool(old.response.get("legacy_unkeyed"))

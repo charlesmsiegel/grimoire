@@ -212,7 +212,7 @@ class ReviewApi:
 
     def __init__(self, store: LibraryStore, authority, *, owner: str,  # type: ignore[no-untyped-def]
                  clock: Callable[[], str] = _utc_now, new_id: Callable[[str], str] | None = None,
-                 environ: Mapping[str, str] | None = None, home=None, handle=None,
+                 environ: Mapping[str, str] | None = None, home=None, handle=None, scene_runner=None,
                  actor_entries: Callable[[ChatRef], frozenset[str]] | None = None) -> None:
         self.store = store
         self.authority = authority
@@ -223,6 +223,7 @@ class ReviewApi:
         self._new_id = new_id or (lambda prefix: f"{prefix}-{uuid.uuid4().hex[:16]}")
         self._environ = environ
         self._home = home
+        self._scene_runner = scene_runner
         self._actor_entries = actor_entries
         self.proposals = Proposals(new_id=lambda: self._new_id("p"))
         self.scans = _Held(MAX_HELD)
@@ -789,6 +790,14 @@ class ReviewApi:
                 "mapping": {key: len(rows) for key, rows in receipts.mapping.items()},
                 "report": _receipt_report_view(receipts.report) if receipts.run else None}
 
+    def _tracker_context(self, chat, selected):
+        from grimoire.import_v1.tracker_play_context import has_current_actor_context
+        from grimoire.play.runner import SceneRunner
+
+        if self._scene_runner is None:
+            self._scene_runner = SceneRunner(self.store, self.authority, self.handle, owner=self.owner)
+        return has_current_actor_context(self._scene_runner, self.owner, chat, selected)
+
     def _v1_file_coverage(self, args: Mapping[str, object]) -> dict:
         from grimoire.import_v1._plan import receipt_source
         from grimoire.import_v1.file_coverage import evidence_page, receipt_page
@@ -816,7 +825,8 @@ class ReviewApi:
                 if run is not None and receipt.run != run:
                     raise ReviewRefused("changed", "The import report changed. Open the first page again.")
                 page = receipt_page(self.store, receipt.report.get("file_coverage", {}), archive,
-                                    self.owner, path=path, offset=offset, actor_entries=self._actor_entries)
+                                    self.owner, path=path, offset=offset, tracker_context=self._tracker_context,
+                                    actor_entries=self._actor_entries)
         except ReviewRefused:
             raise
         except V1Refused as error:

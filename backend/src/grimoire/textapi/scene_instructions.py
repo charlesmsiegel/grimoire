@@ -184,7 +184,7 @@ def generate_offscreen(api, args):
             raise ApiRefused("invalid_field", "Select a participating actor or the director.") from error
         if actor not in scene.on_stage or scene.controller(actor) != DIRECTOR:
             raise ApiRefused("offscreen_actor_unavailable", "Choose a present director-controlled actor.")
-        api.runner.generate(chat, api.owner_handle, speakers=(actor,))
+        api.runner.generate(chat, api.owner_handle, speakers=(actor,), _offscreen=True)
     return api._scene(chat)
 
 

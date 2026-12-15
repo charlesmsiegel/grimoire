@@ -16,7 +16,8 @@ from ._receipts import archived_receipts
 from .chronicle_records import revision
 from .chronicle_view import _scope
 from .tracker_history_records import (
-    EDITION, MARKER, ROW_PAGE, SNAPSHOT, address, evidence_digest, head_path, held, record_path, snapshot_address,
+    EDITION, MARKER, PLAY_WITNESS, ROW_PAGE, SNAPSHOT, address, evidence_digest, head_path, held, play_witness_address,
+    record_path, snapshot_address,
 )
 
 
@@ -202,6 +203,132 @@ def _edition_from_approvals(store, owner, identity, approvals, lifetime, selecte
     raise OriginalUnavailable("The Tracker edition has no independently readable approval.")
 
 
+def _witness_body(store, owner, episode, play, source):
+    saved = _physical(store, owner, play, PLAY_WITNESS)
+    if (play.unpinned() != play_witness_address(source, saved)
+            or any(saved.get(name) != episode[name] for name in ("archive", "scope", "lifetime", "campaign"))):
+        raise OriginalUnavailable("The Tracker play witness has a different origin.")
+    return saved
+
+
+def _checkpoint_lineage(store, owner, episode, source, pin, saved, checked):
+    current = {}
+    try:
+        while pin not in checked:
+            if pin in current:
+                raise OriginalUnavailable("The Tracker checkpoint dependencies are circular.")
+            evidence = saved["evidence"]
+            current[pin] = {"key": saved["key"], "fingerprint": evidence["fingerprint"]}
+            root = evidence.get("checkpoint_witness")
+            if root is not None:
+                historical = _witness_body(store, owner, episode, SourceRef.parse(root), source)["evidence"]
+                if historical.get("checkpoint_witness") is not None or any(
+                        evidence[name] != historical[name]
+                        for name in ("proof", "fingerprint", "actors", "present", "checkpoint")):
+                    raise OriginalUnavailable("The Tracker checkpoint has different historical evidence.")
+            parent = evidence.get("checkpoint_parent")
+            if parent is None:
+                break
+            pin = SourceRef.parse(parent)
+            if pin in checked:
+                predecessor = checked[pin]
+            else:
+                saved = _witness_body(store, owner, episode, pin, source)
+                predecessor = {"key": saved["key"], "fingerprint": saved["evidence"]["fingerprint"]}
+            if evidence["proof"]["predecessor"] != predecessor:
+                raise OriginalUnavailable("The Tracker checkpoint has a different predecessor.")
+        if pin in checked and checked[pin] is None:
+            raise OriginalUnavailable("The Tracker checkpoint dependency is unavailable.")
+    except _UNAVAILABLE:
+        checked.update(dict.fromkeys(current))
+        raise
+    checked.update(current)
+
+
+def _play_body(store, owner, edition, episode, item, key, *, checkpoints=None):
+    snapshot = SourceRef.parse(item["snapshot"])
+    play = SourceRef.parse(item["play_witness"])
+    saved = _witness_body(store, owner, episode, play, edition.source)
+    if saved.get("key") != key or saved.get("snapshot") != str(snapshot) or snapshot.source != edition.source:
+        raise OriginalUnavailable("The Tracker play witness describes a different snapshot.")
+    evidence = saved["evidence"]
+    _checkpoint_lineage(store, owner, episode, edition.source, play, saved, {} if checkpoints is None else checkpoints)
+    if "field_witness" in evidence:
+        earlier = _witness_body(store, owner, episode, SourceRef.parse(evidence["field_witness"]), edition.source)
+        if earlier["key"] != key or earlier["evidence"].get("field_witness") is not None:
+            raise OriginalUnavailable("The Tracker field witness belongs to a different snapshot.")
+        old_fields = {entry["key"]: entry for entry in earlier["evidence"]["fields"]}
+        if any(old_fields.get(entry["key"]) != entry for entry in evidence["fields"] if entry["origin"] != "builtins"):
+            raise OriginalUnavailable("The Tracker fields have different historical identities.")
+    body = _physical(store, owner, snapshot, SNAPSHOT)
+    if (snapshot.unpinned() != snapshot_address(edition.source, body) or body["key"] != key
+            or any(body.get(name) != episode[name] for name in ("archive", "scope", "lifetime", "campaign"))):
+        raise OriginalUnavailable("The Tracker snapshot has a different origin.")
+    return evidence, body["snapshot"]["snapshot"], play
+
+
+def prior_play_witnesses(store, owner, chat, keys):
+    """Open earlier witnesses once per scene and verify their shared ancestry in one read pass."""
+    try:
+        with store.read_pass():
+            identity, _, approvals, held_receipt = _evidence(store, owner, chat.scope, chat)
+            if held_receipt:
+                return {}
+            history, _ = find_history(store, chat)
+            episode, edition = _read_edition(store, owner, identity, approvals, history.source.scene_id, None)
+            if episode["missing_rows"] or episode["removed"]:
+                return {}
+            found, checkpoints = {}, {}
+            for key in keys:
+                row = episode["rows"].get(key)
+                if row is None or not row.get("play_witness"):
+                    continue
+                try:
+                    evidence, _, pin = _play_body(store, owner, edition, episode, row, key, checkpoints=checkpoints)
+                except _UNAVAILABLE:
+                    continue
+                found[key] = (str(pin), evidence)
+            return found
+    except _UNAVAILABLE:
+        return {}
+
+
+def registered_play_fields(store, owner, archive, scope, lifetime, keys):
+    """Read each snapshot's first separately approved field identities."""
+    receipt, is_current = next(archived_receipts(store, archive, owner), (None, False))
+    coordinate = address(archive, scope, lifetime)
+    campaign = _scope(store, owner, ScopeRef.parse(scope))
+    if not is_current or campaign is None or campaign[0] != archive:
+        raise OriginalUnavailable("The original Tracker field approval is unavailable.")
+    identity = {"archive": archive, "scope": scope, "campaign": campaign[1]}
+    approvals = [row for row in receipt["mapping"].get("tracker_history", ())
+                 if row.get("scope") == scope and row.get("lifetime") == lifetime]
+    if any(not _valid_approval(row) for row in approvals):
+        raise OriginalUnavailable("The Tracker field approval is malformed.")
+    approvals = [row for row in approvals if row["ref"] is not None]
+    result, checkpoints = {}, {}
+    for approval in approvals:
+        admitted = {entry["key"] for entry in approval["inputs"].values() if entry.get("play")}
+        needed = admitted.intersection(keys) - result.keys()
+        if not needed:
+            continue
+        result.update(dict.fromkeys(needed))
+        try:
+            episode, edition = _read_edition(store, owner, identity, approvals, lifetime, approval["ref"])
+        except _UNAVAILABLE:
+            continue
+        if edition.unpinned() != coordinate:
+            continue
+        for key in needed:
+            try:
+                evidence, _, pin = _play_body(store, owner, edition, episode, episode["rows"][key], key,
+                                               checkpoints=checkpoints)
+            except _UNAVAILABLE:
+                continue
+            result[key] = str(pin), evidence["fields"]
+    return result
+
+
 def _history_order(item):
     key, row = item
     binding = row["binding"]
@@ -241,7 +368,8 @@ def list_history(store, owner, scope, chat, lifetime=None, selected=None, *, pag
         return {**view, "edition": str(pin), "index": body["index"], "pages": count,
                 "status": "unavailable" if body["directory"] == "unavailable" else "removed" if body["removed"] else
                 "partial" if body["missing_rows"] else "available", "missing_rows": body["missing_rows"],
-                "rows": [{"key": key, **{field: value for field, value in item.items() if field != "snapshot"}}
+                "rows": [{"key": key, **{field: value for field, value in item.items()
+                                         if field not in ("snapshot", "play_witness")}}
                          for key, item in window]}
 
 
@@ -258,7 +386,7 @@ def detail(store, owner, scope, chat, lifetime, selected, key):
         item = body["rows"].get(key)
         if item is None:
             raise OriginalUnavailable("This Tracker key is outside the approved edition.")
-        result = {**item, "key": key, "body": None}
+        result = {**{field: value for field, value in item.items() if field != "play_witness"}, "key": key, "body": None}
         if item["snapshot"] is not None:
             snapshot = SourceRef.parse(item["snapshot"])
             if (not snapshot.pinned or snapshot.source != pin.source or snapshot.kind != "snapshot"):
@@ -288,7 +416,7 @@ def original(store, owner, scope, chat, lifetime, path, digest, page):
         return data, pages, source.size
 
 
-def coverage(store, owner, archive, path, digest, use):
+def coverage(store, owner, archive, path, digest, use, *, tracker_context=None):
     scope = ScopeRef.parse(use["scope"])
     chat = ChatRef.parse(use["tracker_chat"]) if use["tracker_chat"] is not None else None
     lifetime = use["lifetime"]
@@ -304,6 +432,21 @@ def coverage(store, owner, archive, path, digest, use):
         if entry is None or entry["sha256"] != digest or not entry["native"]:
             raise OriginalUnavailable("The Tracker edition describes a different file.")
         key = entry["key"]
+        if use["operation"] == "use_tracker_history_in_play":
+            from .tracker_play_context import _selected_witness
+
+            if chat is not None and entry.get("play") and tracker_context is not None:
+                try:
+                    selected = _selected_witness(store, owner, chat)
+                    if selected is not None:
+                        _, witness, _, _, _, basis = selected
+                        if basis[0] == use["ref"] and key in (None, witness["proof"]["key"]):
+                            if tracker_context(chat, selected):
+                                return {"status": "supported", "reason": "tracker_actor_context_verified"}
+                            return {"status": "pending", "reason": "tracker_no_drawable_actor_values"}
+                except _UNAVAILABLE:
+                    pass
+            return {"status": "pending", "reason": "tracker_current_play_proof_unavailable"}
         if key is not None and detail(store, owner, scope, chat, lifetime, use["ref"], key)["body"] is None:
             raise OriginalUnavailable("The typed Tracker values are unavailable.")
         if key is None and (body["missing_rows"] or any(row["index"] and row["index"].get("omitted") for row in body["rows"].values())):
