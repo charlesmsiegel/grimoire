@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import InitVar, dataclass, field, replace
+from typing import TypeVar
 
 from grimoire.context import ContextError, ContextPack, LorePack, knowledge_digest, selection_basis
 from grimoire.core.authority import DIRECTOR
@@ -68,6 +69,21 @@ _EARLIER = {"believed": "Earlier, you believed", "suspected": "Earlier, you susp
 
 def _one_line(text: str) -> str:
     return _SPACE.sub(" ", text).strip()
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewedHistoricalGrant:
+    entry: str
+    state: str
+    text: str
+    required: tuple[tuple[tuple[str, str], str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewedHistoricalPost:
+    coordinate: tuple[str, str]
+    options: tuple[ReviewedHistoricalGrant, ...]
+    withheld: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +213,7 @@ class NpcBrief:
     guidance: SpeakerGuidance | None = None
     _seal: InitVar[object] = None
     standing: Instructions | None = None
+    reviewed_entry_ids: tuple[str, ...] = ()
 
     __hash__ = None  # type: ignore[assignment]  # holds a ResolvedVoice
 
@@ -300,17 +317,20 @@ def _knowledge_items(knowledge: ActorKnowledge, names: Mapping[InstanceRef, str]
     return sorted(items)
 
 
-def _newest_within(texts: list[str], budget: int) -> list[str]:
+_BriefItem = TypeVar("_BriefItem")
+
+
+def _newest_within(items: list[_BriefItem], budget: int, *, text: Callable[[_BriefItem], str] = str) -> list[_BriefItem]:
     """The newest whole items that fit ``budget``, shown oldest first; an item too big alone is skipped."""
-    kept: list[str] = []
+    kept = []
     used = 0
-    for text in reversed(texts):
-        cost = len(text) + 3  # "- " and a newline
+    for item in reversed(items):
+        cost = len(text(item)) + 3  # "- " and a newline
         if cost > budget:
             continue
         if used + cost > budget:
             break
-        kept.append(text)
+        kept.append(item)
         used += cost
     return kept[::-1]
 
@@ -502,6 +522,32 @@ def _label(line: HeardLine, names: Mapping[InstanceRef, str], hidden: tuple[Secr
     return _screened(_label_text(line.actor, line.speaker, names) or _one_line(line.speaker), hidden, exposed)
 
 
+def reviewed_grants(posts, hidden=(), exposed=()):
+    """Resolve typed alternatives after whole-statement privacy screening."""
+    required = {grant.entry: grant.required for post in posts for grant in post.options}
+    rejected = {entry for entry, members in required.items() if any(leaks(text, hidden, exposed) for _, text in members)}
+    # A rejected grant can leave an explicit denial as the surviving decision for a sibling. Apply
+    # those denials to other atomic grants too, until every surviving grant has eligible members.
+    while True:
+        denied = {post.coordinate for post in posts if post.withheld and all(grant.entry in rejected for grant in post.options)}
+        unavailable = {entry for entry, members in required.items() if any(key in denied for key, _ in members)}
+        if unavailable <= rejected:
+            break
+        rejected.update(unavailable)
+    for post in posts:
+        grant = next((option for option in post.options if option.entry not in rejected), None)
+        if grant is not None:
+            yield grant
+
+
+def _reviewed_quotes(posts, hidden, exposed):
+    labels = {"knows": "Known from a reviewed V1 post", "suspects": "Suspected from a reviewed V1 post"}
+    reviewed = {}
+    for grant in reviewed_grants(posts, hidden, exposed):
+        reviewed.setdefault(grant.entry, []).append(labels[grant.state] + ": " + _one_line(grant.text))
+    return [(entry, "\n".join(lines)) for entry, lines in reviewed.items()]
+
+
 def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLine] = (),
               secrets: Iterable[SecretFact], sections: Iterable[tuple[str, str]] = (),
               names: Mapping[InstanceRef, str] | None = None, knowledge_chars: int = KNOWLEDGE_CHARS,
@@ -509,7 +555,8 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
               context: ContextPack | None = None, snapshot: EffectiveSnapshot | None = None,
               intention: Choice | None = None, guidance: SpeakerGuidance | None = None,
               standing: Instructions | None = None, carried_state: str = "",
-              carried_state_source: str = "") -> NpcBrief:
+              carried_state_source: str = "",
+              reviewed_history: Iterable[ReviewedHistoricalPost] = ()) -> NpcBrief:
     """Build one NPC's sealed brief from its own view; ``secrets`` has no default on purpose.
 
     ``view`` must carry the actor's own ``ActorKnowledge`` (``no_knowledge``/``foreign_knowledge``
@@ -610,6 +657,9 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
         parts.append(_listed("What you know, oldest first:" if context is None else "What you know:", shown))
     elif not rendered:
         parts.append("You know nothing yet beyond what you hear now.")
+    approved_quotes = _newest_within(_reviewed_quotes(tuple(reviewed_history), hidden, own), knowledge_chars,
+                                     text=lambda pair: pair[1])
+    parts.extend(text for _, text in approved_quotes)
     base = list(parts)
     parts.extend(_listed(heading, texts) for heading, texts in aims)
     decision_system = None
@@ -631,7 +681,8 @@ def npc_brief(view: ActorView, voice: ResolvedVoice, *, heard: Iterable[HeardLin
     cast = frozenset(ref.instance_id for ref in intention.scene) if intention is not None else None
     return NpcBrief(actor, name, voice, fragment, "\n\n".join(parts), heard, hidden,
                     own + (name,) + tuple(line.text for line in heard), tuple(names.items()), cast, intention,
-                    own + (name,), decision_system, guidance, _SEAL, standing)
+                    own + (name,), decision_system, guidance, _SEAL, standing,
+                    reviewed_entry_ids=tuple(entry for entry, _ in approved_quotes))
 
 
 def _check_lore(lore: object, campaign_id: str, snapshot: object) -> None:

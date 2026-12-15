@@ -10,11 +10,11 @@ from dataclasses import replace
 
 from grimoire.core.identity import ChatRef, LegacyId, SourceRef
 from grimoire.recovered_history import HistorySource
-from grimoire.store import InvalidEnvelope, LibraryStore, RecordEnvelope, StoredDefinition
-from grimoire.store.envelope import record_document
+from grimoire.store import InvalidEnvelope, LibraryStore, RecordEnvelope, SourceManifest, StoredDefinition
+from grimoire.store.envelope import record_document, source_document
 from grimoire.store.jsonfmt import DocumentTooLarge, MAX_FILE_BYTES, etag, is_etag, parse_segments, render, thaw
 from grimoire.store.layout import address_parts, manifest_parts
-from grimoire.store.replica import definition_payload_pins
+from grimoire.store.replica import definition_payload_pins, parse_exact
 
 from ._map import MARKER, ImportRefused
 
@@ -247,7 +247,7 @@ def read_receipt_payload(store: LibraryStore, ref: SourceRef) -> dict:
         return thaw(head if ref.revision == receipts.head else receipts.read(ref.revision)[1])
 
 
-def reviewed_head(store, archive, owner):
+def reviewed_head(store, archive, owner, *, owner_custody=False):
     """Return the cumulative approval and the exact files on which that read depends."""
     from grimoire.peersync.pairing import pairing_ended
     from grimoire.sync.turns import open_conflicts
@@ -264,8 +264,23 @@ def reviewed_head(store, archive, owner):
         if head.envelope.extra.get("schema") == INDEX_SCHEMA:
             for page in head.envelope.payload["pages"]:
                 proof["/".join(address_parts(SourceRef.parse(page["ref"])))] = page["etag"]
+
+        def equivalent_title(path, raw):
+            if path != anchor:
+                return False
+            try:
+                kept = parse_exact(manifest_parts(source_name), raw)
+            except InvalidEnvelope:
+                return False
+            if not isinstance(kept, SourceManifest):
+                return False
+            kept_without_title = source_document(replace(kept, title=None), None)
+            live_without_title = source_document(replace(source.manifest, title=None), None)
+            return render(kept_without_title) == render(live_without_title)
+
         conflicts, complete = open_conflicts(store, anchor, (anchor,), additional_paths=proof, require_kept=True,
-                                             ended=lambda peer: pairing_ended(store, peer))
+                                             ended=lambda peer: pairing_ended(store, peer),
+                                             accept_kept=equivalent_title if owner_custody else None)
         if conflicts or not complete:
             raise unavailable()
         return fields, tuple(proof.items())
@@ -275,7 +290,6 @@ def archived_receipts(store, archive, owner):
     """Yield independently readable approvals for historical custody, newest first."""
     from grimoire.peersync.pairing import pairing_ended
     from grimoire.store import StoreError
-    from grimoire.store.replica import parse_exact
     from grimoire.sync.turns import open_conflicts
 
     source = f"import:{archive}"

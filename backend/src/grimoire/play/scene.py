@@ -18,7 +18,7 @@ from grimoire.core import DIRECTOR
 from grimoire.core.authority import ControlAssignment, PlayerContribution
 from grimoire.core.identity import ChatRef, InstanceRef, SourceRef
 from grimoire.party import PartyRefused, SceneCast, stage
-from grimoire.scene import ImportedHistory, SceneLine, SceneRefused, Take, TurnRecord
+from grimoire.scene import MAX_TAKES, ImportedHistory, SceneLine, SceneRefused, Take, TurnRecord
 from grimoire.scenestore import ChatTurns, StoredTurn
 from grimoire.security import is_human
 from grimoire.staging import Stage, StagingRefused, hears, sees, where
@@ -237,6 +237,14 @@ def _stage_ok(scene: Scene) -> None:
         if code == "stage":
             raise _refuse(_STAGE_REFUSALS.get(detail, "stage_mismatch"),
                           f"this chat's stage cannot be used ({detail}); stage the scene again")
+
+
+def next_take_number(record: TurnRecord | None) -> int:
+    """The next ordinary take's number, or the existing refusal for a full turn."""
+    number = 1 if record is None else len(record.takes) + 1
+    if number > MAX_TAKES:
+        raise _refuse("too_many_takes", f"a turn holds at most {MAX_TAKES} takes")
+    return number
 
 
 def check_ready(scene: Scene) -> None:

@@ -30,7 +30,7 @@ from grimoire.chats import ChatCodecError
 from grimoire.context import Budget
 from grimoire.contextstore import actor_context, chat_lore
 from grimoire.decisionstore import DecisionLibrary
-from grimoire.decisions import DecisionError, record_decision, replay
+from grimoire.decisions import DecisionError, DecisionRecord, record_decision, replay
 from grimoire.effectstore import EffectRecovery, TurnEffectsLibrary
 from grimoire.core import DIRECTOR, snapshot_actor_view
 from grimoire.core.authority import (
@@ -42,7 +42,7 @@ from grimoire.core.inference import InferencePolicy, InferenceStage, TurnUsageLe
 from grimoire.core.perspective import actor_knowledge
 from grimoire.effective import chat_snapshot
 from grimoire.evidencestore import EvidenceLibrary
-from grimoire.generation import GenerationError, director_brief, npc_brief, plan_generation_turn, unrecognised
+from grimoire.generation import GenerationError, NpcBrief, director_brief, npc_brief, plan_generation_turn, unrecognised
 from grimoire.generation.brief import director_messages
 from grimoire.generation.portrayal import PortrayalPolicy
 from grimoire.goals import Agenda, Choice, GoalError, check_agenda, choose, explain
@@ -74,7 +74,7 @@ from grimoire.play.scene import (
     DEFAULT_BUDGET, NOW, WRITE_RETRIES, Scene, _assigned, _Context, _declined, _find_line, _first_text,
     _follows, _has_imported, _human_of, _latest, _macros, _mark, _no_clock, _no_id, _payload,
     _perceived, _readable, _refuse, _room, _scenario_text, _stage, _stage_ok, _Stale, _table_audience,
-    _table_known, check_ready,
+    _table_known, check_ready, next_take_number,
 )
 from grimoire.play.stages import StageSource, stage_key, succession
 from grimoire.play.together import UNREAD_HINTS, Contribution, post_together, read_post, seat_player
@@ -84,7 +84,7 @@ from grimoire.prompthistory import (
 from grimoire.providers.meter import TurnMeter
 from grimoire.providers.request import freeze_messages
 from grimoire.runtime import GenerationRuntime, LabelRuntime, RunFence
-from grimoire.runtime.runtime import observe_npc_prompts
+from grimoire.runtime.runtime import observe_npc_prompts, use_reviewed_knowledge_guard
 from grimoire.providers.transport import RequestNotSent
 from grimoire.narration_review import ExtractionRuntime
 from . import continuity, steering
@@ -98,7 +98,7 @@ from grimoire.scene.review import MAX_REVIEW_BYTES
 from grimoire.scenestore import MAX_TURN_BYTES, SceneLibrary, StoredTurn
 from grimoire.security import is_human
 from grimoire.staging import Stage, StagingRefused, check_cast
-from grimoire.store import LibraryStore, LibraryView, RecordNotFound
+from grimoire.store import LibraryStore, LibraryView, RecordNotFound, StoreError
 from grimoire.store.errors import LedgerBroken, LedgerInvalid
 from grimoire.tracing import Trace
 from grimoire.voice import ResolvedVoice, VoiceCatalog
@@ -244,11 +244,41 @@ class SceneRunner:
                                      recorded=entry.record if entry is not None else None)
         return context_view(built["brief"], built["pack"], actor, label="Current generation context")
 
-    def _inspectable(self, chat: ChatRef, actor: InstanceRef):
+    def reviewed_knowledge_entries(self, chat: ChatRef) -> frozenset[str]:
+        """Read the exact imported statement IDs admitted to current ordinary NPC briefs."""
+        with self.store.read_pass():
+            context = self._context(chat)
+            scene = context.scene
+            self._ready(scene)
+            check_presented(self, chat, _table_audience(scene, self.owner), complete=_table_known(scene))
+            self._generation_cast(context)
+            check_decided(self, scene.pending)
+            if scene.imported is None:
+                return frozenset()
+            next_take_number(scene.pending)
+            self._checked_decisions(context, scene.pending, scene.records)
+            entries: set[str] = set()
+            for actor in scene.imported.reviewed_access:
+                try:
+                    brief = self._reviewed_actor_brief(context, actor)
+                except (StoreError, ValueError, OSError):
+                    continue
+                entries.update(brief.reviewed_entry_ids)
+            return frozenset(entries)
+
+    def _reviewed_actor_brief(self, context: _Context, actor: InstanceRef) -> NpcBrief:
+        scene = context.scene
+        _, voice, ledger, decision = self._inspectable(scene.chat, actor, context=context)
+        _room(scene, actor)
+        return self._actor_assembly(context, actor, voice, scene.records, ledger,
+                                    recorded=decision.record if decision is not None else None)["brief"]
+
+    def _inspectable(self, chat: ChatRef, actor: InstanceRef, *, context: _Context | None = None):
         """The checks inspection makes before assembling ``actor``'s context (112, and 085's draft preview):
         the chat, its cast and knowledge read in full, and ``actor`` a present director NPC with a voice.
         ``(context, voice, ledger, the actor's recorded decision for the pending turn or None)``."""
-        context = self._context(chat)
+        if context is None:
+            context = self._context(chat)
         _readable(context.scene)
         chosen = self._speakers(context, (actor,))  # membership and sovereignty before assembly
         if context.party_problems:
@@ -734,11 +764,7 @@ class SceneRunner:
             raise _refuse("no_runtime", "no model is configured")
         # 016, before any call is billed: a held table gets no narration
         check_presented(self, chat, _table_audience(scene, principal), complete=_table_known(scene))
-        if context.party_problems:
-            raise _refuse("party_unreadable", "who is present cannot be read in full")
-        unseated = [str(actor) for actor in scene.cast if scene.controller(actor) is None]
-        if unseated:
-            raise _refuse("unassigned_actor", f"nobody controls {unseated}; seat the chat first")
+        self._generation_cast(context)
         chosen = self._speakers(context, speakers)
         if not chosen and not director:
             raise _refuse("nothing_to_generate", "no NPC here can speak; ask for a director reply")
@@ -749,20 +775,11 @@ class SceneRunner:
         following = 1 if scene.last is None else scene.last.number + 1
         record = pending if pending is not None else TurnRecord(
             chat, following, "prompt", device=self.scenes.tag_for(scene.turns, following), follows=_follows(scene.last))
-        number = len(record.takes) + 1
-        if number > MAX_TAKES:
-            raise _refuse("too_many_takes", f"a turn holds at most {MAX_TAKES} takes")
+        number = next_take_number(record)
         plan_turn = record.plan_turn(number)
         history = scene.records if pending is None else scene.records[:-1]
         heard_turns = (*history, record)
-        existing = {} if self.decisions is None else {
-            entry.record.actor: entry.record for entry in self.decisions.decisions(record.ref)}
-        if any(actor not in self._agendas for actor in existing):
-            raise _refuse("agenda_changed", "a recorded decision no longer has its authored agenda")
-        if existing:
-            # A caller narrowing speakers cannot bypass a recorded actor's changed authority/agenda.
-            recorded_speakers = self._speakers(context, tuple(existing))
-            self._briefs(context, recorded_speakers, heard_turns, number, existing=existing)
+        existing = self._checked_decisions(context, record, heard_turns)
         deciders = [actor.instance_id for actor, _ in chosen
                     if self.decisions is not None and actor in self._agendas and actor not in existing]
         # 068: an opt-in presentation suggestion for each speaker, capped per take by the policy; none when off.
@@ -866,7 +883,8 @@ class SceneRunner:
         decision_outcomes = {}
         try:
             try:
-                with span("provider", calls=len(plan.calls)):
+                knowledge_guard = partial(self._guard_reviewed_knowledge, scene)
+                with span("provider", calls=len(plan.calls)), use_reviewed_knowledge_guard(meter, knowledge_guard):
                     if self.decisions is not None:
                         briefs, intentions = self._decide(context, record, stored, running, plan, meter,
                                                           token, assemblies, existing, decision_outcomes)
@@ -917,6 +935,47 @@ class SceneRunner:
         return self._land(chat, stored, take, token, intentions, principal, cast_revision=scene.future_revision)
 
     # -- generation helpers -----------------------------------------------------------------------
+
+    def _checked_decisions(self, context: _Context, record: TurnRecord | None,
+                           turns: Sequence[TurnRecord]) -> dict[InstanceRef, DecisionRecord]:
+        """Read and replay every saved decision on the open turn under actual actor control."""
+        if self.decisions is None or record is None:
+            return {}
+        existing = {entry.record.actor: entry.record for entry in self.decisions.decisions(record.ref)}
+        if any(actor not in self._agendas for actor in existing):
+            raise _refuse("agenda_changed", "a recorded decision no longer has its authored agenda")
+        if existing:
+            # A caller narrowing speakers cannot bypass a recorded actor's changed authority or agenda.
+            recorded_speakers = self._speakers(context, tuple(existing))
+            self._briefs(context, recorded_speakers, turns, len(record.takes) + 1, existing=existing)
+        return existing
+
+    def _generation_cast(self, context: _Context) -> None:
+        if context.party_problems:
+            raise _refuse("party_unreadable", "who is present cannot be read in full")
+        scene = context.scene
+        unseated = [str(actor) for actor in scene.cast if scene.controller(actor) is None]
+        if unseated:
+            raise _refuse("unassigned_actor", f"nobody controls {unseated}; seat the chat first")
+
+    @contextmanager
+    def _guard_reviewed_knowledge(self, frozen: Scene, prepared: NpcBrief):
+        """Recheck the actor's current brief under the lock held through the provider write."""
+        with self.store.read_pass():
+            try:
+                context = self._context(frozen.chat)
+                scene = context.scene
+                self._ready(scene)
+                self._generation_cast(context)
+                check_decided(self, scene.pending)
+                if (scene.stage, scene.cast, scene.controls) != (frozen.stage, frozen.cast, frozen.controls):
+                    raise RequestNotSent("knowledge_changed")
+                current = self._reviewed_actor_brief(context, prepared.actor)
+                if not set(prepared.reviewed_entry_ids).issubset(current.reviewed_entry_ids):
+                    raise RequestNotSent("knowledge_changed")
+            except (StoreError, ValueError, OSError) as error:
+                raise RequestNotSent("knowledge_changed") from error
+            yield
 
     def _decision_policy(self, record: TurnRecord) -> InferencePolicy:
         """Reserve decision capacity across every take of the scene turn, including crashed runs.
@@ -1010,6 +1069,8 @@ class SceneRunner:
         view = snapshot_actor_view(snap.instance(actor), snap, knowledge)
         kwargs = dict(heard=heard, secrets=self.secrets, names=scene.names, context=built.pack, snapshot=snap,
                       standing=fresh_instructions(self, scene, turns, actor))
+        if scene.imported is not None and not (ledger.quarantined or ledger.problems):
+            kwargs["reviewed_history"] = scene.imported.reviewed_access.get(actor, ())
         from grimoire.import_v1.portrayal_sidecars import speaker_sections
         kwargs["guidance"] = speaker_sections(self.store, self.handle, self.owner, scene, snap, actor, voice,
                                               render(heard), built.pack, self.portrayal_policy)
@@ -1033,9 +1094,10 @@ class SceneRunner:
                 npc_messages(brief)  # preflight the complete audible prompt before reserving provider work
             except GenerationError as error:
                 # The carried state is optional: leave it out before letting it cost the turn.
-                if error.reason != "budget_too_small" or not kwargs["carried_state"]:
+                if error.reason != "budget_too_small" or not (kwargs["carried_state"] or kwargs.get("reviewed_history")):
                     raise
                 kwargs["carried_state"] = kwargs["carried_state_source"] = ""
+                kwargs["reviewed_history"] = ()
                 brief = npc_brief(view, voice, **kwargs, intention=choice)
                 npc_messages(brief)
         return dict(brief=brief, pack=built.pack, choice=choice, view=view, voice=voice,

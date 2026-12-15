@@ -33,6 +33,26 @@ def _json(data, *, array=False):
     return parse_segments(chain((b'{"rolls":',), chunks, (b"}",)))["rolls"] if array else parse_segments(chunks)
 
 
+def knowledge_parts(data, source, original, accepted):
+    """Read selected parts from the exact response file already qualified against this Replay prefix."""
+    from grimoire.scene_responses.evidence import source_part
+
+    records = _json(data)["scenes"][source.scene_id]["responses"]
+    parts = {}
+    for post in original[:accepted]:
+        rid = post.response.get("response_id")
+        if not isinstance(rid, str) or post.excluded or post.response.get("legacy_unkeyed"):
+            continue
+        record = records.get(rid)
+        if not isinstance(record, Mapping) or record.get("id") != rid or record.get("status") != "complete":
+            continue
+        row = {"response_id": rid, "post_id": post.post_id, "response_part": post.response.get("response_part")}
+        part = source_part({rid: {"record": record, "active": record.get("active_variant")}}, row, source.sha256)
+        if part is not None:
+            parts[post.index] = part, record.get("actor_ref"), post.content
+    return parts
+
+
 def accepted_responses(scene, posts, mark, campaign, mapper, files):
     """Verify every tagged response in the visible prefix, including pre-cut history."""
     members = {}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 _V1_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -49,12 +50,12 @@ def source_part(groups, row, scene_sha256):
     if not _id(active) or group.get("blocked") or group.get("edited"):
         return None
     candidate = next((v for v in group.get("record", {}).get("variants", ())
-                      if isinstance(v,dict) and v.get("id") == active and v.get("status") == "complete"), None)
+                      if isinstance(v, Mapping) and v.get("id") == active and v.get("status") == "complete"), None)
     if candidate is None:
         return None
     parts = candidate.get("posts") or [candidate]
     part_id = row.get("response_part") or ""
-    matches = [p for p in parts if isinstance(p,dict) and p.get("post_id") == pid
+    matches = [p for p in parts if isinstance(p, Mapping) and p.get("post_id") == pid
                and (p.get("response_part") or "") == part_id]
     if len(matches) != 1:
         return None

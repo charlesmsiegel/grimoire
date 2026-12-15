@@ -212,7 +212,8 @@ class ReviewApi:
 
     def __init__(self, store: LibraryStore, authority, *, owner: str,  # type: ignore[no-untyped-def]
                  clock: Callable[[], str] = _utc_now, new_id: Callable[[str], str] | None = None,
-                 environ: Mapping[str, str] | None = None, home=None, handle=None) -> None:
+                 environ: Mapping[str, str] | None = None, home=None, handle=None,
+                 actor_entries: Callable[[ChatRef], frozenset[str]] | None = None) -> None:
         self.store = store
         self.authority = authority
         self.owner = owner
@@ -222,6 +223,7 @@ class ReviewApi:
         self._new_id = new_id or (lambda prefix: f"{prefix}-{uuid.uuid4().hex[:16]}")
         self._environ = environ
         self._home = home
+        self._actor_entries = actor_entries
         self.proposals = Proposals(new_id=lambda: self._new_id("p"))
         self.scans = _Held(MAX_HELD)
         self.catalog = Catalog(store, home=home, environ=environ, clock=clock)
@@ -814,7 +816,7 @@ class ReviewApi:
                 if run is not None and receipt.run != run:
                     raise ReviewRefused("changed", "The import report changed. Open the first page again.")
                 page = receipt_page(self.store, receipt.report.get("file_coverage", {}), archive,
-                                    self.owner, path=path, offset=offset)
+                                    self.owner, path=path, offset=offset, actor_entries=self._actor_entries)
         except ReviewRefused:
             raise
         except V1Refused as error:

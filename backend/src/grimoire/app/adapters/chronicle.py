@@ -130,7 +130,8 @@ def _v1_knowledge(ctx, args):
     _director(args, "Imported visibility statements")
     campaign = _campaign(args)
     try:
-        return {"ledger": campaign_ledger(ctx.store, ctx.owner, campaign)}
+        return {"ledger": campaign_ledger(ctx.store, ctx.owner, campaign,
+                                          actor_entries=ctx.api.runner.reviewed_knowledge_entries)}
     except (KeyError, TypeError, ValueError, OSError, StoreError, OriginalUnavailable) as error:
         raise ApiRefused("knowledge_unavailable", "The reviewed V1 visibility file is unavailable.") from error
 

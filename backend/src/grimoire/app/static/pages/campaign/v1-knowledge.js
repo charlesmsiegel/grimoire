@@ -17,11 +17,13 @@ export function knowledgePanel(ctx, campaign) {
       knowledge_actor_unverified: "The original actor could not be verified.",
       knowledge_audience_consumers_pending: "This audience or knowledge status needs its V2 reader.",
       knowledge_post_unverified: "The original post could not be uniquely verified.",
+      knowledge_post_projection_unverified: "The actor, selected post, or current prompt evidence needs review.",
       knowledge_scene_unverified: "The original scene could not be verified.",
       source_unverified: "The source is incomplete or its filename needs review.",
     };
+    const status = { pending: "Pending review", withholding: "Withholding carried", actor_context: "Available in actor context" };
     const rows = ledger.rows.map(row => el("li", {}, el("strong", {}, row.audience_name || "Everyone except the recorded author"),
-      " · " + row.status + " · " + (row.applicability === "pending" ? "Pending review" : "Withholding carried"),
+      " · " + row.status + " · " + status[row.applicability],
       el("div", { class: "g-muted" }, row.subject.kind === "scene" ? row.subject.scene
         : row.subject.scene + " / " + row.subject.posts.map(post => post.key + (post.part ? "/" + post.part : "")).join(", ")),
       reasons[row.reason] ? el("div", { class: "g-muted" }, reasons[row.reason]) : null,

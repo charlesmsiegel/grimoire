@@ -2,6 +2,7 @@
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import replace
+from hashlib import sha256
 
 from grimoire.chats.schemas import base_schema, knowledge_schema, protected_schema
 from grimoire.core.identity import ChatRef, LegacyId, ScopeRef, SourceRef
@@ -91,24 +92,32 @@ def _pending_entries(plan, campaign, ledger):
     pending = {}
     for key, row in ledger.entries.items():
         subject, audience = row["subject"], row["audience"]
+        named_grant = row["status"] in ("knows", "suspects") and audience.startswith("characters:") and subject["kind"] == "posts"
         eligible = scenes.get(subject["scene"], ())
-        if row["status"] != "unaware" or audience.startswith("groups:"):
+        if not named_grant and (row["status"] != "unaware" or audience.startswith("groups:")):
             reason = "knowledge_audience_consumers_pending"
         elif len(eligible) != 1 or eligible[0].history.status != "complete":
             reason = "knowledge_scene_unverified"
         else:
             scene, = eligible
             if scene.ref not in selectors:
+                posts = original_posts(scene.original)
                 selectors[scene.ref] = (
                     {actor.ref.replace("/", ":", 1) for actor in scene.history.appearances
-                     if actor.member and actor.availability == "available"},
-                    Counter(denial_address(post) for post in original_posts(scene.original)),
+                     if actor.availability == "available" and (actor.member or actor.role == "npc")},
+                    Counter(denial_address(post) for post in posts),
+                    {denial_address(post): sha256(post.content.encode("utf-8")).hexdigest()[:16] for post in posts
+                     if post.post_id and not post.excluded and not post.response.get("legacy_unkeyed")
+                     and not post.response.get("response_id")},
                 )
-            actors, addresses = selectors[scene.ref]
+            actors, addresses, fingerprints = selectors[scene.ref]
             if audience != "*" and audience not in actors:
                 reason = "knowledge_actor_unverified"
             elif subject["kind"] == "posts" and any(addresses[post["key"], post["part"]] != 1 for post in subject["posts"]):
                 reason = "knowledge_post_unverified"
+            elif named_grant and any(post["variant"] or fingerprints.get((post["key"], post["part"])) != post["digest"]
+                                     for post in subject["posts"]):
+                reason = "knowledge_post_projection_unverified"
             else:
                 continue
         pending[key] = reason

@@ -172,34 +172,39 @@ class SovereigntyLedger:
             builder.apply(value, principal)
             builder.head = head
 
-    def load(self, campaign_id: str) -> SovereigntyState:
-        _ledger(campaign_id)
+    def load(self, campaign_id: str, *, verify: bool = False) -> SovereigntyState:
+        """Use live durable evidence at a final authority check when the caller requests verification."""
+        name = _ledger(campaign_id)
         with self._authority.lock:
-            return self._builder(campaign_id).state()
+            builder = self._replay(campaign_id, name) if verify else self._builder(campaign_id)
+            return builder.state()
 
     def _builder(self, campaign_id: str) -> _Builder:
         name = _ledger(campaign_id)
         views = self._authority.views
         if name not in views:
-            ledger = self._authority.read_ledger(name)
-            builder = _Builder(campaign_id, self._authority.owners)
-            for index, entry in enumerate(ledger.entries, 1):
-                kind = entry.get("kind") if isinstance(entry, Mapping) else None
-                if kind not in SOVEREIGNTY_KEYS:
-                    raise LedgerInvalid(f"{name} entry {index}: unknown kind {kind!r}")
-                data = exact(entry, kind, {"recorded_by", "value"})
-                fields = data["value"]
-                if not isinstance(fields, Mapping) or set(fields) != SOVEREIGNTY_KEYS[kind]:
-                    raise LedgerInvalid(f"{name} entry {index}: unexpected fields")
-                recorded_by = data["recorded_by"]
-                if not is_human(recorded_by):
-                    raise LedgerInvalid(f"{name} entry {index}: recorded_by is not a human principal")
-                value = decode_sovereignty(kind, fields)
-                try:
-                    builder.check(value, recorded_by)
-                except AuthorityError as error:
-                    raise LedgerInvalid(f"{name} entry {index}: {error}") from None
-                builder.apply(value, recorded_by)
-            builder.head = ledger.head
-            views[name] = builder
+            views[name] = self._replay(campaign_id, name)
         return views[name]  # type: ignore[return-value]
+
+    def _replay(self, campaign_id: str, name: str) -> _Builder:
+        ledger = self._authority.read_ledger(name)
+        builder = _Builder(campaign_id, self._authority.owners)
+        for index, entry in enumerate(ledger.entries, 1):
+            kind = entry.get("kind") if isinstance(entry, Mapping) else None
+            if kind not in SOVEREIGNTY_KEYS:
+                raise LedgerInvalid(f"{name} entry {index}: unknown kind {kind!r}")
+            data = exact(entry, kind, {"recorded_by", "value"})
+            fields = data["value"]
+            if not isinstance(fields, Mapping) or set(fields) != SOVEREIGNTY_KEYS[kind]:
+                raise LedgerInvalid(f"{name} entry {index}: unexpected fields")
+            recorded_by = data["recorded_by"]
+            if not is_human(recorded_by):
+                raise LedgerInvalid(f"{name} entry {index}: recorded_by is not a human principal")
+            value = decode_sovereignty(kind, fields)
+            try:
+                builder.check(value, recorded_by)
+            except AuthorityError as error:
+                raise LedgerInvalid(f"{name} entry {index}: {error}") from None
+            builder.apply(value, recorded_by)
+        builder.head = ledger.head
+        return builder

@@ -88,7 +88,8 @@ def _turn_name(path: str) -> tuple[str, int, str | None] | None:
 def open_conflicts(store: LibraryStore, folder: str, paths: Iterable[str] = (), *,
                    ended: Callable[[str], bool] = lambda peer: False,
                    additional_paths: Iterable[str] = (),
-                   require_kept: bool = False) -> tuple[dict[str, tuple[bytes, ...]], bool]:
+                   require_kept: bool = False,
+                   accept_kept: Callable[[str, bytes], bool] | None = None) -> tuple[dict[str, tuple[bytes, ...]], bool]:
     """The files under ``folder`` that a pair's last sync found in conflict on this device and that no
     ``resolve`` or later sync has ended (019's keep-both, as this device's kept-version records hold it),
     each with the peer's versions kept here that can be read; and whether the records are complete.
@@ -114,7 +115,10 @@ def open_conflicts(store: LibraryStore, folder: str, paths: Iterable[str] = (), 
     ``require_kept``: a standing version the peer did not delete must have its bytes here, readable, or the
     records are not complete (``False``): a caller that reads what the peer's version says (035's session zero)
     would otherwise take a lost or damaged kept file for a version that says nothing. 028's turns need only to
-    know the conflict stands, which the path's entry says without its bytes."""
+    know the conflict stands, which the path's entry says without its bytes.
+
+    ``accept_kept`` may recognize equivalent versions for a particular reader. An entry with a deletion or
+    unavailable kept bytes always remains a conflict."""
     dependencies = frozenset(additional_paths)
     paths = (*paths, *dependencies)
     try:
@@ -150,13 +154,17 @@ def open_conflicts(store: LibraryStore, folder: str, paths: Iterable[str] = (), 
             standing = (({entry.open} - {None}) | entry.delivered) - entry.dismissed
             if not standing or not (path == folder or path.startswith(folder + "/") or path in dependencies):
                 continue
-            kept = list(found.get(path, ()))
+            kept = []
+            comparable = NO_VERSION not in standing
             for tag in sorted(standing - {NO_VERSION}):  # type: ignore[type-var]  # the peer deleted it: none kept
                 slots, unreadable = kept_slots(store, path, tag)  # type: ignore[arg-type]
                 read = [data for slot in slots if (data := _read(store, slot)) is not None]
                 complete = complete and not unreadable and (bool(read) or not require_kept)
+                comparable = comparable and bool(read) and not unreadable
                 kept += read
-            found[path] = tuple(kept)
+            if accept_kept is not None and comparable and kept and all(accept_kept(path, data) for data in kept):
+                continue
+            found[path] = (*found.get(path, ()), *kept)
     return found, complete
 
 

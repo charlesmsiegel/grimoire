@@ -43,6 +43,7 @@ python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_v1_campaign_facts.py backend/tests/test_v1_campaign_clock.py \
   backend/tests/test_v1_tracker_layers.py backend/tests/test_v1_tracker_history.py \
   'backend/tests/test_import_v1_stage_art.py::test_imported_stage_matches_tagged_reader[private]' \
+  backend/tests/test_v1_history_knowledge_grants.py \
   backend/tests/test_variant_reader_compatibility.py::test_played_response_choice_upgrade_refuses_the_preceding_v2_reader \
   backend/tests/test_v1_chronicle_release.py backend/tests/test_v1_scheduled_events.py \
   backend/tests/test_v1_quick_reply_release.py \
@@ -56,7 +57,7 @@ import xml.etree.ElementTree as ET
 cases = ET.parse(sys.argv[1]).findall(".//testcase")
 required = {"test_v1_portrayal_" + group for group in ("previous_client", "release", "browser", "wire")}
 required.update({"test_v1_group_state_release", "test_v1_group_state_browser"})
-required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge_browser",
+required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge_browser", "test_v1_history_knowledge_grants",
                  "test_variant_reader_compatibility", "test_v1_chronicle_release", "test_v1_journal_transfer",
                  "test_v1_relationship_standing", "test_v1_campaign_facts",
                  "test_v1_quick_reply_release",
@@ -69,6 +70,35 @@ required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge
                  "test_v1_commitment_release",
                  "test_v1_replay_release"})
 required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_variants",
+                  "test_native_secret_screen_withholds_all_parts_of_an_atomic_grant[False]",
+                  "test_native_secret_screen_withholds_all_parts_of_an_atomic_grant[True]",
+                  "test_knowledge_reports_credit_only_the_exact_grant_that_fits[1470]",
+                  "test_knowledge_reports_credit_only_the_exact_grant_that_fits[2898]",
+                  "test_knowledge_reports_use_the_brief_rebuilt_to_fit_standing_instructions",
+                  "test_failed_native_stage_and_standalone_review_leave_positive_coverage_pending",
+                  "test_native_stage_change_withholds_a_prepared_actor_knowledge_request[actor]",
+                  "test_native_stage_change_withholds_a_prepared_actor_knowledge_request[decision]",
+                  "test_native_stage_change_withholds_a_prepared_actor_knowledge_request[planning]",
+                  "test_native_stage_change_withholds_a_prepared_actor_knowledge_request[retry]",
+                  "test_native_stage_change_withholds_a_prepared_actor_knowledge_request[fallback]",
+                  "test_knowledge_reports_wait_for_the_whole_cast_to_be_seated",
+                  "test_knowledge_reports_wait_for_a_framed_action_to_be_decided",
+                  "test_knowledge_reports_validate_another_actors_open_turn_decision[removed]",
+                  "test_knowledge_reports_validate_another_actors_open_turn_decision[same-id-edit]",
+                  "test_actor_knowledge_coverage_waits_when_the_open_turn_has_no_take_room",
+                  "test_named_grants_use_only_proven_accepted_replay_response_parts[accepted]",
+                  "test_named_grants_use_only_proven_accepted_replay_response_parts[waiting]",
+                  "test_named_grants_use_only_proven_accepted_replay_response_parts[changed-digest]",
+                  "test_named_grants_use_only_proven_accepted_replay_response_parts[proof-at-connect]",
+                  "test_cold_paired_actor_reads_labeled_knowledge_then_a_held_receipt_prevents_dispatch[manifest-title]",
+                  "test_cold_paired_actor_reads_labeled_knowledge_then_a_held_receipt_prevents_dispatch[manifest-metadata]",
+                  "test_cold_paired_actor_reads_labeled_knowledge_then_a_held_receipt_prevents_dispatch[manifest-type]",
+                  "test_cold_paired_actor_reads_labeled_knowledge_then_a_held_receipt_prevents_dispatch[receipt-head]",
+                  "test_incomplete_native_evidence_withholds_only_the_reviewed_grant[before]",
+                  "test_incomplete_native_evidence_withholds_only_the_reviewed_grant[connect]",
+                  "test_healthy_native_memory_correction_at_connect_revokes_prepared_grant",
+                  "test_one_actors_reviewed_grant_does_not_hold_unrelated_requests[first-actor]",
+                  "test_one_actors_reviewed_grant_does_not_hold_unrelated_requests[director]",
                   "test_tracker_history_upgrades_exact_predecessor_writer_and_reader",
                   "test_tracker_upgrade_uses_a_receipt_from_the_actual_previous_v2_importer",
                   "test_approved_schedule_matches_the_released_reader_and_an_existing_native_clock",

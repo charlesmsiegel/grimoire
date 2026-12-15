@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Literal
@@ -65,6 +65,38 @@ def observe_npc_prompts(meter: TurnMeter, observer: PromptObserver | None) -> It
         yield
     finally:
         _PROMPT_OBSERVER.reset(token)
+
+
+SendGuard = Callable[[], AbstractContextManager[None]]
+ReviewedKnowledgeGuard = Callable[[NpcBrief], AbstractContextManager[None]]
+_REVIEWED_KNOWLEDGE_GUARD: ContextVar[tuple[TurnMeter, ReviewedKnowledgeGuard] | None] = ContextVar(
+    "reviewed_knowledge_guard", default=None)
+
+
+@contextmanager
+def use_reviewed_knowledge_guard(meter: TurnMeter, guard: ReviewedKnowledgeGuard) -> Iterator[None]:
+    """Check reviewed knowledge only when a request on this meter carries it."""
+    token = _REVIEWED_KNOWLEDGE_GUARD.set((meter, guard))
+    try:
+        yield
+    finally:
+        _REVIEWED_KNOWLEDGE_GUARD.reset(token)
+
+
+def _knowledge_send_guard(
+    meter: TurnMeter, brief: NpcBrief | DirectorBrief, previous: SendGuard | None,
+) -> SendGuard | None:
+    current = _REVIEWED_KNOWLEDGE_GUARD.get()
+    if current is None or current[0] is not meter or not isinstance(brief, NpcBrief) or not brief.reviewed_entry_ids:
+        return previous
+    _, guard = current
+
+    @contextmanager
+    def check() -> Iterator[None]:
+        with (previous() if previous is not None else nullcontext()), guard(brief):
+            yield
+
+    return check
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,6 +435,7 @@ class GenerationRuntime:
         unwatch = cancel_when_stale(token, cancel)
         try:
             try:
+                send_guard = _knowledge_send_guard(meter, brief, send_guard)
                 guard = {"send_guard": send_guard} if send_guard is not None else {}
                 result = self._adapter.execute(meter, call, self._request(messages, DECISION_MAX_OUTPUT_TOKENS),
                                                self._routes, self._handle, approvals=self._approvals, cancel=cancel, **guard)
@@ -437,6 +470,7 @@ class GenerationRuntime:
             return "not_issued"
         request = self._request(planning_messages(brief), min(self._max_output_tokens, PLANNING_MAX_OUTPUT_TOKENS))
         try:
+            send_guard = _knowledge_send_guard(meter, brief, send_guard)
             guard = {"send_guard": send_guard} if send_guard is not None else {}
             result = self._adapter.execute(meter, call, request, self._routes, self._handle,
                                            approvals=self._approvals, cancel=cancel, **guard)
@@ -544,6 +578,7 @@ class GenerationRuntime:
                 # No on_delta: nothing is shown before acceptance, and a consumer would block retries.
                 try:
                     request = self._request(messages)
+                    guard = _knowledge_send_guard(meter, brief, guard)
                     options = {"send_guard": guard} if guard is not None else {}
                     if picture_reader and any(line.pictures for line in brief.heard):
                         reader = picture_reader(listener)
