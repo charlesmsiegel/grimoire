@@ -53,7 +53,7 @@ def suspected_door():
 @pytest.mark.parametrize("rows, expected_mara, expected_seraphine", [
     ((statement("groups:unknown"),), False, False),
     ((statement(), {"status": "bad"}), False, False),
-    ((suspected_door(),), True, False),
+    ((suspected_door(),), True, True),
     ((statement(status="suspects"),), True, True),
 ])
 def test_unresolved_authority_checks_suspicion_fingerprints(tmp_path, rows, expected_mara, expected_seraphine):
@@ -67,6 +67,9 @@ def test_unresolved_authority_checks_suspicion_fingerprints(tmp_path, rows, expe
         seraphine, = (text for text in prompts(device) if "You are Seraphine" in text)
         assert ("The door opens." in mara) is expected_mara
         assert ("The door opens." in seraphine) is expected_seraphine
+        if rows == (suspected_door(),):
+            assert "Suspected from a reviewed V1 post: The door opens." in seraphine
+            assert seraphine.count("The door opens.") == 1
 
 
 def test_post_listed_override_withholds_keyless_history(tmp_path):

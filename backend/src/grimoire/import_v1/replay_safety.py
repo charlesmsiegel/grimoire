@@ -26,6 +26,7 @@ class ReplayVisibility:
     evidence: tuple
     qualified: bool = False
     projection_problem: str | None = None
+    response_file: SourceRef | None = None
 
     def permits(self, ordinal):
         return self.accepted is None or type(ordinal) is int and 0 <= ordinal < self.accepted
@@ -108,8 +109,10 @@ def visibility(store, current, history=None):
                 return ReplayVisibility(0, (*evidence, *proof), projection_problem="replay_response_selection_unverified")
         if responses is None:
             return ReplayVisibility(0, (*evidence, *proof), projection_problem="replay_response_selection_unverified")
+        problem = projection_problem(record)
+        response_file = SourceRef.parse(binding["responses"]["pin"]) if responses and problem is None else None
         return ReplayVisibility(mark, (*evidence, *proof, physical), qualified=True,
-                                projection_problem=projection_problem(record))
+                                projection_problem=problem, response_file=response_file)
     except RecordNotFound:
         return ReplayVisibility(0, ("missing replay proof", current.etag)) if protected else _OPEN
     except FAILURES:

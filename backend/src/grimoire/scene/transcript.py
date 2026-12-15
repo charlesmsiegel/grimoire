@@ -22,6 +22,7 @@ from types import MappingProxyType
 from grimoire.core.boundaries import NarrationSegment
 from grimoire.core.identity import InstanceRef
 from grimoire.generation import MAX_HEARD, MAX_LINE_CHARS, GenerationError, HeardLine
+from grimoire.generation.brief import ReviewedHistoricalPost
 from grimoire.transcripts import Post as ImportedPost
 from grimoire.transcripts import TranscriptPage
 
@@ -80,6 +81,8 @@ class ImportedHistory:
     posts: int
     by_actor: Mapping[InstanceRef, tuple[HeardLine, ...]] = field(default_factory=lambda: MappingProxyType({}))
     visibility_basis: tuple[str, bool | None] | None = None
+    reviewed_access: Mapping[InstanceRef, tuple[ReviewedHistoricalPost, ...]] = field(
+        default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +92,9 @@ class WitnessedPage(TranscriptPage):
     # Post id -> source offsets, display text and an optional recognized local image route.
     image_occurrences: Mapping[str, tuple[tuple[int, int, str, str | None], ...]] = field(
         default_factory=lambda: MappingProxyType({}), compare=False)
+    access_only: frozenset[str] = frozenset()
+    reviewed_access: tuple[tuple[InstanceRef, ReviewedHistoricalPost], ...] = ()
+    knowledge_proof: tuple = ()
 
 
 def _witnessed_line(page, post, names, player):
@@ -117,8 +123,13 @@ def _witnessed_history(pages, listeners, names, player, limit):
     common = deque(maxlen=limit)
     actors = frozenset(listeners)
     by_actor = {actor: deque(maxlen=limit) for actor in actors}
+    access = {}
     for page in pages:
+        for actor, post in page.reviewed_access:
+            access.setdefault(actor, []).append(post)
         for post, witnesses in zip(page.posts, page.witnesses, strict=True):
+            if post.post_id in page.access_only:
+                continue
             found = _witnessed_line(page, post, names, player)
             if found is None:
                 continue
@@ -132,7 +143,8 @@ def _witnessed_history(pages, listeners, names, player, limit):
                 for actor in actors & witnesses:
                     by_actor[actor].append(line)
     return ImportedHistory(actors, tuple(common), tuple(table), sum(len(p.posts) for p in pages),
-                           MappingProxyType({actor: tuple(lines) for actor, lines in by_actor.items()}))
+                           MappingProxyType({actor: tuple(lines) for actor, lines in by_actor.items()}),
+                           reviewed_access=MappingProxyType({actor: tuple(options) for actor, options in access.items()}))
 
 
 #: who an imported post's role says wrote it, and whether an NPC of the imported cast heard it

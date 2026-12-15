@@ -1,6 +1,9 @@
 """Real review preparation keeps a working set independent of the total original bytes."""
 import hashlib
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tracemalloc
 
 import pytest
@@ -64,8 +67,40 @@ def test_changed_capture_cannot_be_prepared_or_published(tmp_path):
         env.store.close()
 
 
+_SCALE_CHECK_COMPLETE = "Artwork review scale verified."
+
+
 @pytest.mark.parametrize("entry", ["manifest", "catalog"])
-def test_fixed_size_artwork_scales_through_private_review_and_offline_apply(tmp_path, entry, monkeypatch):
+def test_fixed_size_artwork_scales_through_private_review_and_offline_apply(tmp_path, entry):
+    # Other tests can expand the process-wide Path interning table during this memory measurement.
+    script = Path(__file__).resolve()
+    tests = script.parent
+    source = tests.parent / "src"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        [str(tests), str(source), *filter(None, [os.environ.get("PYTHONPATH")])])}
+    env.pop("PYTHONOPTIMIZE", None)
+    try:
+        worker = subprocess.run([sys.executable, str(script), str(tmp_path), entry], cwd=tmp_path, env=env,
+                                capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as error:
+        pytest.fail(
+            f"{entry}: artwork scale worker exceeded {error.timeout} seconds\n"
+            f"{_output_tail(error.stdout, 3000)}\n{_output_tail(error.stderr, 6000)}",
+            pytrace=False,
+        )
+    assert worker.returncode == 0 and worker.stdout.splitlines()[-1:] == [_SCALE_CHECK_COMPLETE], (
+        f"{entry}: artwork scale worker exited with {worker.returncode}\n"
+        f"{_output_tail(worker.stdout, 3000)}\n{_output_tail(worker.stderr, 6000)}"
+    )
+
+
+def _output_tail(output: bytes | str | None, count: int) -> str:
+    if isinstance(output, bytes):
+        output = output.decode(errors="replace")
+    return (output or "")[-count:]
+
+
+def _verify_artwork_review_scale(tmp_path, entry, monkeypatch):
     size = 512 * 1024
     readings = None
 
@@ -169,3 +204,9 @@ def test_fixed_size_artwork_scales_through_private_review_and_offline_apply(tmp_
                                *report("one pair", small, small_points), *report("nine pairs", large, large_points),
                                *allocation_growth(small_allocations, large_allocations)]),
                     pytrace=False)
+
+
+if __name__ == "__main__":
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _verify_artwork_review_scale(Path(sys.argv[1]), sys.argv[2], monkeypatch)
+    print(_SCALE_CHECK_COMPLETE)

@@ -48,7 +48,8 @@ def review_api(ctx: AdapterContext) -> ReviewApi:
     if found is None or found.store is not ctx.store:
         if ctx.store.import_progress is None:
             ctx.store.import_progress = import_progress
-        found = ReviewApi(ctx.store, ctx.authority, owner=ctx.owner, handle=ctx.handle)
+        found = ReviewApi(ctx.store, ctx.authority, owner=ctx.owner, handle=ctx.handle,
+                          actor_entries=ctx.api.runner.reviewed_knowledge_entries)
         _reviews[ctx.api] = found
     return found
 

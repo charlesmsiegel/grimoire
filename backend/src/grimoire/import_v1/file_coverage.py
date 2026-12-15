@@ -213,6 +213,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                 use = {"operation": "inspect_knowledge", "status": "planned", "scope": source["scope"],
                        "ref": source["ref"], "legacy_id": legacy}
             row["uses"].append(use)
+            if source:
+                row["uses"].append({**use, "operation": "use_named_post_knowledge"})
         elif commitments:
             filename = parts[2]
             canonical = f"campaigns/{parts[1]}/commitments.json"
@@ -515,7 +517,7 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
     return {"rows": rows, "total": len(paths), "next_offset": next_offset if next_offset < len(paths) else None}
 
 
-def receipt_page(store, files, archive, owner, *, path=None, offset=0):
+def receipt_page(store, files, archive, owner, *, path=None, offset=0, actor_entries=None):
     def verify(key, digest, use):
         if use["operation"] == "open_authored_revision":
             found = store.check_definition(SourceRef.parse(use["ref"]))
@@ -600,14 +602,28 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0):
                 visible = visibility(store, current, history)
                 if not visible.qualified or visible.projection_problem or visible.accepted != opened["counts"]["mark"]:
                     raise ValueError("The accepted replay prefix could not be verified")
-        elif use["operation"] == "inspect_knowledge":
+        elif use["operation"] in ("inspect_knowledge", "use_named_post_knowledge"):
             from grimoire.core.identity import ScopeRef
             from .history_knowledge import campaign_ledger
 
-            shown = campaign_ledger(store, owner, ScopeRef.parse(use["scope"]))
+            query = actor_entries if use["operation"] == "use_named_post_knowledge" else None
+            shown = campaign_ledger(store, owner, ScopeRef.parse(use["scope"]), actor_entries=query)
             if not shown or not any((file["path"], file["sha256"]) == (key, digest) and file["original"] is not None
                                     for file in (shown, *shown["alternatives"])):
+                if use["operation"] == "use_named_post_knowledge":
+                    return {"status": "pending", "reason": "knowledge_post_projection_unverified", "entries": []}
                 raise ValueError("The imported visibility file does not match this source.")
+            if use["operation"] == "use_named_post_knowledge":
+                if (shown["path"], shown["sha256"]) != (key, digest):
+                    raise ValueError("Only the current reviewed ledger can provide actor context.")
+                rows = [row for row in shown["rows"] if row["status"] in ("knows", "suspects")
+                        and row["audience"].startswith("characters:") and row["subject"]["kind"] == "posts"]
+                usable = [row["id"] for row in rows if row["applicability"] == "actor_context"]
+                if not rows and shown["intact"]:
+                    return {"status": "excluded", "reason": "no_named_post_grants"}
+                incomplete = len(usable) != len(rows) or not shown["intact"]
+                return {"status": ("partial" if usable else "pending") if incomplete else "verified",
+                        "entries": usable, **({"reason": "knowledge_post_projection_unverified"} if incomplete else {})}
         elif use["operation"] in ("read_chronicle_original", "open_imported_chronicle"):
             from grimoire.core.identity import ScopeRef
             from .chronicle_view import original, view
