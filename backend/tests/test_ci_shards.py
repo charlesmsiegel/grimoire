@@ -136,7 +136,8 @@ def test_the_workflow_runs_every_shard_on_every_sharded_os():
 def test_the_workflow_applies_only_the_bounded_compat_timeout_overrides():
     text = WORKFLOW.read_text(encoding="utf-8")
     domain_at, voice_at, compat_at = (text.index(f"\n  {name}:") for name in ("domain", "voice", "compat"))
-    assert "\n    timeout-minutes: ${{ matrix.shard == 'rest' && 45 || 30 }}\n" in text[domain_at:voice_at]
+    domain_timeout = "\n    timeout-minutes: ${{ (matrix.shard == 'rest' || matrix.shard == 'rest-late') && 45 || 30 }}\n"
+    assert domain_timeout in text[domain_at:voice_at], "unexpected domain timeout overrides"
     assert "\n    timeout-minutes: 20\n" in text[voice_at:compat_at]
     assert "\n    timeout-minutes: ${{ matrix.timeout || 30 }}\n" in text[compat_at:], "compat does not apply the cell timeout"
     overrides = {(os_name, python, shard): timeout for os_name, python, shard, timeout in _compat_cells()
@@ -191,3 +192,9 @@ def test_the_workflow_validation_rejects_unused_and_misplaced_timeouts(tmp_path,
     modified.write_text(moved, encoding="utf-8")
     with pytest.raises(AssertionError, match="unexpected compat timeout overrides"):
         test_the_workflow_applies_only_the_bounded_compat_timeout_overrides()
+
+    domain_condition = "(matrix.shard == 'rest' || matrix.shard == 'rest-late') && 45"
+    for replacement in ("matrix.shard == 'rest' && 45", domain_condition.replace("rest-late", "scenes")):
+        modified.write_text(text.replace(domain_condition, replacement, 1), encoding="utf-8")
+        with pytest.raises(AssertionError, match="unexpected domain timeout overrides"):
+            test_the_workflow_applies_only_the_bounded_compat_timeout_overrides()

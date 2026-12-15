@@ -8,8 +8,9 @@ previous_tracker=b8c2db88ce5cd8c9a96282a1b38d6c13e572c1d8
 previous_scheduled_calendar=91be0d6b5bf4020b1d9ea6fe1ba92b24a52ca95e
 previous_group_editor=84719f55dd21c8ee2f1ed891df0b34a2e9354297
 previous_replay=4ea35c4e977ee75fe165c33d072f8bc74426573b
-previous_tracker_history=42525e8004d18450e9f443ec56e7510fcf5ec9a9
-for revision in "$release" "$previous" "$previous_state_and_history" "$previous_tracker" "$previous_group_editor" "$previous_tracker_history" "$previous_replay" "$previous_scheduled_calendar"; do
+previous_tracker_history=91be0d6b5bf4020b1d9ea6fe1ba92b24a52ca95e
+previous_tracker_fields=42525e8004d18450e9f443ec56e7510fcf5ec9a9
+for revision in "$release" "$previous" "$previous_state_and_history" "$previous_group_editor" "$previous_tracker" "$previous_tracker_history" "$previous_tracker_fields" "$previous_replay" "$previous_scheduled_calendar"; do
   if ! git cat-file -e "$revision^{commit}"; then
     git fetch --no-tags --depth=1 origin "$revision"
   fi
@@ -41,7 +42,7 @@ python -m pytest -q --junitxml="$scratch/comparisons.xml" \
   backend/tests/test_v1_journal_transfer.py \
   backend/tests/test_v1_relationship_standing.py \
   backend/tests/test_v1_campaign_facts.py backend/tests/test_v1_campaign_clock.py \
-  backend/tests/test_v1_tracker_layers.py backend/tests/test_v1_tracker_history.py \
+  backend/tests/test_v1_tracker_layers.py backend/tests/test_v1_tracker_history.py backend/tests/test_v1_tracker_play.py \
   'backend/tests/test_import_v1_stage_art.py::test_imported_stage_matches_tagged_reader[private]' \
   backend/tests/test_v1_history_knowledge_grants.py \
   backend/tests/test_variant_reader_compatibility.py::test_played_response_choice_upgrade_refuses_the_preceding_v2_reader \
@@ -68,7 +69,8 @@ required.update({"test_v1_history_knowledge_release", "test_v1_history_knowledge
                  "test_import_v1_stage_art",
                  "test_v1_scheduled_events",
                  "test_v1_commitment_release",
-                 "test_v1_replay_release"})
+                 "test_v1_replay_release",
+                 "test_v1_tracker_play"})
 required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_variants",
                   "test_native_secret_screen_withholds_all_parts_of_an_atomic_grant[False]",
                   "test_native_secret_screen_withholds_all_parts_of_an_atomic_grant[True]",
@@ -94,6 +96,46 @@ required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_va
                   "test_cold_paired_actor_reads_labeled_knowledge_then_a_held_receipt_prevents_dispatch[manifest-metadata]",
                   "test_cold_paired_actor_reads_labeled_knowledge_then_a_held_receipt_prevents_dispatch[manifest-type]",
                   "test_cold_paired_actor_reads_labeled_knowledge_then_a_held_receipt_prevents_dispatch[receipt-head]",
+                  "test_tracker_coverage_observes_the_native_narration_hold[campaign consent-held_by_boundary]",
+                  "test_tracker_coverage_observes_the_native_narration_hold[paused-paused]",
+                  "test_tracker_coverage_observes_the_native_narration_hold[assumed room-rests_on_assumption]",
+                  "test_tracker_coverage_observes_the_native_narration_hold[unreadable consent-session_zero_unreadable]",
+                  "test_tracker_coverage_uses_the_prospectively_seated_table_audience",
+                  "test_tracker_file_coverage_waits_for_native_framed_action_resolution",
+                  "test_tracker_consent_change_at_connection_holds_the_ordinary_request",
+                  "test_tracker_coverage_revalidates_the_saved_decision_on_the_open_turn[removed]",
+                  "test_tracker_coverage_revalidates_the_saved_decision_on_the_open_turn[same-id-edit]",
+                  "test_tracker_coverage_revalidates_the_saved_decision_on_the_open_turn[unseated]",
+                  "test_tracker_saved_decision_is_rechecked_at_connection[removed]",
+                  "test_tracker_saved_decision_is_rechecked_at_connection[same-id-edit]",
+                  "test_tracker_saved_decision_is_rechecked_at_connection[decision-unavailable]",
+                  "test_tracker_saved_decision_is_rechecked_at_connection[unchanged]",
+                  "test_cold_tracker_requires_the_decision_used_by_a_played_native_take[cold-narrowed]",
+                  "test_cold_tracker_requires_the_decision_used_by_a_played_native_take[cold-same-actor]",
+                  "test_cold_tracker_requires_the_decision_used_by_a_played_native_take[cold-after-later-failure]",
+                  "test_cold_tracker_requires_the_decision_used_by_a_played_native_take[no-intention]",
+                  "test_cold_tracker_requires_the_decision_used_by_a_played_native_take[failed-intention]",
+                  "test_tracker_coverage_waits_when_the_open_turn_has_no_take_room",
+                  "test_tracker_speaking_room_is_rechecked_at_connection[assumed]",
+                  "test_tracker_speaking_room_is_rechecked_at_connection[closed]",
+                  "test_tracker_speaking_room_is_rechecked_at_connection[unchanged]",
+                  "test_tracker_ordinary_actor_uses_the_verified_accepted_replay_snapshot[accepted]",
+                  "test_tracker_ordinary_actor_uses_the_verified_accepted_replay_snapshot[unprotected]",
+                  "test_tracker_ordinary_actor_uses_the_verified_accepted_replay_snapshot[waiting]",
+                  "test_tracker_ordinary_actor_uses_the_verified_accepted_replay_snapshot[missing-newer]",
+                  "test_tracker_ordinary_actor_uses_the_verified_accepted_replay_snapshot[pending]",
+                  "test_tracker_ordinary_actor_uses_the_verified_accepted_replay_snapshot[failed]",
+                  "test_tracker_ordinary_actor_uses_the_verified_accepted_replay_snapshot[expiry]",
+                  "test_tracker_ordinary_actor_uses_the_verified_accepted_replay_snapshot[proof-at-connect]",
+                  "test_tracker_snapshot_follows_the_effective_replay_scope[unresolved]",
+                  "test_tracker_snapshot_follows_the_effective_replay_scope[reopened]",
+                  "test_unstaged_present_tracker_reply_requires_independent_shared_prose[new-controller]",
+                  "test_unstaged_present_tracker_reply_requires_independent_shared_prose[unchanged-controller]",
+                  "test_unstaged_present_tracker_reply_requires_independent_shared_prose[public-post]",
+                  "test_unstaged_present_tracker_reply_requires_independent_shared_prose[whisper]",
+                  "test_unstaged_present_tracker_reply_requires_independent_shared_prose[safe-reply]",
+                  "test_waiting_replay_conflict_preserves_accepted_player_tracker_context[before-request-waiting replay]",
+                  "test_waiting_replay_conflict_preserves_accepted_player_tracker_context[at-connect-waiting replay]",
                   "test_incomplete_native_evidence_withholds_only_the_reviewed_grant[before]",
                   "test_incomplete_native_evidence_withholds_only_the_reviewed_grant[connect]",
                   "test_healthy_native_memory_correction_at_connect_revokes_prepared_grant",
@@ -162,7 +204,19 @@ required_cases = {"test_tracker_history_cold_paired_browser_uses_exact_tagged_va
                   "test_paired_split_response_approval_hold_refuses_the_prepared_request[fallback]",
                   "test_paired_split_response_approval_hold_refuses_the_prepared_request[initial-proposal]",
                   "test_paired_split_response_approval_hold_refuses_the_prepared_request[initial-roll]",
-                  "test_cold_replay_reader_withholds_legacy_approval_without_grouped_evidence"}
+                  "test_cold_replay_reader_withholds_legacy_approval_without_grouped_evidence",
+                  "test_prior_tracker_reader_keeps_director_history_and_never_briefs_actor_from_play_witness",
+                  "test_prior_tracker_writer_cannot_reuse_upgraded_field_identity[field-writer]",
+                  "test_actor_leaving_stage_at_connection_prevents_private_tracker_send",
+                  "test_offscreen_actor_request_excludes_imported_private_tracker",
+                  "test_tracker_receipt_requires_a_drawable_value_from_the_selected_snapshot",
+                  "test_held_tracker_subject_instance_updates_file_coverage_without_losing_history",
+                  "test_reserved_tracker_subject_is_pending_until_return_to_live_cast",
+                  "test_tracker_receipt_requires_an_eligible_npc_to_receive_private_values",
+                  "test_tracker_receipt_uses_the_ordinary_actor_brief_privacy_filter",
+                  "test_tracker_receipt_rejects_an_impossible_budget_before_continue",
+                  "test_exclusion_applies_to_tracker_receipt_and_ordinary_actor_wire[expires]",
+                  "test_exclusion_applies_to_tracker_receipt_and_ordinary_actor_wire[permanent]"}
 executed = {case.attrib["classname"].rsplit(".", 1)[-1] for case in cases}
 skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
 passed = {case.attrib["name"] for case in cases if all(case.find(tag) is None for tag in ("failure", "error", "skipped"))}

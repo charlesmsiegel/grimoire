@@ -120,13 +120,13 @@ class DecisionLibrary:
         with self._authority.lock:
             return self._builder(turn.campaign_id).entries.get((turn.turn_id, actor))
 
-    def decisions(self, turn: TurnRef) -> tuple[NpcDecisionEntry, ...]:
-        """Every decision recorded for ``turn``, in recording order."""
+    def decisions(self, turn: TurnRef, *, fresh: bool = False) -> tuple[NpcDecisionEntry, ...]:
+        """Read the turn's decisions in order, replaying durable evidence for a fresh read."""
         if not isinstance(turn, TurnRef):
             raise DecisionError("invalid_field", "decisions needs a TurnRef")
         with self._authority.lock:
-            return tuple(entry for (turn_id, _actor), entry in self._builder(turn.campaign_id).entries.items()
-                         if turn_id == turn.turn_id)
+            builder = self._builder(turn.campaign_id, fresh=fresh)
+            return tuple(entry for (turn_id, _actor), entry in builder.entries.items() if turn_id == turn.turn_id)
 
     def record(self, record: DecisionRecord) -> NpcDecisionEntry:
         """Record ``record``; the same decision again returns it and writes nothing.
@@ -168,13 +168,16 @@ class DecisionLibrary:
         except ValueError as error:  # no batch could hold it; nothing was written
             raise DecisionError("too_large", str(error)) from None
 
-    def _builder(self, campaign_id: str) -> _Builder:
+    def _builder(self, campaign_id: str, *, fresh: bool = False) -> _Builder:
         name = ledger_for(campaign_id)
         views = self._authority.views
-        if name not in views:
-            ledger = self._authority.read_ledger(name)
-            views[name] = _replay(campaign_id, name, ledger.entries, ledger.head)
-        return views[name]  # type: ignore[return-value]
+        if not fresh and name in views:
+            return views[name]  # type: ignore[return-value]
+        ledger = self._authority.read_ledger(name)
+        builder = _replay(campaign_id, name, ledger.entries, ledger.head)
+        if not fresh:
+            views[name] = builder
+        return builder
 
 
 def _replay(campaign_id: str, name: str, entries: Iterable[object], head: Head | None) -> _Builder:

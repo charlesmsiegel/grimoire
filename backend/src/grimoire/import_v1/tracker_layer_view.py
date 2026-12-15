@@ -18,7 +18,7 @@ from ._receipts import reviewed_head
 from .chronicle_records import revision
 from .chronicle_view import _document, _scope
 from .tracker_fields import builtins, project
-from .tracker_layer_records import LAYER_SCHEMA, MARKER, address, head_path, held, record_path
+from .tracker_layer_records import EDIT_SCHEMA, LAYER_SCHEMA, MARKER, address, head_path, held, record_path, source_approval
 
 
 MISSING = (ImportRefused, StoreError, KeyError, OSError, ValueError, TypeError)
@@ -71,6 +71,17 @@ def _authorize(store, owner, archive, level, target, watch):
     raise OriginalUnavailable("The tracker layer is outside this reviewed archive or scope.")
 
 
+def layer_document(store, pin, owner):
+    if pin.entity_id == "current":
+        try:
+            return _document(store, pin, EDIT_SCHEMA, owner)
+        except MISSING:
+            data = _document(store, pin, LAYER_SCHEMA, owner)
+            data.pop("field_lineage", None)
+            return data
+    return _document(store, pin, LAYER_SCHEMA, owner)
+
+
 def _selected(store, owner, ref, coordinate, watch):
     path = head_path(ref)
     _check_paths(store, path, watch)
@@ -83,17 +94,19 @@ def _selected(store, owner, ref, coordinate, watch):
     version = manifest.manifest.heads[f"{ref.kind}/{ref.entity_id}"]
     pin = ref.at(version)
     _check_paths(store, record_path(pin), watch)
-    data = _document(store, pin, LAYER_SCHEMA, owner)
+    data = layer_document(store, pin, owner)
     if any(data.get(name) != value for name, value in coordinate.items()):
         raise OriginalUnavailable("The tracker revision belongs to another owner or scope.")
     return data, pin
 
 
-def _pinned(store, owner, archive, campaign, parent, receipt, watch):
+def _pinned(store, owner, archive, campaign, parent, receipt, watch, *, for_play=False):
     pin = SourceRef.parse(parent["ref"])
     ref = address(archive, "world-dependency", campaign)
     if pin.unpinned() != ref or not any(row["ref"] == str(pin) for row in receipt["mapping"].get("tracker_layers", ())):
         raise OriginalUnavailable("The inherited tracker layer has no exact approved edition.")
+    if for_play and not receipt.get("tracker_play_layers", {}).get(ref.source, {}).get("approval"):
+        raise OriginalUnavailable("The current review could not qualify the inherited Tracker layer.")
     _check_paths(store, head_path(ref), watch)
     _check_paths(store, record_path(pin), watch)
     data = _document(store, pin, LAYER_SCHEMA, owner)
@@ -110,43 +123,49 @@ def _project(inherited, source, directives):
     return project(inherited, directives)
 
 
-def _source_layer(store, owner, archive, level, target, watch):
+def _source_layer(store, owner, archive, level, target, watch, *, for_play=False):
     receipt, receipt_proof, scene = _authorize(store, owner, archive, level, target, watch)
     layer_target = scene["lifetime"] if scene is not None else target
     coordinate = {"archive": archive, "level": level, "target": layer_target}
-    source, pin = _selected(store, owner, address(**coordinate), coordinate, watch)
+    ref = address(**coordinate)
+    source, pin = _selected(store, owner, ref, coordinate, watch)
     approved = receipt["mapping"].get("tracker_layers", ())
     matching = [item for item in approved if item["level"] == level and item.get("lifetime", item["target"]) == layer_target]
     if source is None and matching and not any(item["ref"] is not None for item in matching):
         source = matching[-1].get("absence")
     if source is None or pin is not None and not any(item["ref"] == str(pin) for item in matching):
         raise OriginalUnavailable("Review the V1 tracker layer before opening these settings.")
+    if for_play and receipt.get("tracker_play_layers", {}).get(ref.source, {}).get("approval") != source_approval(pin, source):
+        raise OriginalUnavailable("The current review could not qualify this Tracker layer for play.")
     if scene is not None and not any(item["target"] == target and item.get("scene_original") == scene["original"]
                                      and item.get("lifetime") == layer_target for item in approved):
         raise OriginalUnavailable("The tracked scene has a different historical lifetime.")
     return receipt, receipt_proof, coordinate, source, pin
 
 
-def _inherited(store, owner, archive, level, target, source, receipt, watch):
+def _inherited(store, owner, archive, level, target, source, receipt, watch, identities, for_play):
     fields = builtins()
     if level == "scene":
-        return _view(store, owner, archive, "campaign", source["parent"], watch)["effective"], None
+        return _view(store, owner, archive, "campaign", source["parent"], watch, identities,
+                     for_play=for_play)["effective"], None
     if level != "campaign":
         return fields, None
     parent = source["parent"]
     if parent["mode"] == "live":
-        world = _view(store, owner, archive, "world", parent["target"], watch)
+        world = _view(store, owner, archive, "world", parent["target"], watch, identities, for_play=for_play)
         return world["effective"], world["revision"]
     if parent["mode"] == "pinned":
-        pinned = _pinned(store, owner, archive, target, parent, receipt, watch)
+        pinned = _pinned(store, owner, archive, target, parent, receipt, watch, for_play=for_play)
         effective, _ = _project(fields, pinned, pinned.get("directives"))
+        if identities is not None:
+            _annotate_identities(identities, fields, effective, pinned)
         return effective, parent["ref"]
     if parent["mode"] == "builtins":
         return fields, None
     return None, None
 
 
-def _settings(store, owner, archive, level, source, native, watch):
+def _settings(store, owner, archive, level, source, native, watch, for_play):
     if level == "library":
         setting = native.get("setting", source["value"])
         findings = {"setting": f"tracker_setting_{source['status']}"} if source["status"] in ("invalid", "unavailable") else {}
@@ -163,7 +182,7 @@ def _settings(store, owner, archive, level, source, native, watch):
         return setting, None, default_mode, findings
     if default_mode == "live":
         try:
-            library = _view(store, owner, archive, "library", archive, watch)
+            library = _view(store, owner, archive, "library", archive, watch, for_play=for_play)
         except MISSING:
             return setting, None, default_mode, {**findings, "archive_default": "tracker_setting_unavailable"}
         if "setting" in library["findings"]:
@@ -176,14 +195,26 @@ def _settings(store, owner, archive, level, source, native, watch):
     return setting, None if inherited is None else inherited == "on", default_mode, findings
 
 
-def _view(store, owner, archive, level, target, watch):
-    receipt, receipt_proof, coordinate, source, pin = _source_layer(store, owner, archive, level, target, watch)
+def _annotate_identities(identities, inherited, effective, layer):
+    owned = layer.get("field_lineage", {}).get("owned", {})
+    inherited_keys = {row["key"] for row in inherited}
+    for row in effective:
+        key = row["key"]
+        if key not in inherited_keys:
+            identities[key] = owned.get(key)
+
+
+def _view(store, owner, archive, level, target, watch, identities=None, *, for_play=False):
+    receipt, receipt_proof, coordinate, source, pin = _source_layer(store, owner, archive, level, target, watch,
+                                                                  for_play=for_play)
     native, edit_pin = _selected(store, owner, address(**coordinate, edited=True), coordinate, watch)
     native = native or {}
     directives = native.get("directives", source.get("directives"))
-    setting, enabled, default_mode, settings_findings = _settings(store, owner, archive, level, source, native, watch)
+    setting, enabled, default_mode, settings_findings = _settings(store, owner, archive, level, source, native, watch,
+                                                                  for_play)
     try:
-        inherited, inherited_revision = _inherited(store, owner, archive, level, target, source, receipt, watch)
+        inherited, inherited_revision = _inherited(store, owner, archive, level, target, source, receipt, watch,
+                                                   identities, for_play)
     except MISSING:
         inherited, inherited_revision = None, None
     if level == "library":
@@ -194,6 +225,8 @@ def _view(store, owner, archive, level, target, watch):
         effective, applicability = None, {"fields": "tracker_source_fields_unavailable"}
     else:
         effective, applicability = _project(inherited, source, directives)
+        if identities is not None:
+            _annotate_identities(identities, inherited, effective, native if "directives" in native else source)
     approved = receipt["mapping"].get("tracker_layers", ())
     unassigned = _unassigned(store, owner, archive, target, approved) if level == "campaign" else []
     fingerprint = sha256(render({"receipt": receipt_proof, "paths": watch})).hexdigest()
@@ -209,6 +242,18 @@ def _view(store, owner, archive, level, target, watch):
 def view(store, owner, archive, level, target):
     with store.read_pass():
         return _view(store, owner, archive, level, target, {})
+
+
+def play_settings(store, owner, archive, chat):
+    """Effective native fields with incarnation evidence for the live Tracker consumer."""
+    identities = {row["key"]: f"builtin:{row['key']}" for row in builtins()}
+    watch = {}
+    with store.read_pass():
+        campaign = _view(store, owner, archive, "campaign", str(chat.scope), watch, for_play=True)
+        scene = _view(store, owner, archive, "scene", str(chat), watch, identities, for_play=True)
+    if campaign["enabled"] is not True or scene["effective"] is None:
+        return (), watch
+    return tuple({**row, "identity": identities.get(row["key"])} for row in scene["effective"]), watch
 
 
 def originals(store, owner, archive, level, target):

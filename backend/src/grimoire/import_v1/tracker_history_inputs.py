@@ -31,6 +31,9 @@ class ReviewedTracker:
     directory_state: str
     snapshots: dict = field(default_factory=dict)
     originals: dict = field(default_factory=dict)
+    play: dict = field(default_factory=dict)
+    prior_play: dict = field(default_factory=dict)
+    play_paths: set[str] = field(default_factory=set)
 
 
 def _candidate(entries, path, expected):
@@ -191,7 +194,7 @@ def _partial_cast_campaigns(mapper):
     return partial
 
 
-def capture(mapper):
+def capture(mapper, *, prior_tracker=None):
     """Capture private Tracker evidence inside the reviewed owning campaign."""
     campaigns = {campaign.v1_id: campaign for campaign in mapper.out.campaigns}
     source_scenes = {(row["campaign"], row["path"]): row["identity"] for row in mapper.m["scenes"] if row.get("identity")}
@@ -243,8 +246,7 @@ def capture(mapper):
             if state != "declined" and selected_glob:
                 rebuilt.add(key)
         bindings = {}
-        if scene is not None and (declined_cast or any(key.startswith("r-") and raw is not None
-                                                      for key, (_, raw, _) in candidates.items())):
+        if scene is not None and (candidates or declined_cast):
             bindings = coordinates(scene, response_members(response_ledger(ledgers.get(scope)), lifetime))
         approved_actors = {actor.ref.replace("/", ":", 1) for actor in scene.history.appearances
                            if actor.availability == "available"} if declined_cast else None
@@ -255,6 +257,10 @@ def capture(mapper):
             index = replace(index, entries={key: entry for key, entry in index.entries.items() if key not in declined_keys},
                             original_allowed=False)
         tracker = ReviewedTracker(scene, lifetime, folder, index_path, index, bool(files), directory_state)
+        if not declined_keys and any(row["recorded_status"] == "ok" for row in index.entries.values()):
+            from .tracker_play_inputs import capture_play
+
+            tracker.play = capture_play(mapper, campaign, tracker, bindings, candidates, names, prior_tracker)
         if index.scope_omitted:
             mapper.unresolved(mapper.legacy(index_path), "tracker_index_members_excluded_by_selection")
         native_limits = sum("omitted" in row for row in index.entries.values())
@@ -323,12 +329,15 @@ def approval_guard(mapper, root, root_identity, *, reviewed_lifetimes, reviewed_
     bindings.update(cid for cid, trackers in mapper.tracker_history_inputs.items() if any(tracker.stored_files for tracker in trackers))
     cast_paths, cast_actors = _cast_watches(mapper, bindings)
     expected_root = tuple(root_identity)
+    play_paths = {tuple(path.casefold().split("/")) for trackers in mapper.tracker_history_inputs.values()
+                  for tracker in trackers for path in tracker.play_paths}
+    play_prefixes = {path[:length] for path in play_paths for length in range(1, len(path) + 1)}
 
     def visits(parts):
         if reviewed_visits is not None and not reviewed_visits(parts):
             return False
         folded = tuple(part.casefold() for part in parts)
-        if folded in cast_paths or (folded[:-1] in cast_actors and
+        if folded in play_prefixes or folded in cast_paths or (folded[:-1] in cast_actors and
                                    classify(folded, False).family in ("actor_meta", "card", "persona")):
             return True
         if folded[0] != "campaigns":

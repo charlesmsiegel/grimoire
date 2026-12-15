@@ -394,10 +394,12 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                       if source and source["ref"] and source["inputs"][path]["native"] else unapproved)
             custody = ({"status": "planned", "legacy_id": legacy, **location}
                        if source and path in source["originals"] else unapproved)
+            play = (native if source and source["inputs"][path].get("play") else
+                    {"status": "pending", "reason": "tracker_snapshot_audiences_pending"})
             row["uses"] = [
                 {"operation": "read_tracker_history", **native},
                 {"operation": "read_tracker_history_original", **custody},
-                {"operation": "use_tracker_history_in_play", "status": "pending", "reason": "tracker_snapshot_audiences_pending"},
+                {"operation": "use_tracker_history_in_play", **play},
                 {"operation": "run_tracker_updates", "status": "pending", "reason": "tracker_updates_pending"},
             ]
         elif scheduled_events:
@@ -517,7 +519,7 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
     return {"rows": rows, "total": len(paths), "next_offset": next_offset if next_offset < len(paths) else None}
 
 
-def receipt_page(store, files, archive, owner, *, path=None, offset=0, actor_entries=None):
+def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_context=None, actor_entries=None):
     def verify(key, digest, use):
         if use["operation"] == "open_authored_revision":
             found = store.check_definition(SourceRef.parse(use["ref"]))
@@ -720,9 +722,9 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, actor_ent
             if reviewed_original(store, owner, use["legacy_id"], SourceRef.parse(use["ref"]))["sha256"] != digest:
                 raise ValueError("The retained original does not match this group state")
             return coverage_status(store, owner, use["campaign"], SourceRef.parse(use["group"]), key)
-        elif use["operation"] in ("read_tracker_history", "read_tracker_history_original"):
+        elif use["operation"] in ("read_tracker_history", "read_tracker_history_original", "use_tracker_history_in_play"):
             from .tracker_history_view import coverage
-            return coverage(store, owner, archive, key, digest, use)
+            return coverage(store, owner, archive, key, digest, use, tracker_context=tracker_context)
         elif use["operation"] in ("read_scheduled_event_original", "read_scheduled_events", "advance_scheduled_events",
                                   "director_today", "director_upcoming"):
             from grimoire.core.identity import ScopeRef

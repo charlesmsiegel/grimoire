@@ -20,6 +20,7 @@ from grimoire.core.authority import DIRECTOR
 from grimoire.core.identity import InstanceRef, SourceRef
 from grimoire.core.inference import CallId, InferenceStage, PlannedCall
 from grimoire.core.model import ControlAssignment
+from grimoire.evals.text import contains_normalized_phrase, normalize
 from grimoire.generation import (
     DirectorBrief, GenerationError, HeardLine, NpcBrief, checked_controls, controller,
     decision_messages, decision_options, npc_messages, read_pick, require_director, screen_reply,
@@ -52,6 +53,48 @@ DECISION_MAX_OUTPUT_TOKENS = 8
 _SUPPORTED = frozenset({InferenceStage.NPC_GENERATION, InferenceStage.DIRECTOR_GENERATION})
 PromptObserver = Callable[[CallId, NpcBrief, ModelRequest, RouteChoice], None]
 _PROMPT_OBSERVER: ContextVar[tuple[TurnMeter, PromptObserver] | None] = ContextVar("npc_prompt_observer", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class NpcTrackerRequest:
+    lines: tuple[str, ...]
+    restricted: tuple[str, ...]
+    public: tuple[str, ...]
+    max_input_tokens: int
+    write_guard: Callable
+
+    def messages(self, original, limit):
+        from grimoire.context import estimate_tokens
+
+        role, system = original[0]
+        block = "Tracker state available to this character:\n" + "\n".join(self.lines)
+        with_tracker = ((role, system + "\n\n" + block), *original[1:])
+        budget = self.max_input_tokens if limit is None else min(self.max_input_tokens, limit)
+        if sum(estimate_tokens(value) + 4 for _, value in with_tracker) > budget:
+            return None
+        return with_tracker
+
+    def exposes_private(self, text):
+        reply = normalize(text)
+        repeated = [phrase for phrase in map(normalize, self.restricted) if contains_normalized_phrase(reply, phrase)]
+        if not repeated:
+            return False
+        public = tuple(normalize(prior) for prior in self.public)
+        return any(not any(contains_normalized_phrase(prior, phrase) for prior in public) for phrase in repeated)
+
+
+_NPC_TRACKER: ContextVar[tuple[TurnMeter, Mapping[InstanceRef, NpcTrackerRequest]] | None] = ContextVar(
+    "npc_tracker", default=None)
+
+
+@contextmanager
+def use_npc_tracker(meter: TurnMeter, requests: Mapping[InstanceRef, NpcTrackerRequest]) -> Iterator[None]:
+    """Use reviewed Tracker projections only for this ordinary turn."""
+    token = _NPC_TRACKER.set((meter, requests))
+    try:
+        yield
+    finally:
+        _NPC_TRACKER.reset(token)
 
 
 @contextmanager
@@ -535,6 +578,11 @@ class GenerationRuntime:
                 or not all(isinstance(mode, ContributionMode) for mode in modes.values())):
             raise GenerationError("bad_mode", "modes must name only planned actors and fixed contribution modes")
         modes = dict(modes)
+        turn_tracker = _NPC_TRACKER.get()
+        tracker = turn_tracker[1] if turn_tracker is not None and turn_tracker[0] is meter else {}
+        if (not isinstance(tracker, Mapping) or not set(tracker) <= {brief.actor for brief in briefs}
+                or not all(isinstance(item, NpcTrackerRequest) for item in tracker.values())):
+            raise GenerationError("bad_tracker_context", "Tracker context must name only ordinary actor requests.")
         voices = tuple(brief.voice for brief in briefs) + scene_voices
         cancel = cancel if cancel is not None else CancelToken()
         unwatch = cancel_when_stale(token, cancel)
@@ -564,6 +612,7 @@ class GenerationRuntime:
                         return ended("halted")
                     continue
                 listener = brief.actor if isinstance(brief, NpcBrief) else None
+                tracker_request = tracker.get(listener) if call.stage is InferenceStage.NPC_GENERATION else None
                 spoken = tuple(HeardLine(line.speaker, line.text, line.actor) for line in lines
                                if hears is None or hears(listener, line.actor) is True)
                 guard = send_guard
@@ -571,6 +620,12 @@ class GenerationRuntime:
                     messages = npc_messages(brief, spoken, mode=modes.get(brief.actor))
                     if brief.actor in suggestions:
                         messages = with_suggestion(messages, suggestions[brief.actor])
+                    if tracker_request is not None:
+                        fitted = tracker_request.messages(messages, brief.standing.budget if brief.standing else None)
+                        if fitted is None:
+                            tracker_request = None
+                        else:
+                            messages = fitted
                 else:
                     messages, uses_schedule = fit_director_schedule(brief, spoken)
                     if uses_schedule and director_schedule_guard is not None:
@@ -578,6 +633,7 @@ class GenerationRuntime:
                 # No on_delta: nothing is shown before acceptance, and a consumer would block retries.
                 try:
                     request = self._request(messages)
+                    guard = tracker_request.write_guard if tracker_request is not None else guard
                     guard = _knowledge_send_guard(meter, brief, guard)
                     options = {"send_guard": guard} if guard is not None else {}
                     if picture_reader and any(line.pictures for line in brief.heard):
@@ -594,6 +650,8 @@ class GenerationRuntime:
                     outcomes.append(CallOutcome(call.call_id, result.status, _reason(result)))
                     return ended("cancelled" if result.status == "cancelled" else "halted")
                 rejected = screen_reply(brief, result.reply or "", spoken=spoken, voices=voices)
+                if rejected is None and tracker_request is not None and tracker_request.exposes_private(result.reply or ""):
+                    rejected = "unlearned_secret"
                 if rejected is not None:
                     outcomes.append(CallOutcome(call.call_id, "rejected", rejected))
                     return ended("halted")
@@ -601,7 +659,7 @@ class GenerationRuntime:
                 if isinstance(brief, NpcBrief):
                     lines.append(GeneratedLine(call.call_id, brief.actor, brief.name, brief.voice.actor_revision,
                                                brief.voice.portrayal, result.reply.strip()))  # type: ignore[union-attr]
-                    if observe_prompt is not None and result.accepted_route is not None:
+                    if tracker_request is None and observe_prompt is not None and result.accepted_route is not None:
                         try:
                             observe_prompt(call.call_id, brief, request, result.accepted_route)
                         except Exception:

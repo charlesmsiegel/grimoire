@@ -9,10 +9,9 @@ from grimoire.sync import NoDeviceIdentity, device_of
 from grimoire.sync.documents import NO_VERSION
 from grimoire.sync.keeps import kept_slots, other_peers, read_keeps
 
-from .chronicle_view import _document
 from .tracker_layer_edit import authorize
-from .tracker_layer_records import LAYER_SCHEMA, MARKER, address, head_path
-from .tracker_layer_view import MISSING
+from .tracker_layer_records import MARKER, address, head_path
+from .tracker_layer_view import MISSING, layer_document
 
 
 def _preview(store, owner, ref, coordinate, data):
@@ -23,7 +22,7 @@ def _preview(store, owner, ref, coordinate, data):
         if manifest.owner != owner or manifest.extra.get(MARKER) != coordinate:
             raise OriginalUnavailable("The kept tracker head belongs to a different scope.")
         revision = manifest.heads[f"{ref.kind}/{ref.entity_id}"]
-        payload = _document(store, ref.at(revision), LAYER_SCHEMA, owner)
+        payload = layer_document(store, ref.at(revision), owner)
         if any(payload.get(key) != value for key, value in coordinate.items()):
             raise OriginalUnavailable("The kept tracker fields belong to a different scope.")
         setting = payload.get("setting", payload.get("value"))

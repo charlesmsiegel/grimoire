@@ -37,6 +37,7 @@ class IndexProjection:
     original_allowed: bool
     omissions: tuple[str, ...] = ()
     scope_omitted: bool = False
+    unknown: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -187,7 +188,7 @@ def read_index(raw, snapshot_stems, *, state="available", keys=None, actors=None
         return IndexProjection({key: _reconstructed() for key in sorted(snapshots)},
                                "malformed" if damaged else "absent", False, ("index_envelope",) if damaged else ())
     omissions = set() if safe and _version_one(doc, {"version", "entries"}) else {"index_envelope"}
-    rows = {}
+    rows, unknown = {}, set()
     scope_omitted = False
     for key, entry in entries.items():
         if not _pattern(key, KEY):
@@ -200,9 +201,11 @@ def read_index(raw, snapshot_stems, *, state="available", keys=None, actors=None
             omissions.update(_entry_omissions(entry))
         else:
             omissions.add("index_entry_status")
+            unknown.add(key)
             if key in snapshots:
                 rows[key] = _reconstructed()
-    return IndexProjection(rows, "recorded", not omissions and not scope_omitted, tuple(sorted(omissions)), scope_omitted)
+    return IndexProjection(rows, "recorded", not omissions and not scope_omitted, tuple(sorted(omissions)),
+                           scope_omitted, frozenset(unknown))
 
 
 def _fields(raw):

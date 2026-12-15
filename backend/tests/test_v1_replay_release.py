@@ -1049,7 +1049,7 @@ def response():
     return turn["id"], rid
 
 prior = None
-if {case in ("earlier-different-part", "earlier-approved")!r}:
+if {case in ("earlier-different-part", "earlier-approved", "earlier-waiting")!r}:
     turn, prior = response()
     responses.save_variant(cid, sid, prior, {prefix!r}, "complete")
     responses.update_round(cid, sid, turn, status="complete", completed_response=prior)
@@ -1064,7 +1064,7 @@ if {case == "gap"!r}:
     scenes.append_message(cid, sid, "user", {unrelated!r})
 variant = responses.save_variant(cid, sid, rid, {last!r}, "complete", part="after")
 responses.update_round(cid, sid, turn, status="complete", completed_response=rid)
-if {case != "waiting"!r}:
+if {case not in ("waiting", "earlier-waiting")!r}:
     replay.accept(cid)
     replay.stage(cid)
 if {case == "forged-group-tail"!r}:

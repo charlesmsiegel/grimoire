@@ -9,7 +9,7 @@ from grimoire.cards.v1_access import imported
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from grimoire.comms import Message, Presence, TransmissionError, transmit
 from grimoire.context import Budget
@@ -68,6 +68,7 @@ class Scene:
     imported: ImportedHistory | None = None
     stage: Stage | None = None
     future_revision: str | None = None
+    portrayals: Mapping[InstanceRef, SourceRef] = field(default_factory=dict)
 
     @property
     def on_stage(self) -> tuple[InstanceRef, ...]:

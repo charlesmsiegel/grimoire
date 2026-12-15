@@ -1215,7 +1215,8 @@ class _Mapper:
             self.out.placings.append(Placing(actor.ref, placing.slot, placement, legacy, needs, actor.definition))
 
 
-def map_verified(manifest: Mapping, selection: Selection, read: Callable[[str], bytes], owner: str) -> _Mapper:
+def map_verified(manifest: Mapping, selection: Selection, read: Callable[[str], bytes], owner: str,
+                 *, prior_tracker=None) -> _Mapper:
     """Map selected verified files before assigning destination-specific picture metadata heads."""
     mapper = _Mapper(manifest, selection, read, owner)
     mapper.check_selection()
@@ -1235,7 +1236,7 @@ def map_verified(manifest: Mapping, selection: Selection, read: Callable[[str], 
     from ._instruction_sources import map_files
     map_files(mapper)
     from .tracker_history_inputs import capture as capture_tracker_history
-    mapper.tracker_history_inputs = capture_tracker_history(mapper)
+    mapper.tracker_history_inputs = capture_tracker_history(mapper, prior_tracker=prior_tracker)
     mapper.pictures()
     from ._placement_metadata import map_sidecars
     map_sidecars(mapper)

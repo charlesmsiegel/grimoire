@@ -78,6 +78,22 @@ def contains_marker(text: str, marker: str) -> bool:
     return _marker_pattern(marker).search(normalize(text)) is not None
 
 
+def contains_normalized_phrase(text: str, phrase: str) -> bool:
+    """Match an already normalized phrase without retaining it in a regular-expression cache."""
+    if not phrase:
+        return False
+    left = not _unspaced(phrase[0])
+    right = not _unspaced(phrase[-1])
+    start = text.find(phrase)
+    while start >= 0:
+        stop = start + len(phrase)
+        if (not left or start == 0 or not _WORD.fullmatch(text[start - 1])) and (
+                not right or stop == len(text) or not _WORD.fullmatch(text[stop])):
+            return True
+        start = text.find(phrase, start + 1)
+    return False
+
+
 def first_marker(text: str, markers: tuple[str, ...]) -> int | None:
     """Index of the first marker present in ``text``, if any."""
     for index, marker in enumerate(markers):

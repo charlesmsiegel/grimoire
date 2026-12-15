@@ -84,7 +84,9 @@ from grimoire.prompthistory import (
 from grimoire.providers.meter import TurnMeter
 from grimoire.providers.request import freeze_messages
 from grimoire.runtime import GenerationRuntime, LabelRuntime, RunFence
-from grimoire.runtime.runtime import observe_npc_prompts, use_reviewed_knowledge_guard
+from grimoire.runtime.runtime import (
+    observe_npc_prompts, use_npc_tracker, use_reviewed_knowledge_guard,
+)
 from grimoire.providers.transport import RequestNotSent
 from grimoire.narration_review import ExtractionRuntime
 from . import continuity, steering
@@ -423,16 +425,20 @@ class SceneRunner:
         persona = persona_binding.actor if persona_binding is not None else None
         snap = captured.snapshot
         names: dict[InstanceRef, str] = {}
+        portrayals: dict[InstanceRef, SourceRef] = {}
         for actor in cast_t:
             try:
-                names[actor] = snap.entity(actor).name
+                entity = snap.entity(actor)
+                names[actor] = entity.name
+                if entity.resolved_source is not None:
+                    portrayals[actor] = entity.resolved_source
             except Exception as error:  # 022's refusals: the actor stays nameless, and says why
                 problems.append(("unnamed_actor", f"{actor}:{type(error).__name__}"))
         revision = captured.future_cast["expected"] if captured.future_cast is not None else None
         if revision is not None:
             turns = replace(turns, turns=tuple(replace(t, cast_revision=revision) for t in turns.turns),
                             set_aside=tuple(replace(t, cast_revision=revision) for t in turns.set_aside))
-        scene = Scene(chat, turns, controls, cast_t, persona, names, (), staged, history, stage, revision)
+        scene = Scene(chat, turns, controls, cast_t, persona, names, (), staged, history, stage, revision, portrayals)
         with span("voices"):
             voices = imported_voices(snap, self.authored)
             for actor in scene.cast:
@@ -495,20 +501,25 @@ class SceneRunner:
         if not is_human(player):
             raise _refuse("invalid_field", "a player is a human principal")
         context = self._context(chat)
-        scene = context.scene
         if context.captured.future_cast is not None:
-            return scene.controls
-        for binding in context.captured.chat.active_bindings():
-            actor = binding.actor
-            if actor is None or scene.controller(actor) is not None or _assigned(scene, actor):
-                continue
-            controller = player if binding.role == "persona" else DIRECTOR
+            return context.scene.controls
+        for change in self._unseated_controls(context, player):
             try:
-                self.sovereignty.record(chat.campaign_id, ControlChange(chat.campaign_id, actor.instance_id, controller),
-                                        self.handle)
+                self.sovereignty.record(chat.campaign_id, change, self.handle)
             except AuthorityError as error:
                 raise _refuse("not_seated", str(error)[:200]) from None
         return tuple(self.sovereignty.load(chat.campaign_id).controls)
+
+    @staticmethod
+    def _unseated_controls(context, player):
+        scene = context.scene
+        if context.captured.future_cast is not None:
+            return
+        for binding in context.captured.chat.active_bindings():
+            actor = binding.actor
+            if actor is not None and not _assigned(scene, actor):
+                controller = player if binding.role == "persona" else DIRECTOR
+                yield ControlChange(scene.chat.campaign_id, actor.instance_id, controller)
 
     def _table_now(self, chat: ChatRef, principal: str) -> tuple[frozenset[str], bool]:
         """016's audience as the table stands now, read again from the store (a fence calls it under the store
@@ -782,6 +793,8 @@ class SceneRunner:
         existing = self._checked_decisions(context, record, heard_turns)
         deciders = [actor.instance_id for actor, _ in chosen
                     if self.decisions is not None and actor in self._agendas and actor not in existing]
+        if deciders and any(intention.actor.instance_id in deciders for intention in _played_intentions(record)):
+            raise _refuse("decision_changed", "an actor's earlier decision on this turn could not be recovered")
         # 068: an opt-in presentation suggestion for each speaker, capped per take by the policy; none when off.
         # An actor with an agenda is briefed with its choice, so it is never a planner: a forgone call
         # would only use up the cap another speaker could have had.
@@ -828,16 +841,26 @@ class SceneRunner:
 
         captured = None
         prepared_groups = None
+        tracker = {}
         try:
             with self.store.lock:
                 assemblies = {}
+                ledger = self._knowledge(chat)[0] if chosen else None
                 briefs, intentions = self._briefs(context, chosen, heard_turns, number,
-                                                  existing=existing, assemblies=assemblies)
+                                                  existing=existing, assemblies=assemblies, ledger=ledger)
+                if (ledger is not None and not (ledger.quarantined or ledger.problems) and
+                        _opener is None and not _offscreen and _direction is None and scene.imported is not None):
+                    from grimoire.import_v1.tracker_play_context import context as tracker_context
+
+                    for actor, _ in chosen:
+                        evidence = tracker_context(self.store, self.owner, scene, actor)
+                        if evidence is not None:
+                            tracker[actor] = evidence
                 if _direction is not None:
                     director_view = self._director_brief(context, heard_turns, direction=_direction.text)
                 else:
                     director_view = (self._director_brief(context, (), opener=_opener) if _opener is not None
-                                     else self._director_brief(context, heard_turns, offscreen=True) if _offscreen
+                                     else self._director_brief(context, heard_turns, offscreen=True) if _offscreen and director
                                      else self._director(context, heard_turns) if director else None)
                 if _director_groups:
                     from .group_state import context as group_context
@@ -881,19 +904,38 @@ class SceneRunner:
         meter = TurnMeter(TurnUsageLedger(plan))
         silent = tuple(voice for actor, voice in self._voices(context) if actor not in {a for a, _ in chosen})
         decision_outcomes = {}
+        decisions = existing
         try:
             try:
                 knowledge_guard = partial(self._guard_reviewed_knowledge, scene)
                 with span("provider", calls=len(plan.calls)), use_reviewed_knowledge_guard(meter, knowledge_guard):
                     if self.decisions is not None:
-                        briefs, intentions = self._decide(context, record, stored, running, plan, meter,
-                                                          token, assemblies, existing, decision_outcomes)
+                        briefs, intentions, decisions = self._decide(context, record, stored, running, plan, meter,
+                                                                     token, assemblies, existing, decision_outcomes)
                     if captured is not None:
                         # Review the exact model-selected or replayed choices briefed below. Keep the
                         # pre-provider facts and freshness fence: a decision call must not refresh canon.
                         captured = replace(captured, facts=replace(captured.facts, intentions=tuple(
                             brief.intention for brief in briefs if brief.intention is not None)))
                     provider_options = generation_guard(self.store, scene)
+                    tracker_requests = {}
+                    if tracker:
+                        from grimoire.import_v1.tracker_play_projection import prompt_lines
+                        from grimoire.runtime.runtime import NpcTrackerRequest
+
+                        public = _tracker_public_prose(scene)
+                        for brief in briefs:
+                            evidence = tracker.get(brief.actor)
+                            if evidence is None:
+                                continue
+                            lines, restricted = prompt_lines(evidence.projection, brief, self.secrets)
+                            if not lines:
+                                continue
+                            guard = partial(self._guard_tracker, chat, by, context, stored, number, token, brief.actor,
+                                            rooms[brief.actor], evidence, decisions, (lines, restricted), bool(self.secrets),
+                                            provider_options.get("send_guard"))
+                            tracker_requests[brief.actor] = NpcTrackerRequest(lines, restricted, public,
+                                                                             self.budget.max_tokens, guard)
                     if prepared_groups is not None and prepared_groups.groups:
                         provider_options["send_guard"] = partial(
                             self._guard_group_state, chat, by, context, stored, number, token,
@@ -907,7 +949,8 @@ class SceneRunner:
 
                         provider_options["director_schedule_guard"] = event_send_guard(self.store, self.owner, chat, director_view[2],
                                                                             provider_options.get("send_guard"))
-                    with observe_npc_prompts(meter, observe_prompt if ticket is not None else None):
+                    with (observe_npc_prompts(meter, observe_prompt if ticket is not None else None),
+                          use_npc_tracker(meter, tracker_requests)):
                         outcome = self.runtime.run_turn(meter, briefs, controls=scene.controls,
                                                         director=director_view[0] if director_view else None,
                                                         token=token, scene_voices=silent, hears=_hearing(scene, rooms),
@@ -937,11 +980,20 @@ class SceneRunner:
     # -- generation helpers -----------------------------------------------------------------------
 
     def _checked_decisions(self, context: _Context, record: TurnRecord | None,
-                           turns: Sequence[TurnRecord]) -> dict[InstanceRef, DecisionRecord]:
+                           turns: Sequence[TurnRecord], *, verify_durable: bool = False) -> dict[InstanceRef, DecisionRecord]:
         """Read and replay every saved decision on the open turn under actual actor control."""
         if self.decisions is None or record is None:
             return {}
-        existing = {entry.record.actor: entry.record for entry in self.decisions.decisions(record.ref)}
+        entries = self.decisions.decisions(record.ref)
+        if verify_durable and entries != self.decisions.decisions(record.ref, fresh=True):
+            raise _refuse("decision_changed", "a saved decision differs from the durable turn record")
+        existing = {entry.record.actor: entry.record for entry in entries}
+        if verify_durable:
+            for intention in _played_intentions(record):
+                decision = existing.get(intention.actor)
+                chosen = (intention.goal_id, intention.approach_id) if intention.approach_id is not None else None
+                if decision is None or decision.chosen != chosen:
+                    raise _refuse("decision_changed", "an earlier played decision could not be verified")
         if any(actor not in self._agendas for actor in existing):
             raise _refuse("agenda_changed", "a recorded decision no longer has its authored agenda")
         if existing:
@@ -1038,22 +1090,23 @@ class SceneRunner:
                                                                                      requested_by=DIRECTOR)
             return ledger, _latest(ledger.knowledge)
 
-    def _actor_assembly(self, context, actor, voice, turns, ledger, *, recorded=None, budget=None):
+    def _actor_assembly(self, context, actor, voice, turns, ledger, *, recorded=None, budget=None, read_memory=True):
         """One shared pack/brief assembly for generation and read-only inspection. ``budget`` replaces the
         runner's own for a read-only answer only (085's preview packs once without limits to see what was shed)."""
         with span("brief.npc") as timed:
-            built = self._assemble_actor(context, actor, voice, turns, ledger, recorded=recorded, budget=budget)
+            built = self._assemble_actor(context, actor, voice, turns, ledger, recorded=recorded, budget=budget,
+                                         read_memory=read_memory)
             timed.count(heard=len(built["brief"].heard))
             return built
 
-    def _assemble_actor(self, context, actor, voice, turns, ledger, *, recorded=None, budget=None):
+    def _assemble_actor(self, context, actor, voice, turns, ledger, *, recorded=None, budget=None, read_memory=True):
         scene, snap, chat = context.scene, context.captured.snapshot, context.scene.chat
         as_of = _latest(ledger.knowledge)
         _, bare = outcome_lines(self, turns, scene.names)
         heard = heard_for(turns, actor, scene.names, before=scene.imported, outcomes=bare)
         seen = _perceived(scene, actor)
         knowledge = actor_knowledge(ledger.knowledge, actor, as_of=as_of)
-        memory = self._dossier(actor, as_of, knowledge)
+        memory = self._dossier(actor, as_of, knowledge) if read_memory else None
         if memory is not None:  # the pack, the brief and the agenda's choice all read the corrected projection
             knowledge = corrected_knowledge(knowledge, memory)
         with span("pack") as packed:
@@ -1128,10 +1181,11 @@ class SceneRunner:
             raise _refuse("memory_unreadable", "the actor's consolidated memory cannot be read") from None
 
     def _briefs(self, context: _Context, chosen, turns: Sequence[TurnRecord], take: int,
-                *, existing=None, assemblies=None) -> tuple[list, tuple[Intention, ...]]:
+                *, existing=None, assemblies=None, ledger=None) -> tuple[list, tuple[Intention, ...]]:
         if not chosen:
             return [], ()
-        ledger, _ = self._knowledge(context.scene.chat)
+        if ledger is None:
+            ledger, _ = self._knowledge(context.scene.chat)
         briefs, intentions = [], []
         for actor, voice in chosen:
             built = self._actor_assembly(context, actor, voice, turns, ledger,
@@ -1145,6 +1199,7 @@ class SceneRunner:
 
     def _decide(self, context, record, stored, running, plan, meter, token, assemblies, existing, outcomes):
         scene = context.scene
+        decisions = dict(existing)
         for call in plan.calls:
             if call.stage is not InferenceStage.DECISION:
                 continue
@@ -1186,11 +1241,11 @@ class SceneRunner:
                 current_voice = self._speakers(current_context, (actor,))[0][1]
                 self._actor_assembly(current_context, actor, current_voice, current.records,
                                      self._knowledge(record.chat)[0], recorded=decided)
-                self.decisions.record(decided)
+                decisions[actor] = self.decisions.record(decided).record
         briefs = [built["brief"] for built in assemblies.values()]
         intentions = tuple(_intention(running.take, built["choice"], _sight(scene, actor))
                            for actor, built in assemblies.items() if built["choice"] is not None)
-        return briefs, intentions
+        return briefs, intentions, decisions
 
     def _choose(self, context: _Context, ledger, agenda: Agenda, knowledge, brief,
                 seen: Sequence[InstanceRef]) -> Choice:
@@ -1243,6 +1298,52 @@ class SceneRunner:
             brief = self._director(context, scene.records)[0]
             current = group_context(self.store, self.owner, scene, scene.records, brief, self.budget)
             return {"groups": current.groups, "pending": current.pending}
+
+    @contextmanager
+    def _guard_tracker(self, chat, by, original, running, number, token, actor, prepared_room,
+                       expected, decisions, prompt, had_secrets, history_guard):
+        from grimoire.import_v1.tracker_play_context import context as tracker_context
+        from grimoire.import_v1.tracker_play_projection import prompt_lines
+
+        with self.store.read_pass(), (history_guard() if history_guard is not None else nullcontext()):
+            try:
+                context = self._context(chat)
+                scene = context.scene
+                principal = self._principal(scene, by)
+                self._ready(scene)
+                check_presented(self, chat, _table_audience(scene, principal), complete=_table_known(scene))
+                current = scene.turns.last
+                if (token.stale or current is None or current.etag != running.etag or current.record.ref != running.record.ref
+                        or current.record.running is None or current.record.running.take != number
+                        or context.captured.chat_etag != original.captured.chat_etag
+                        or context.captured.scope_etag != original.captured.scope_etag
+                        or scene.controls != original.scene.controls
+                        or tracker_context(self.store, self.owner, scene, actor) != expected
+                        or _tracker_public_prose(scene) != _tracker_public_prose(original.scene)):
+                    raise RequestNotSent("tracker_changed")
+                try:
+                    recorded = self._checked_decisions(context, current.record, scene.records, verify_durable=True)
+                    if recorded != decisions:
+                        raise RequestNotSent("tracker_changed")
+                    (_, voice), = self._speakers(context, (actor,))
+                    current_room = _room(scene, actor)
+                except SceneRefused as error:
+                    raise RequestNotSent("tracker_changed") from error
+                if current_room != prepared_room:
+                    raise RequestNotSent("tracker_changed")
+                ledger, _ = self._knowledge(chat)
+                if ledger.quarantined or ledger.problems:
+                    raise RequestNotSent("tracker_changed")
+                if had_secrets or self.secrets:
+                    brief = self._actor_assembly(context, actor, voice, scene.records, ledger,
+                                                 recorded=recorded.get(actor))["brief"]
+                    if prompt_lines(expected.projection, brief, self.secrets) != prompt:
+                        raise RequestNotSent("tracker_changed")
+            except RequestNotSent:
+                raise
+            except Exception as error:
+                raise RequestNotSent("tracker_unavailable") from error
+            yield
 
     @contextmanager
     def _guard_group_state(self, chat, by, original, running, number, token, expected, history_guard):
@@ -1895,6 +1996,19 @@ def _agendas(agendas: object) -> dict[InstanceRef, Agenda]:
     return by_actor
 
 
+def _played_intentions(record: TurnRecord) -> tuple[Intention, ...]:
+    """Find choices corroborated by a delivered native Actor line on this turn."""
+    delivered = set()
+    for take in record.takes:
+        if take.origin != "generated":
+            continue
+        accepted = {call.actor_id for call in take.calls
+                    if call.stage is InferenceStage.NPC_GENERATION and call.status == "accepted"}
+        delivered.update((take.take, line.actor) for line in take.lines
+                         if line.actor is not None and line.actor.instance_id in accepted)
+    return tuple(intention for intention in record.intentions if (intention.take, intention.actor) in delivered)
+
+
 def _intention(take: int, choice: Choice, perceived: tuple[InstanceRef, ...] | None = None) -> Intention:
     """The turn record's account of ``choice``: what was pursued and refused, the approaches weighed up to the
     chosen one and those after it a limit forbids, and why. The rest after the choice (outranked, or unmet)
@@ -1963,6 +2077,27 @@ def _hearing(scene: Scene, rooms: Mapping[InstanceRef, tuple[InstanceRef, ...]])
 def _table(scene: Scene) -> tuple[InstanceRef, ...] | None:
     """A staged take's player characters, by control as it is written (``Take.players``); ``None`` with no stage."""
     return None if scene.stage is None else scene.players
+
+
+def _tracker_public_prose(scene: Scene) -> tuple[str, ...]:
+    """Only independently recorded prose that the entire current cast could hear."""
+    cast = frozenset(scene.cast)
+    if not cast or not _table_known(scene):
+        return ()
+    public = []
+    players = {scene.controller(actor) for actor in scene.players}
+    historical = scene.imported
+    if historical is not None and historical.by_actor and cast <= historical.listeners:
+        public.extend(line.text for line in historical.heard)
+    for turn in scene.records:
+        public.extend(post.text for post in turn.posts if not post.private and cast.issubset(post.audience))
+        kept = turn.kept
+        if kept is not None:
+            table = frozenset(kept.players or ()) if kept.on_stage is not None else None
+            public.extend(line.text for line in turn.visible(None) if cast.issubset(line.audience)
+                          and (table is None or (table.intersection(line.audience)
+                                                 and all(_heard(scene, kept, line, player) for player in players))))
+    return tuple(public)
 
 
 def _here(scene: Scene) -> tuple[InstanceRef, ...] | None:

@@ -81,14 +81,28 @@ def _apply_layer(fields, layer, scene):
         fields[key] = {"key": key, **props}
 
 
-def visual_field_proof(layers):
-    """Rebuild the release digest and the active, present-aware visual allowlist."""
+def _effective_fields(layers):
     fields = {key: {"key": key, "label": label, "type": kind, "aware": aware, "hint": hint}
               for key, label, kind, aware, hint in _DEFAULT_FIELDS}
     fields["visible_mood"]["options"] = sorted(VISIBLE_MOODS)
     fields.update({key: {"aware": "present"} for key in SPRITE_FIELDS})
     for index, layer in enumerate(layers):
         _apply_layer(fields, layer, scene=index == 2)
+    return fields
+
+
+def _narrative_fields(fields):
     narrative = [field for key, field in fields.items() if key not in SPRITE_FIELDS]
-    digest = _sha(json.dumps(narrative, sort_keys=True))[:16]
+    return _sha(json.dumps(narrative, sort_keys=True))[:16], narrative
+
+
+def narrative_field_proof(layers):
+    """The full narrative definition list that the released Tracker hashed."""
+    return _narrative_fields(_effective_fields(layers))
+
+
+def visual_field_proof(layers):
+    """Rebuild the release digest and the active, present-aware visual allowlist."""
+    fields = _effective_fields(layers)
+    digest, _ = _narrative_fields(fields)
     return digest, {key for key in VISUAL_FIELDS if not fields[key].get("off") and fields[key]["aware"] == "present"}

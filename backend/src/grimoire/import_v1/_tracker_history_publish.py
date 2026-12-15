@@ -7,7 +7,8 @@ from grimoire.store.jsonfmt import etag
 from .chronicle_records import revision
 from .tracker_history_bindings import coordinates, response_ledger, response_members
 from .tracker_history_records import (
-    EDITION, MARKER, SNAPSHOT, address, evidence_digest, head_path, held, record_path, row_pages, snapshot_address,
+    EDITION, MARKER, PLAY_WITNESS, SNAPSHOT, address, evidence_digest, head_path, held, play_witness_address,
+    record_path, row_pages, snapshot_address,
 )
 
 
@@ -52,6 +53,75 @@ def _record(plan, coordinate, ref, key, case, original, legacy):
     except (ValueError, TypeError, StoreError):
         plan._unresolve(legacy, "tracker_snapshot_record_unavailable", case["path"])
         return None
+
+
+def _play_record(plan, coordinate, snapshot, key, witness, layers, field_approvals, known_snapshot, legacy):
+    fields = []
+    scope = coordinate["scope"]
+    for field in witness["fields"]:
+        if field["origin"] == "builtins":
+            fields.append({**field, "identity": f"builtin:{field['key']}"})
+            continue
+        matching = [row for row in layers if row["path"].casefold() == field["origin"].casefold()]
+        identities = {token for row in matching if (token := row.get("field_incarnations", {}).get(field["key"])) is not None}
+        if len(identities) == 1:
+            fields.append({**field, "identity": identities.pop()})
+    original = field_approvals.get(key)
+    field_pin = None
+    if original is not None:
+        field_pin, original_fields = original
+        by_key = {field["key"]: field for field in original_fields}
+        historical = []
+        for field in fields:
+            if field["origin"] == "builtins":
+                historical.append(field)
+                continue
+            earlier = by_key.get(field["key"])
+            if (earlier is not None and earlier["type"] == field["type"]
+                    and earlier["origin"].casefold() == field["origin"].casefold()):
+                historical.append(earlier)
+        if historical == fields:
+            field_pin = None
+        fields = historical
+    elif key in field_approvals:
+        fields = [field for field in fields if field["origin"] == "builtins"]
+        plan._unresolve(legacy, "tracker_historical_field_identity_unavailable")
+    elif known_snapshot:
+        retired = {key for layer in layers for key in layer.get("retired_fields", ())}
+        continuing = [field for field in fields if field["origin"] == "builtins" or field["key"] not in retired]
+        if continuing != fields:
+            plan._unresolve(legacy, "tracker_historical_field_identity_unavailable")
+        fields = continuing
+    evidence = {**witness, "fields": fields, **({"field_witness": field_pin} if field_pin is not None else {})}
+    payload = {**coordinate, "key": key, "snapshot": str(snapshot.address), "evidence": evidence}
+    try:
+        record = revision(play_witness_address(snapshot.address.source, payload), PLAY_WITNESS, plan.owner, payload)
+        if (plan.store.definition_fits(record.address) and not held(plan.store, record_path(record.address))
+                and _select(plan, record.address, legacy, record) is not None):
+            if field_pin is not None:
+                plan.tracker_field_witnesses.setdefault((scope, coordinate["lifetime"]), {})[key] = field_pin
+            return str(record.address)
+    except (ValueError, TypeError, StoreError):
+        pass
+    plan._unresolve(legacy, "tracker_play_witness_unavailable")
+    return None
+
+
+def _field_approvals(plan, coordinate, keys):
+    from .tracker_history_view import _UNAVAILABLE, registered_play_fields
+
+    scope, lifetime = coordinate["scope"], coordinate["lifetime"]
+    earlier = [entry for row in plan.receipts.mapping.get("tracker_history", ())
+               if row["scope"] == scope and row["lifetime"] == lifetime
+               for entry in row["inputs"].values() if entry["key"] in keys]
+    known = {entry["key"] for entry in earlier}
+    registered = {entry["key"] for entry in earlier if entry.get("play")}
+    if not registered:
+        return known, {}
+    try:
+        return known, registered_play_fields(plan.store, plan.owner, plan.archive_id, scope, lifetime, registered)
+    except _UNAVAILABLE:
+        return known, dict.fromkeys(registered)
 
 
 def _undo_pending(plan, before):
@@ -100,16 +170,21 @@ def _publish(plan, mapper, scope, campaign, tracked, ledger, owned_originals):
         return
 
     bindings = coordinates(tracked.scene, response_members(ledger, tracked.lifetime)) if chat is not None else {}
-    keys = tracked.index.entries.keys() | tracked.snapshots.keys() | set(bindings)
+    custom_fields = {key for key, witness in tracked.play.items()
+                     if any(field["origin"] != "builtins" for field in witness["fields"])}
+    known_snapshots, field_approvals = _field_approvals(plan, coordinate, custom_fields)
+    layers = [row for row in plan.tracker_layers if row["target"] in (scope, campaign.world)
+              or row.get("lifetime") == f"{scope}/tracker/{tracked.lifetime}"]
+    keys = tracked.index.entries.keys() | tracked.snapshots.keys() | tracked.index.unknown
     staged_before = set(plan.targets)
     rows = {}
+    snapshots = {}
     for key in sorted(keys):
         case = tracked.snapshots.get(key)
         index = tracked.index.entries.get(key)
-        if case is None and index is None:
-            continue
         bound = bindings.get(key)
-        item = {"binding": bound, "index": index, "status": case["status"] if case else "absent", "snapshot": None}
+        status = case["status"] if case else "unavailable" if key in tracked.index.unknown else "absent"
+        item = {"binding": bound, "index": index, "status": status, "snapshot": None}
         if case is not None:
             item["path"] = case["path"]
             if case["body"] is not None:
@@ -118,11 +193,32 @@ def _publish(plan, mapper, scope, campaign, tracked, ledger, owned_originals):
                     item["status"] = "unavailable"
                 else:
                     item["snapshot"] = str(record.address)
+                    if bound is not None and bound["active"] and not bound["hidden"]:
+                        snapshots[key] = record
+                    if key in snapshots and key not in tracked.play:
+                        plan._unresolve(mapper.legacy(case["path"]), "tracker_actor_context_proof_pending", case["path"])
         rows[key] = item
+    for key, witness in tracked.play.items():
+        if key not in snapshots:
+            continue
+        legacy_snapshot = mapper.legacy(rows[key]["path"])
+        parent = witness.get("checkpoint_parent")
+        if parent is not None:
+            parent_pin = rows.get(parent, {}).get("play_witness")
+            if parent_pin is None:
+                plan._unresolve(legacy_snapshot, "tracker_actor_context_proof_pending", rows[key]["path"])
+                continue
+            witness = {**witness, "checkpoint_parent": parent_pin}
+        play = _play_record(plan, coordinate, snapshots[key], key, witness, layers, field_approvals,
+                            key in known_snapshots, legacy_snapshot)
+        if play is not None:
+            rows[key]["play_witness"] = play
     for file, entry in inputs.items():
         key = entry["key"]
         entry["native"] = (tracked.index.state in ("recorded", "malformed") if key is None
                            else rows[key]["snapshot"] is not None)
+        if (any(row.get("play_witness") for row in rows.values()) if key is None else rows[key].get("play_witness")):
+            entry["play"] = True
     data = {**coordinate, "chat": chat, "scene_original": scene_original,
             "removed": not tracked.stored_files and tracked.directory_state != "unavailable",
             "directory": tracked.directory_state, "inputs_digest": evidence_digest(inputs),
