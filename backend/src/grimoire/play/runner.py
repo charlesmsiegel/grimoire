@@ -86,7 +86,7 @@ from grimoire.providers.meter import TurnMeter
 from grimoire.providers.request import freeze_messages
 from grimoire.runtime import GenerationRuntime, LabelRuntime, RunFence
 from grimoire.runtime.runtime import (
-    observe_npc_prompts, use_npc_tracker, use_response_turn_options, use_reviewed_knowledge_guard,
+    observe_npc_prompts, use_npc_tracker, use_response_turn_options, use_reviewed_knowledge_guard, use_turn_sampling,
 )
 from grimoire.providers.transport import RequestNotSent
 from grimoire.narration_review import ExtractionRuntime
@@ -231,6 +231,7 @@ class SceneRunner:
         self.clock = clock
         self.scenes = SceneLibrary(store, handle, owner=owner)
         self.sovereignty = SovereigntyLedger(authority)
+        self.scene_sampling = None
 
     # -- reading ----------------------------------------------------------------------------------
 
@@ -967,9 +968,13 @@ class SceneRunner:
 
                         provider_options["director_schedule_guard"] = event_send_guard(self.store, self.owner, chat, director_view[2],
                                                                             provider_options.get("send_guard"))
+                    sampler = self.scene_sampling
+                    sampling = (sampler(chat.campaign_id)
+                                if sampler is not None and _opener is None and _direction is None and not _offscreen else None)
                     with (observe_npc_prompts(meter, observe_prompt if ticket is not None else None),
                           use_npc_tracker(meter, tracker_requests),
-                          use_response_turn_options(meter, response_options)):
+                          use_response_turn_options(meter, response_options),
+                          use_turn_sampling(meter, sampling)):
                         outcome = self.runtime.run_turn(meter, briefs, controls=scene.controls,
                                                         director=director_view[0] if director_view else None,
                                                         token=token, scene_voices=silent, hears=_hearing(scene, rooms),

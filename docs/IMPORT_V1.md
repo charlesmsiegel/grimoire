@@ -14,6 +14,12 @@ Including saved API keys places them in the device's Windows Credential Manager,
 
 Choose a saved connection in **Models and costs** to use it. Switching also works with the V1 archive offline. [Model settings](INFERENCE_UI.md)
 
+## Imported scene sampling
+
+Whole-library review includes V1 sampler presets. A selected campaign includes the presets referenced by its reviewed scene preferences and exact lookup evidence, including a referenced preset that is absent. Use [Models and costs](INFERENCE_UI.md#imported-scene-sampling) to inspect and correct the catalog, review scope choices, and approve models for ordinary scene generation. Exact original preset JSON remains downloadable after the V1 source is disconnected.
+
+The import records source-qualified selection evidence from the relevant settings headers. It copies preset files and records their origins. Device setup owns the source provider proof, route mapping and model capability. The Import report lists original custody, catalog availability and pending controls separately. V1 settings with an unverified virtual overlay remain pending until there is enough evidence to restore the effective choice.
+
 ## Flow
 
 ```python

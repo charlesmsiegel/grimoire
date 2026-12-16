@@ -224,6 +224,7 @@ class Snapshot:
     _cached_bytes: int = 0
     _actor_directories: dict = field(default_factory=dict, repr=False)
     _native_children: dict = field(default_factory=dict, repr=False)
+    _sampler_paths: dict = field(default_factory=dict, repr=False)
 
     # ---- lifecycle ----------------------------------------------------------------
 
@@ -285,6 +286,9 @@ class Snapshot:
             for (parent, name), result in self._native_children.items():
                 if again.native_child(parent, name) != result:
                     raise SourceChanged.during_read("/".join((*parent, name)), "native lookup changed")
+            for requested, result in self._sampler_paths.items():
+                if again.sampler_path(requested) != result:
+                    raise SourceChanged.during_read(requested, "sampler preset lookup changed")
         finally:
             again.close()
 
@@ -369,6 +373,8 @@ class Snapshot:
 
     def _flat_lower_alias(self, parts: tuple[str, ...], dfd: int | None, info: os.stat_result, layout: Layout) -> bool:
         """Observe whether the tagged lowercase coordinate reaches this exact file or directory."""
+        from ._sampling import DIRECTORY
+
         actual = parts[-1]
         flat = len(parts) == 4 and parts[0] in ("worlds", "campaigns") and parts[2] in _layout.FLAT_KINDS
         plugin_directory = len(parts) == 1 and actual.casefold() == "calendars" and stat.S_ISDIR(info.st_mode)
@@ -382,9 +388,15 @@ class Snapshot:
         tracker = _tracker_coordinate(parts, info, layout)
         replay = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() == "replay.json"
         commitments = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() == "commitments.json"
+        sampler_dir = len(parts) == 1 and actual.casefold() == DIRECTORY and stat.S_ISDIR(info.st_mode)
+        sampler_file = (len(parts) == 2 and parts[0].casefold() == DIRECTORY and actual.casefold().endswith(".json")
+                        and stat.S_ISREG(info.st_mode))
         name = actual.casefold() if plugin_directory or clock_path or journal or standing or tracker else actual.lower()
-        if (not (flat or plugin_directory or clock_path or journal or standing or quick_replies or tracker or commitments or replay)
-                or name == actual or not name.isascii()):
+        if sampler_file and name == actual:
+            name = actual.upper()
+        if (not (flat or plugin_directory or clock_path or journal or standing or quick_replies or tracker or commitments or replay
+                 or sampler_dir or sampler_file) or name == actual
+                or not (sampler_dir or sampler_file) and not name.isascii()):
             return False
         try:
             alias = self._lstat((*parts[:-1], name), dfd)
@@ -677,6 +689,60 @@ class Snapshot:
     def is_dir(self, path: str) -> bool:
         entry = self.entries.get(path)
         return entry is not None and entry.kind == "dir" and entry.disposition == _layout.DIRECTORY
+
+    def sampler_path(self, requested):
+        """Observe the requested preset spelling directly within the pinned source."""
+        from ._sampling import DIRECTORY
+        from ._text import safe_id
+
+        parent, separator, name = requested.partition("/")
+        if parent != DIRECTORY or not separator or not name.endswith(".json") or not safe_id(name[:-5]):
+            raise ValueError("invalid sampler filename coordinate")
+        if requested not in self._sampler_paths:
+            self._sampler_paths[requested] = self._sampler_file(parent, name)
+        return self._sampler_paths[requested]
+
+    def _sampler_file(self, directory, name):
+        fd = None
+        parent = ()
+        try:
+            if not self.descriptor_walk:
+                self._same_directory(())
+            root = self._lstat((directory,), self._root_fd)
+            if _is_reparse(root) or not stat.S_ISDIR(root.st_mode):
+                return {"status": "unavailable"}
+            key = root.st_dev, root.st_ino
+            actual = self._directory_names.get(("", key))
+            if actual is None or actual.casefold() != directory:
+                return {"status": "unavailable"}
+            parent = (actual,)
+            if self.descriptor_walk:
+                fd = self._open_dir(parent)
+            else:
+                self._same_directory(parent)
+            info = self._lstat((*parent, name), fd)
+            if _is_reparse(info) or not stat.S_ISREG(info.st_mode):
+                return {"status": "unavailable"}
+            identity = info.st_dev, info.st_ino
+            exact = f"{actual}/{name}"
+            if self.is_file(exact) and self.entries[exact].identity == identity:
+                return {"status": "present", "path": exact}
+            matches = [path for path, entry in self.entries.items() if path.rpartition("/")[0] == actual
+                       and entry.identity == identity and self.is_file(path)]
+            if len(matches) > 1:
+                matches = [path for path in matches if path.rsplit("/", 1)[-1].casefold() == name.casefold()]
+            return {"status": "present", "path": matches[0]} if len(matches) == 1 else {"status": "unavailable"}
+        except FileNotFoundError:
+            return {"status": "absent"}
+        except (OSError, ValueError):
+            return {"status": "unavailable"}
+        finally:
+            if fd is not None:
+                os.close(fd)
+            elif not self.descriptor_walk:
+                self._same_directory(())
+                if parent:
+                    self._same_directory(parent)
 
     def is_file(self, path: str) -> bool:
         entry = self.entries.get(path)

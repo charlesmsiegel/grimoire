@@ -284,6 +284,7 @@ class _Mapper:
         self.read = read
         self.owner = owner
         self.out = Desired()
+        self.scene_sampling = manifest.get("scene_sampling", {})
         #: (world, base, record, version) -> pinned definition ref
         self.portrayals: dict[tuple[str, str, str, str], SourceRef] = {}
         #: (V1 campaign, family/actor, version) -> independently authored campaign portrayal
@@ -1237,6 +1238,8 @@ def map_verified(manifest: Mapping, selection: Selection, read: Callable[[str], 
     map_files(mapper)
     from .tracker_history_inputs import capture as capture_tracker_history
     mapper.tracker_history_inputs = capture_tracker_history(mapper, prior_tracker=prior_tracker)
+    from .scene_sampler_records import capture as capture_sampler_presets
+    capture_sampler_presets(mapper, manifest)
     mapper.pictures()
     from ._placement_metadata import map_sidecars
     map_sidecars(mapper)

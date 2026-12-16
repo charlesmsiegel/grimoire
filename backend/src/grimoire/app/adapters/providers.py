@@ -15,6 +15,8 @@ from grimoire.app.adapter import Adapter, AdapterContext
 from grimoire.app.inference import InferenceApi, SettingsFile, settings_usable
 from grimoire.textapi import TextApi
 
+from .provider_sampling import OPS as SAMPLER_OPS
+
 #: Where a text API holds its settings ops: on the text API itself, so they live exactly as long as it does (a
 #: table keyed by it would be held alive by the ops, which hold the text API).
 _ATTRIBUTE = "_providers_settings"
@@ -57,8 +59,8 @@ def _op(name: str):  # type: ignore[no-untyped-def]
 
 #: The ops, called as ``providers.<name>`` (docs/INFERENCE_UI.md).
 OPS = ("models", "activate_profile", "check_models", "save_models", "usage", "diagnostics", "test_call", "context", "save_agenda",
-       "preview_context")
+       "preview_context", "sampler_capabilities", "sampler_capability_save")
 
-ADAPTER = Adapter("providers", owner="112", ops={name: _op(name) for name in OPS})
+ADAPTER = Adapter("providers", owner="112", ops={**{name: _op(name) for name in OPS}, **SAMPLER_OPS})
 
 __all__ = ["ADAPTER", "OPS", "configure", "table", "usable"]

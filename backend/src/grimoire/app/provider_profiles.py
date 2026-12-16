@@ -44,6 +44,10 @@ def _digest(value):
     return hashlib.sha256(_encoded(value)).hexdigest()
 
 
+def imported_profile_id(origin, source_id):
+    return "v1-" + _digest([origin, source_id])[:32]
+
+
 def _default_auth(kind, base_url, had_key):
     if had_key:
         return "missing"
@@ -256,7 +260,7 @@ class ProfileStore:
         pending = []
         seen = set()
         for conn in connections:
-            pid = "v1-" + _digest([origin, conn.source_id])[:32]
+            pid = imported_profile_id(origin, conn.source_id)
             had_key = conn.key is not None
             row = {"id": pid, "name": conn.name, "kind": conn.kind, "base_url": conn.base_url,
                    "protocol": conn.protocol, "models": list(conn.models), "primary": conn.primary,

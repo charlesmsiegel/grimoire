@@ -15,6 +15,8 @@ import re
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
+from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 
 from grimoire.core.inference import InferencePolicy
@@ -34,7 +36,7 @@ EXTRACTOR_PRINCIPAL = "app:continuity-extractor"
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 KEYS = frozenset({"vision", "provider_id", "base_url", "model", "key_env", "max_tokens_field", "max_output_tokens", "protocol", "assistant_prefill",
                   "director", "critique", "decision", "planning", "preparation", "authoring", "agendas", "fallbacks", "attempts", "price_prompt", "price_reply", "price_cached"})
-DEVICE_KEYS = KEYS | {"profile_id", "profile_requires_key", "profile_models"}
+DEVICE_KEYS = KEYS | {"profile_id", "profile_requires_key", "profile_models", "temperature_capabilities", "sampling_sources"}
 PROFILE_ID = re.compile(r"v1-[0-9a-f]{32}")
 #: The optional prices, per million tokens, of the configured ``model`` (not of its fallbacks): what one prompt
 #: token, one reply token and one cached prompt token cost. Decimal text, never a JSON number, so no price is
@@ -92,6 +94,8 @@ class ModelConfig:
     profile_id: str | None = None
     profile_models: tuple[tuple[str, str], ...] = ()
     vision: str = "auto"
+    temperature_capabilities: tuple[tuple[str, float, float], ...] = ()
+    sampling_sources: tuple[tuple[str, dict], ...] = ()
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -205,7 +209,61 @@ def parse_model_config(raw: object, *, device_settings: bool = False) -> ModelCo
     return ModelConfig(endpoint, raw["model"], key_env, tokens, director, tuple(fallbacks), attempts, *prices,
                        critique_calls=critique, decision_calls=decision, agendas=agendas, planning_calls=planning,
                        preparation_calls=preparation, authoring_calls=authoring, profile_id=profile_id,
-                       profile_models=tuple(sorted(profile_models.items())), vision=vision)
+                       profile_models=tuple(sorted(profile_models.items())), vision=vision,
+                       temperature_capabilities=_temperature_capabilities(raw.get("temperature_capabilities", {})),
+                       sampling_sources=_sampling_sources(raw.get("sampling_sources", {})))
+
+
+def temperature_range(lower, upper):
+    if not all(type(value) in (int, float) and 0 <= value <= 5 and isfinite(value) for value in (lower, upper)):
+        raise ConfigError("temperature limits must be finite numbers from 0 through 5")
+    if lower > upper:
+        raise ConfigError("the lower limit must be at or below the upper limit")
+    return float(lower), float(upper)
+
+
+def _temperature_capabilities(raw):
+    if not isinstance(raw, dict) or len(raw) > MAX_ATTEMPTS:
+        raise ConfigError("temperature capabilities must name configured models")
+    values = []
+    for key, bounds in sorted(raw.items()):
+        if not re.fullmatch(r"[0-9a-f]{64}", key) or not isinstance(bounds, list) or len(bounds) != 2:
+            raise ConfigError("temperature capability is missing a route or its limits")
+        values.append((key, *temperature_range(*bounds)))
+    return tuple(values)
+
+
+def temperature_route(config, model):
+    endpoint = config.endpoint
+    identity = (endpoint.provider_id, config.profile_id, endpoint.base_url, endpoint.protocol, model)
+    return sha256(json.dumps(identity, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def _sampling_sources(raw):
+    def digest(value):
+        return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+    if not isinstance(raw, dict) or len(raw) > 128:
+        raise ConfigError("reviewed sampling sources must be a bounded object")
+    for key, evidence in raw.items():
+        if (not digest(key) or not isinstance(evidence, dict) or set(evidence) - {"registry", "routes", "proof"}
+                or not {"registry", "routes"} <= evidence.keys()
+                or "proof" in evidence and not digest(evidence["proof"])
+                or evidence["registry"] is not None and not isinstance(evidence["registry"], str)
+                or not isinstance(evidence["routes"], list)
+                or len(evidence["routes"]) > 2):
+            raise ConfigError("a sampling source is missing its reviewed registry or attempts")
+        for route in evidence["routes"]:
+            fields = {"route", "source", "preset", "effect", "preset_sha256"}
+            if (not isinstance(route, dict) or set(route) - (fields | {"index"}) or not fields <= route.keys()
+                    or "index" in route and (type(route["index"]) is not int or route["index"] not in (0, 1))
+                    or not digest(route["route"]) or not isinstance(route["source"], str)
+                    or not PROFILE_ID.fullmatch(route["source"]) or not isinstance(route["preset"], str)
+                    or len(route["preset"]) > 240 or route["effect"] not in (
+                        "temperature_verified", "temperature_unverified", "temperature_suppressed", "temperature_source_ineligible")
+                    or route["preset_sha256"] is not None and not digest(route["preset_sha256"])):
+                raise ConfigError("a sampling source attempt is invalid")
+    return tuple(sorted(raw.items()))
 
 
 def config_json(config: ModelConfig) -> dict:
@@ -224,6 +282,10 @@ def config_json(config: ModelConfig) -> dict:
         raw["protocol"] = config.endpoint.protocol
     if config.vision != "auto":
         raw["vision"] = config.vision
+    if config.temperature_capabilities:
+        raw["temperature_capabilities"] = {key: [lower, upper] for key, lower, upper in config.temperature_capabilities}
+    if config.sampling_sources:
+        raw["sampling_sources"] = dict(config.sampling_sources)
     if config.profile_models:
         raw["profile_models"] = dict(config.profile_models)
     if config.critique_calls:

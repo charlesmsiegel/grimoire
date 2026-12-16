@@ -1,5 +1,6 @@
 import { contextPanel } from "./context.js";
 import { archiveResponsePreferences } from "../chat/response-preferences.js";
+import { samplerPanel } from "./samplers.js";
 
 // Models and costs (112): the model the table plays with, the calls a turn may make, what each chat's calls
 // used and this device's recent call timings (docs/INFERENCE_UI.md).
@@ -179,6 +180,7 @@ export async function mount(root, ctx) {
     pictures.hidden = false;
   }
   root.replaceChildren(el("div", { class: "g-stack g-loose" }, status, live, profiles, pictures,
+    ctx.has?.("providers.sampler_archives") ? samplerPanel(ctx) : null,
     el("div", { class: "providers-columns" }, model, stages), archiveResponsePreferences(ctx), usageSection, context.node,
     diagnostics, missing));
 

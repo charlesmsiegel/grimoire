@@ -74,6 +74,10 @@ def _op(name: str):  # type: ignore[no-untyped-def]
             raise ApiRefused(error.reason, str(error) + _summary(error.details), error.status) from None
         if name == "review.capabilities":
             answer = {**answer, "ops": [f"imports.{op}" for op in OPS]}
+        if name == "v1.file_coverage":
+            from .provider_sampling import annotate_coverage
+
+            answer = annotate_coverage(ctx, args, answer)
         return answer
 
     handler.__name__ = f"imports_{name.replace('.', '_')}"

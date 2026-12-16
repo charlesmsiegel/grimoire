@@ -13,7 +13,7 @@ from v1_fixture import CAMPAIGN, frontmatter, sha, write
 
 def replay_scene(tmp_path, steps, *, first="Look.", content="Look.", stored="A light.", variant_id="one",
                  split=False, review=False, parent_rewrite=False, new_rewrite=False,
-                 between_parts="", after_reply="", knowledge=None, seraphine_voice=False):
+                 between_parts="", after_reply="", knowledge=None, seraphine_voice=False, extra_files=()):
     env = Env(tmp_path)
     if seraphine_voice:
         for folder in (SERAPHINE_DIR, f"{CAMPAIGN}/characters/seraphine"):
@@ -51,6 +51,8 @@ def replay_scene(tmp_path, steps, *, first="Look.", content="Look.", stored="A l
     write(env.v1, f"{CAMPAIGN}/responses.json", json.dumps({"scenes":{IDENTITY:{"rounds":{},"responses":{rid:record}}}}))
     if knowledge is not None:
         write(env.v1, f"{CAMPAIGN}/knowledge.json", knowledge)
+    for path, data in extra_files:
+        write(env.v1, path, data)
     env.rescan()
     p = env.plan()
     env.v1.rename(tmp_path / "offline")

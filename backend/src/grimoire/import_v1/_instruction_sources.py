@@ -297,17 +297,24 @@ def snapshot_paths(data):
 
 
 def publish_files(plan, admitted):
+    from grimoire.migrate_v1._sampling import FAMILY as SAMPLER_PRESET
+    from .scene_sampler_records import LIBRARY as SAMPLER_LIBRARY, preset_record
+
     campaign_scopes = {str(ScopeRef(cid)) for cid in admitted}
     for source, data, status in plan.desired.instruction_files:
         if source.scope.startswith("campaign:"):
             if source.scope not in campaign_scopes:
                 continue
-        elif not plan._source_usable(source.scope):
+        elif (source.family != SAMPLER_PRESET or source.scope != SAMPLER_LIBRARY) and not plan._source_usable(source.scope):
             continue
         legacy = f"v1:{source.archive}:{source.path}"
         targets = []
         issue = "instruction_source_conflict"
-        for record in source.records(data, plan.owner):
+        preset = preset_record(source, data, plan.owner) if source.family == SAMPLER_PRESET else None
+        records = source.records(data, plan.owner)
+        if preset is not None:
+            records = (*records, preset)
+        for record in records:
             path = "/".join(address_parts(record.address))
             if source.family in (TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT):
                 try:
@@ -331,8 +338,22 @@ def publish_files(plan, admitted):
                 plan._put(target)
             if source.family == "responses":
                 plan.response_snapshots[source.scope] = snapshot_paths(data)
+            if preset is not None:
+                for names, reason in (("invalid_controls", "sampler_invalid_control"),
+                                      ("unknown_controls", "sampler_unknown_control"),
+                                      ("unknown_members", "sampler_unknown_member"),
+                                      ("unrepresentable_controls", "sampler_unrepresentable_control")):
+                    for name in preset.payload[names]:
+                        plan._unresolve(legacy, reason, name)
             plan.instruction_mapping.append({"path": source.path, "scope": source.scope, "family": source.family,
                                   "ref": str(source.pin), "sha256": source.sha256, "size": source.size, "status": status,
+                                  **({"native_sampler_preset": str(preset.address),
+                                      "sampler_disposition": preset.payload["disposition"],
+                                      "sampler_temperature": preset.payload["temperature_status"],
+                                      "sampler_diagnostics": {key: list(preset.payload[key]) for key in
+                                                              ("invalid_controls", "unknown_controls", "unknown_members",
+                                                               "unrepresentable_controls") if preset.payload[key]}}
+                                     if preset is not None else {}),
                                   **({"custody": "selected_members", "parent_sha256": source.parent_sha256,
                                       "members": list(map(list, source.members))} if source.parent_sha256 else {})})
             continue

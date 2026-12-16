@@ -44,6 +44,8 @@ class ConnectionEvidence:
     fingerprint: str = field(repr=False)
     connections: tuple[Connection, ...]
     skipped: tuple[dict[str, str], ...]
+    unqualified: frozenset[str] = field(default_factory=frozenset, repr=False)
+    sensitive: frozenset[str] = field(default_factory=frozenset, repr=False)
 
 
 def _metadata(data: bytes) -> dict[str, str]:
@@ -59,7 +61,7 @@ def _seed_connections(cfg, named, selected, *, legacy):
         evidence.add("claude")
     if legacy:
         evidence.add(cfg.get("provider"))
-    skipped = []
+    skipped, unqualified = [], set()
     for kind, label in (("openrouter", "OpenRouter"), ("claude", "Claude subscription")):
         if kind not in evidence:
             continue
@@ -68,10 +70,11 @@ def _seed_connections(cfg, named, selected, *, legacy):
             if prior.get("kind") in ("openrouter", "claude", "anthropic", "openai_compatible"):
                 continue
             skipped.append({"name": label, "reason": "Incomplete named record. Recovered the connection from V1 settings."})
+            unqualified.add(kind)
         named[kind] = {"kind": kind, "name": label}
         if kind == "openrouter":
             named[kind].update(api_key=cfg.get("openrouter_key", ""), model=cfg.get("model", "") if legacy else "")
-    return skipped
+    return skipped, unqualified
 
 
 def _selected_models(cfg):
@@ -107,7 +110,7 @@ def _overlaps_key(values, keys):
     return False
 
 
-def _connection(source_id, meta, models, primary, keys):
+def _connection(source_id, meta, models, primary, keys, *, classify_ineligible=False):
     name = meta.get("name") or source_id
     kind, base = meta.get("kind", ""), meta.get("base_url", "")
     if len(name) > 256 or not name.isprintable() or _overlaps_key((name, source_id), keys):
@@ -120,27 +123,36 @@ def _connection(source_id, meta, models, primary, keys):
         reason = "The provider protocol is unsupported."
     else:
         try:
-            ep = _endpoint(kind, base)
+            no_compatible_url = classify_ineligible and kind == "openai_compatible" and not base.strip()
+            endpoint = None if no_compatible_url else _endpoint(kind, base)
+            normalized_url = endpoint.base_url if endpoint is not None else ""
+            protocol = endpoint.protocol if endpoint is not None else "openai_chat"
             raw_key = meta.get("api_key", "")
-            if len(ep.base_url) > 2048 or len(raw_key) > 4096:
+            if len(normalized_url) > 2048 or len(raw_key) > 4096:
                 raise ValueError
             secret = Secret(raw_key) if raw_key else None
             for model in models:
                 if len(model) > 256:
                     raise ValueError
-                RouteChoice(ep.provider_id, model)
-            if _overlaps_key((ep.base_url, kind, ep.protocol, *models), keys):
+                RouteChoice("imported", model)
+            if _overlaps_key((normalized_url, kind, protocol, *models), keys):
                 raise ValueError
         except ValueError:
             reason = "The endpoint, model or saved credential is invalid or unsafe."
         else:
-            return Connection(source_id, name, kind, ep.protocol, ep.base_url, tuple(models), primary, secret,
+            return Connection(source_id, name, kind, protocol, normalized_url, tuple(models), primary, secret,
                               meta.get("vision") if meta.get("vision") in ("on", "off") else "auto"), None
     return None, {"name": name, "reason": reason}
 
 
 def read_connections(source: Path, source_key: tuple) -> ConnectionEvidence:
     files, fingerprint = read_provider_files(source, source_key)
+    return provider_connections(files, fingerprint)
+
+
+def provider_connections(files, fingerprint, *, classify_ineligible=False) -> ConnectionEvidence:
+    """A source-only route comparison can name a known unavailable attempt without importing it."""
+    files = dict(files)
     config = files.pop("config.md", None)
     try:
         cfg = _metadata(config) if config is not None else {}
@@ -162,9 +174,9 @@ def read_connections(source: Path, source_key: tuple) -> ConnectionEvidence:
     legacy = version != "2"
     primary = cfg.get("active_connection_id" if legacy else "role_primary_provider", "")
     by_provider = {} if legacy else _selected_models(cfg)
-    skipped = []
+    skipped, unqualified = [], set()
     if not migrated and cfg:
-        skipped = _seed_connections(cfg, records, {*by_provider, primary}, legacy=legacy)
+        skipped, unqualified = _seed_connections(cfg, records, {*by_provider, primary}, legacy=legacy)
         if legacy and not primary:
             primary = cfg.get("provider") or "openrouter"
     if legacy:
@@ -172,9 +184,11 @@ def read_connections(source: Path, source_key: tuple) -> ConnectionEvidence:
     connections = []
     for source_id, meta in sorted(records.items()):
         models = by_provider.get(source_id, ())
-        conn, problem = _connection(source_id, meta, models, source_id == primary, keys)
+        conn, problem = _connection(source_id, meta, models, source_id == primary, keys,
+                                    classify_ineligible=classify_ineligible)
         if problem is not None:
             skipped.append(problem)
+            unqualified.add(source_id)
         else:
             connections.append(conn)
-    return ConnectionEvidence(fingerprint, tuple(connections), tuple(skipped))
+    return ConnectionEvidence(fingerprint, tuple(connections), tuple(skipped), frozenset(unqualified), frozenset(keys))

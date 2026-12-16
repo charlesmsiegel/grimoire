@@ -273,6 +273,15 @@ class Catalog:
                 raise _changed()
             manifest.update(archive_id=archive_id, source_fingerprint=b["source_fingerprint"])
             projected = scope.projection(manifest)
+            recorded_samplers = original.get("scene_sampling", {})
+            live_samplers = projected.get("scene_sampling", {})
+            if full and "catalog" in recorded_samplers and recorded_samplers["catalog"] != live_samplers.get("catalog"):
+                raise _changed()
+            recorded_sampling = recorded_samplers.get("lookups", {})
+            live_sampling = live_samplers.get("lookups", {})
+            sampling_paths = recorded_sampling.keys() | live_sampling.keys() if full else scope.sampling_paths
+            if any(recorded_sampling.get(path) != live_sampling.get(path) for path in sampling_paths):
+                raise _changed()
             if _group_evidence(projected["campaigns"], scope.campaigns) != _group_evidence(original["campaigns"], scope.campaigns):
                 phase("source_changed - V1 Preview scope: selected campaign group identity changed")
                 raise _changed()

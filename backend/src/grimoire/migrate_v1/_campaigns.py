@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 
-from . import _group_identity, _scenes, _text
+from . import _group_identity, _sampling, _scenes, _text
 from ._context import Context
 from ._records import Actor, Library
 
@@ -37,6 +37,7 @@ class Campaign:
     scene_texts: dict[str, list[str]] = field(default_factory=dict)
     shown_meta: dict[str, str] = field(default_factory=dict)
     settings_fields: list[str] = field(default_factory=list)
+    scene_sampling: dict = field(default_factory=dict)
 
     @property
     def overlay_ok(self) -> bool:
@@ -79,6 +80,7 @@ def read_campaigns(ctx: Context, lib: Library) -> dict[str, Campaign]:
             ctx.finding("invalid_v1_id", entry.path, detail="campaign")
         text = ctx.read_text(entry)
         meta = _text.parse_frontmatter(text)[0] if text is not None else {}
+        campaign.scene_sampling.update(_sampling.coordinate(meta))
         campaign.name = meta.get("name")
         world = meta.get("world") or None
         campaign.world = world

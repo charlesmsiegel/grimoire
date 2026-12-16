@@ -97,6 +97,16 @@ including an invalid configuration or a missing key variable. Embedded apps that
 destination retain their own runtime and expose read-only settings. If the account has no discoverable
 settings folder, `--model FILE` supplies a writable destination.
 
+### Imported scene sampling
+
+**Imported scene sampling presets** opens the reviewed catalogs by archive and scope. Each preset shows its stored controls and gives the owner an exact original download. The owner can review changes to its name, notes and temperature, and select it for a campaign or the library default. An explicit V2 campaign choice takes priority in that campaign. Otherwise the imported V1 campaign preference applies, including an explicit clear. Campaigns without a recorded preference can inherit the library default. Presets and owner changes travel with the paired library. Filenames with Unicode format characters display those characters as code points in source-derived labels. Each download supplies the approved bytes for the displayed library or campaign preset and suggests the original basename. The browser controls the final saved name. Source review checks whether V1 could run each attempt. A fallback that V1 could not run uses the destination fallback settings. Each device approves the exact portable proof it uses.
+
+Approve the temperature range for each configured model on the device that runs it. To restore a V1 route's temperature, import its provider connections through device setup, configure the destination primary and fallback models, then review the V1 model mapping for the campaign. Approval binds each source attempt to its primary or fallback position, protocol, destination and configured model on this device. A receiving device can configure its own connection and review it using the synced source-model proof with V1 disconnected. Review the mapping again if the local model registry or the configured primary and fallback order changes. Opening the panel and approving any of these changes requires zero provider calls.
+
+An explicit V2 choice keeps its reviewed preset edition when a newer V1 edition is imported. The earlier edition can still use its own reviewed source-model proof. A newly selected edition needs its own matching proof or a native temperature edit.
+
+Ordinary actor replies and Director narration use the current reviewed temperature when the actual attempt supports it. A native temperature clear uses the configured default. Frozen requests keep their captured inputs. Openers, adaptations, offscreen actions and optional inference stages keep their existing policies. The panel shows when a V1 selection is cleared, contains no temperature, or needs model evidence. Additional controls and source overlays that require further review retain their original data.
+
 ### Stages
 
 One entry per 004 stage: `stage`, `kind` (`baseline` or `optional`), `enabled`, `cap`, `available` and a `note`.

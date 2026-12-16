@@ -306,6 +306,7 @@ def _identity_change(plan, scene, stored, target, prior, existing, desired):
 def _with_response_files(plan, scene, record):
     from grimoire.core.identity import ScopeRef
     from grimoire.migrate_v1._layout import TRACKER_INDEX, TRACKER_SNAPSHOT
+    from grimoire.migrate_v1._sampling import FAMILY as SAMPLER
     from ._instruction_sources import CHRONICLE_FILES, COMMITMENTS, REPLAY
     from .quick_reply_records import FAMILY as QUICK_REPLIES
 
@@ -322,7 +323,7 @@ def _with_response_files(plan, scene, record):
         if family in (
             "history_knowledge", "change_journal", "campaign_facts", "relationship_standing", "relationship_history",
             QUICK_REPLIES, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT, REPLAY,
-            "campaign_clock", "campaign_calendar", "scheduled_events_source", COMMITMENTS,
+            "campaign_clock", "campaign_calendar", "scheduled_events_source", COMMITMENTS, SAMPLER,
         ) or family in CHRONICLE_FILES:
             continue
         if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):
