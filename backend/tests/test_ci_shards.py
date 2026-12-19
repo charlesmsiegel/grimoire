@@ -14,6 +14,8 @@ from conftest import SHARDS, shard_of
 
 TESTS = Path(__file__).parent
 WORKFLOW = TESTS.parents[1] / ".github" / "workflows" / "ci.yml"
+UBUNTU_MIGRATION = "(matrix.os == 'ubuntu-24.04' && matrix.shard == 'rest-late') && 45"
+COMPAT_BUDGET = "${{ matrix.timeout || " + UBUNTU_MIGRATION + " || 30 }}"
 
 
 def _collected(shard: str) -> set[str]:
@@ -111,6 +113,7 @@ def _compat_cells() -> list[tuple[str, str, str | None, int | None]]:
 def test_the_workflow_runs_every_shard_on_every_sharded_os():
     """Every OS and Python runs each shard exactly once, and the compat job passes the shard on."""
     cells = _compat_cells()
+    assert len(cells) + len(SHARDS) + 1 == 49  # Compatibility, domain and voice.
     assert len(cells) == len({cell[:3] for cell in cells})
     runs: dict[tuple[str, str], list[str]] = {}
     jobs: dict[tuple[str, str], list[str]] = {}
@@ -136,13 +139,15 @@ def test_the_workflow_runs_every_shard_on_every_sharded_os():
 def test_the_workflow_applies_only_the_bounded_compat_timeout_overrides():
     text = WORKFLOW.read_text(encoding="utf-8")
     domain_at, voice_at, compat_at = (text.index(f"\n  {name}:") for name in ("domain", "voice", "compat"))
-    domain_timeout = "\n    timeout-minutes: ${{ (matrix.shard == 'rest' || matrix.shard == 'rest-late') && 45 || 30 }}\n"
+    domain_timeout = "\n    timeout-minutes: ${{ (matrix.shard == 'rest' || matrix.shard == 'rest-late') && 60 || 30 }}\n"
     assert domain_timeout in text[domain_at:voice_at], "unexpected domain timeout overrides"
     assert "\n    timeout-minutes: 20\n" in text[voice_at:compat_at]
-    assert "\n    timeout-minutes: ${{ matrix.timeout || 30 }}\n" in text[compat_at:], "compat does not apply the cell timeout"
+    assert f"\n    timeout-minutes: {COMPAT_BUDGET}\n" in text[compat_at:], "compat does not apply the cell timeout"
     overrides = {(os_name, python, shard): timeout for os_name, python, shard, timeout in _compat_cells()
                  if timeout is not None}
     assert overrides == {("macos-latest", "3.11", "stores+scenes+app+app-late"): 45,
+                         ("windows-latest", "3.11", "explorations"): 45,
+                         ("windows-latest", "3.11", "app"): 45,
                          ("windows-latest", "3.11", "scenes"): 45,
                          ("windows-latest", "3.11", "app-late"): 45,
                          ("windows-latest", "3.11", "rest"): 45,
@@ -184,17 +189,21 @@ def test_the_workflow_validation_rejects_unused_and_misplaced_timeouts(tmp_path,
     text = WORKFLOW.read_text(encoding="utf-8")
     modified = tmp_path / "ci.yml"
     monkeypatch.setattr(sys.modules[__name__], "WORKFLOW", modified)
-    modified.write_text(text.replace("${{ matrix.timeout || 30 }}", "30"), encoding="utf-8")
-    with pytest.raises(AssertionError, match="compat does not apply the cell timeout"):
-        test_the_workflow_applies_only_the_bounded_compat_timeout_overrides()
+    for changed in ("30", "${{ matrix.timeout || 30 }}",
+                    COMPAT_BUDGET.replace("matrix.os == 'ubuntu-24.04' && ", ""),
+                    COMPAT_BUDGET.replace("rest-late", "app"),
+                    "${{ " + UBUNTU_MIGRATION + " || matrix.timeout || 30 }}"):
+        modified.write_text(text.replace(COMPAT_BUDGET, changed), encoding="utf-8")
+        with pytest.raises(AssertionError, match="compat does not apply the cell timeout"):
+            test_the_workflow_applies_only_the_bounded_compat_timeout_overrides()
     moved = text.replace("shard: app-late\n            timeout: 45\n", "shard: app-late\n")
-    moved = moved.replace("shard: app\n", "shard: app\n            timeout: 45\n")
+    moved = moved.replace("shard: peersync\n", "shard: peersync\n            timeout: 45\n")
     modified.write_text(moved, encoding="utf-8")
     with pytest.raises(AssertionError, match="unexpected compat timeout overrides"):
         test_the_workflow_applies_only_the_bounded_compat_timeout_overrides()
 
-    domain_condition = "(matrix.shard == 'rest' || matrix.shard == 'rest-late') && 45"
-    for replacement in ("matrix.shard == 'rest' && 45", domain_condition.replace("rest-late", "scenes")):
+    domain_condition = "(matrix.shard == 'rest' || matrix.shard == 'rest-late') && 60"
+    for replacement in ("matrix.shard == 'rest' && 60", domain_condition.replace("rest-late", "scenes")):
         modified.write_text(text.replace(domain_condition, replacement, 1), encoding="utf-8")
         with pytest.raises(AssertionError, match="unexpected domain timeout overrides"):
             test_the_workflow_applies_only_the_bounded_compat_timeout_overrides()

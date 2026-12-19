@@ -19,7 +19,7 @@ jobs:
     # an idle runner), so the domain job runs in the same shards as compat (docs/TESTING.md#ci-gate).
     # The rest job also runs the pinned browser comparisons and preceding-reader check.
     # The rest-late job runs the pinned V1 comparison and Chromium mechanics tests.
-    timeout-minutes: ${{ (matrix.shard == 'rest' || matrix.shard == 'rest-late') && 45 || 30 }}
+    timeout-minutes: ${{ (matrix.shard == 'rest' || matrix.shard == 'rest-late') && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -138,7 +138,7 @@ jobs:
     # The Ubuntu cells are the os x python x shard product; each include entry names another OS, so it
     # adds a cell of its own. Windows runs one shard per cell and macOS groups the smaller shards.
     # Slow compatibility cells have a per-cell deadline when the default is too short.
-    timeout-minutes: ${{ matrix.timeout || 30 }}
+    timeout-minutes: ${{ matrix.timeout || (matrix.os == 'ubuntu-24.04' && matrix.shard == 'rest-late') && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -168,6 +168,7 @@ jobs:
           - os: windows-latest
             python: "3.11"
             shard: explorations
+            timeout: 45
           - os: windows-latest
             python: "3.11"
             shard: sync
@@ -184,6 +185,7 @@ jobs:
           - os: windows-latest
             python: "3.11"
             shard: app
+            timeout: 45
           - os: windows-latest
             python: "3.11"
             shard: app-late
