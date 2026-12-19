@@ -11,19 +11,19 @@ from grimoire.store.layout import address_parts
 
 from ._receipts import reviewed_head
 from .chronicle_view import _scope, held
-from . import campaign_marks, continuity
+from . import audit_history, campaign_marks, continuity
 
 FILTERS = {"plot": ("open", "closed"), "ideas": ("used", "active", "dismissed"),
-           "continuity": continuity.SECTIONS, **campaign_marks.FILTERS}
+           "continuity": continuity.SECTIONS, **campaign_marks.FILTERS, **audit_history.FILTERS}
 KINDS = {"plot": "plot.json", "ideas": "scene_ideas.json", "continuity": "continuity.json",
-         **{kind: kind + ".json" for kind in campaign_marks.FILTERS}}
+         **{kind: kind + ".json" for kind in (*campaign_marks.FILTERS, *audit_history.FILTERS)}}
 KIND_BY_FAMILY = {FILES[name]: kind for kind, name in KINDS.items()}
 LIVE = {"plot_threads": "advance_plot_threads", "scene_ideas": "use_and_edit_scene_ideas",
         "continuity_decisions": "apply_live_continuity_decisions",
         campaign_marks.PROGRESS: "apply_greeting_availability",
         campaign_marks.NOTICES: "apply_notice_acknowledgements",
         campaign_marks.RULES: "apply_context_rules",
-        campaign_marks.HOLDS: "apply_world_update_holds"}
+        campaign_marks.HOLDS: "apply_world_update_holds", **audit_history.LIVE}
 _BREAKS = str.maketrans({c: " " for c in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"})
 
 
@@ -97,12 +97,14 @@ def _thread(key, record):
 def decode(family, data):
     try:
         marks = family in campaign_marks.FAMILIES
-        hook = continuity.DecisionObject if marks or family == "continuity_decisions" else _object
+        hook = _object if family in ("plot_threads", "scene_ideas") else continuity.DecisionObject
         doc = json.loads(data.decode("utf-8"), object_pairs_hook=hook)
         if marks:
             return campaign_marks.project(family, doc)
         if not isinstance(doc, dict):
             raise ValueError
+        if family in audit_history.LIVE:
+            return audit_history.project(family, doc)
         if family == "continuity_decisions":
             return continuity.project(doc)
         # Reject unpaired Unicode escapes and non-finite numbers before building an API response.
@@ -137,6 +139,8 @@ def describe(row, data):
         field = "continuity_review" if row["family"] == "continuity_decisions" else "malformed_record_positions"
         if row["family"] in campaign_marks.FAMILIES:
             field = "campaign_choice_review"
+        if row["family"] in audit_history.LIVE:
+            field = "campaign_evidence_review"
         row["limitations"] = {field: issues}
     return not issues
 

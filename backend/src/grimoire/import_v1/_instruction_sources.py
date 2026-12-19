@@ -123,7 +123,16 @@ def replay_candidates(entries, campaign):
             and (row.get("flat_lower_alias") or row["disposition"] in (REFUSED, UNREADABLE))]
 
 
+def _declined_evidence_source(mapper, campaign):
+    from grimoire.migrate_v1._layout import ACTOR_BASES, FLAT_KINDS
+
+    prefix = f"v1:{mapper.archive}:campaigns/{campaign}/"
+    return any(path.removeprefix(prefix).partition("/")[0].casefold() in (*ACTOR_BASES, *FLAT_KINDS, "sheets")
+               for path in mapper.sel.skip if path.startswith(prefix))
+
+
 def map_files(mapper):
+    from .audit_history import LIVE as AUDIT_FAMILIES
     from .story_ledgers import FILES as STORY_FILES
     from .tracker_layer_input import capture
 
@@ -188,6 +197,7 @@ def map_files(mapper):
                     mapper.unresolved(legacy, "story_filename_unverified")
                     continue
                 if (scope in partial or mapper.skipped(legacy)
+                        or (STORY_FILES[name] in AUDIT_FAMILIES and _declined_evidence_source(mapper, scope))
                         or mapper.skipped(mapper.legacy(f"campaigns/{scope}/appearances.json"))
                         or mapper.skipped(mapper.legacy(f"campaigns/{scope}/{name}"))):
                     mapper.unresolved(legacy, "whole_file_excluded_by_selection")

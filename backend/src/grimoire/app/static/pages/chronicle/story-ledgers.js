@@ -1,4 +1,6 @@
 // Immutable, reviewed V1 editions. Scene and cast labels have no current authority.
+import { auditEntry, auditFilters } from "./audit-history.js";
+
 export function storyLedgers(ctx, campaign) {
   const { ui } = ctx;
   const { el } = ui;
@@ -9,6 +11,7 @@ export function storyLedgers(ctx, campaign) {
   let revision = 0;
 
   function entry(row, kind) {
+    if (auditFilters[kind]) return auditEntry(el, field, row, kind);
     if (["played", "notices", "sync_pins", "pins"].includes(kind)) {
       return el("li", { class: "g-card g-stack" }, el("strong", {}, row.id),
         field("Recorded status", row.status), field("Fixed day", row.day), field("Occurrence", row.subject),
@@ -72,13 +75,14 @@ export function storyLedgers(ctx, campaign) {
       return;
     }
     if (kind === "continuity") body.append(el("p", {}, "These recorded decisions have no effect on live records. Their targets may no longer exist."));
+    if (auditFilters[kind]) body.append(el("p", {}, "These values belong to the reviewed edition. Current records, sheet defaults and undo eligibility are unverified."));
     if (result.issues.length) body.append(el("p", { role: "alert" },
       (["plot", "ideas"].includes(kind) ? "Check the original for incomplete records at positions " : "Check the original for ") +
       result.issues.join(", ")));
     const filters = { plot: ["all", "open", "closed"], ideas: ["all", "active", "used", "dismissed"],
       continuity: ["all", "aliases", "links", "suppressions"], played: ["all", "played", "completed", "skipped"],
       notices: ["all", "event", "holiday", "unknown"], sync_pins: ["all", "held", "released"],
-      pins: ["all", "pin", "exclude"] }[kind];
+      pins: ["all", "pin", "exclude"], ...auditFilters }[kind];
     const chooser = el("select", { "aria-label": "Planning status" },
       filters.map(value => el("option", { value }, value === "open" ? "Open and advanced" : value)));
     chooser.value = status;
@@ -115,7 +119,9 @@ export function storyLedgers(ctx, campaign) {
     el("div", { class: "g-row" }, button("Plot threads", () => load("plot")), button("Scene ideas", () => load("ideas")),
       button("Continuity decisions", () => load("continuity")), button("Greeting progress", () => load("played")),
       button("Acknowledged notices", () => load("notices")), button("Context rules", () => load("pins")),
-      button("World update holds", () => load("sync_pins"))), body);
+      button("World update holds", () => load("sync_pins"))),
+    el("div", { class: "g-row" }, button("Record changes", () => load("changes")),
+      button("Field citations", () => load("provenance")), button("Scene-start sheets", () => load("sheet_baselines"))), body);
   panel.addEventListener("toggle", () => {
     if (panel.open && !revision) ctx.act(() => load("plot"));
   });

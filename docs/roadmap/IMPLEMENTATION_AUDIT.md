@@ -970,6 +970,8 @@ Voice/immersion implementations and UI exit 119 are absent.
 
 ## Complete V1 library transfer
 
+[Campaign choices](../../backend/tests/test_v1_campaign_marks.py) cover historical greeting memberships, occurrence acknowledgements, world update holds and a read-only context rule preview compared with V1. [Change and sheet evidence](../../backend/tests/test_v1_audit_history.py) covers rolling record changes, original field citations and raw scene-start sheets. Both include Director access, Chromium, offline paired reads and original downloads. Live adoption, field bindings, sheet defaults, automatic comparisons and undo remain open.
+
 [Continuity decisions](../IMPORT_V1.md#imported-plot-threads-and-scene-ideas) preserve reviewed links, aliases and dismissals in Director history. The [release and paired comparisons](../../backend/tests/test_v1_story_ledgers.py) cover chained and cyclic aliases, malformed sections, review-only access and exact portable originals. Current ledger resolution and candidate-only history remain open.
 
 The [Director planning history](../IMPORT_V1.md#imported-plot-threads-and-scene-ideas) projects V1 plot threads and saved ideas from reviewed editions. [Tagged-reader, Chromium and paired tests](../../backend/tests/test_v1_story_ledgers.py) cover ordering, search, statuses, privacy, exact downloads, repeat import, malformed rows, damaged originals and use without V1. Live actions and scene bindings remain open.

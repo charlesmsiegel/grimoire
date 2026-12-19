@@ -276,6 +276,14 @@ The preview clears the scan's campaign-state loss for a readable, fully projecte
 
 Scene identifiers, cast, drivers and anchors retain their historical labels. They grant no authority or actor knowledge. The importer excludes these historical attachments from generation and holds them back on selective scene or cast exclusions. Live thread changes, idea adoption, prompt use and undo remain pending. Earlier V2 versions may lack some or all views. Refresh the inventory and approve a new preview to add planning history to an earlier import.
 
+### Imported evidence for record and sheet changes
+
+In **Chronicle → Director view → Imported V1 planning and campaign history**, choose a reviewed campaign edition. **Record changes** shows the most recent write to each recorded target in `changes.json`. Compare the before and after text for each field, including fields V1 cleared. Earlier writes may appear in the separate change journal. **Field citations** shows the quotes, speakers, certainty, authority, review bands and timestamps in `provenance.json`. Search for the original key or scene. A zero certainty is a recorded value. An unknown certainty has no score.
+
+**Scene-start sheets** shows stored snapshots in `sheet_baselines.json`. Use the scene ID, module, sheet reference or field value to search. Inspect the recorded schema hash and nanosecond timestamp, sheet type, generation and fields. Field values use JSON notation. An empty snapshot means V1 recorded no sheets for that scene. The view preserves what was stored, including legacy entries without generations. Reconstructing missing defaults requires the corresponding module revision.
+
+These three historical files travel with their verified editions and remain available for download. Excluding scenes, cast, campaign sheets or authored campaign records can withhold these shared files. Warnings identify records to check in the original. Current field bindings, retcon, undo and sheet comparisons still require independent review. Importing evidence gives actors no new knowledge.
+
 ### Imported change journal
 
 Open **Imported change journal** in the campaign Chronicle's Director view. The first page shows the most recent 100 retained V1 object entries in file order from newest to oldest. **Older changes** opens the rest of that approved edition. Each row shows its recorded target, timestamp and before and after text. When both records verify an undo, the history links the original change to its recorded reversal. V1's reusable scene and record IDs stay visible as recorded labels. Executable undo and live target links remain pending.

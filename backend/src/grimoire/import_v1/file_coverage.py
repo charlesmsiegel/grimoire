@@ -102,7 +102,6 @@ def _sampling_uses(legacy, editions, selections):
 
 _CAMPAIGN_GAPS = {
     "climate.json": "apply_campaign_climate", "weather.json": "resume_weather",
-    "sheet_baselines.json": "compare_sheet_baselines",
     "rolls.json": "resume_campaign_rolls", "proposals.json": "review_campaign_proposals",
 }
 _WORLD_GAPS = {"tags.md": "resolve_world_tags", "calendar.json": "use_world_calendar"}
