@@ -1,5 +1,9 @@
 # Reviewed V0.2.1 import apply
 
+**Whole library** selects the available source scopes. Keep the source backup. The [reader matrix](V1_TRANSFER.md) lists known gaps. **Partial transfer** appears in preview and on reopening a receipt when the run records omissions, pending source uses, review findings, conflicts, unreadable report sections, or when file evidence across the archive has pending operations. Counts are computed before truncating lists. One file can generate several findings. A pending operation can coexist with other working uses of that file. For example, retaining a roll as evidence for a response leaves campaign roll handling pending.
+
+File coverage includes previously reviewed owners. The pending file count describes recorded operations at review time. Loading a saved page checks supported operations against the current destination. An unchanged preview uses the matching saved run and refuses a newer run until refreshed. Earlier reports can lack coverage for newly identified gaps. Refresh the inventory and preview again to review them. If some earlier file evidence is unreadable, readable rows remain available and a whole-library review is required to rebuild coverage safely. A digest beside a pending action does not establish that the source bytes were retained. Absence of a warning cannot certify a complete transfer.
+
 **Status:** first slice of [V1 To V2 Import Apply](roadmap/sprints/v1-to-v2-import-apply.md) (Sprint 026, Wave 4), implemented as `grimoire.import_v1`, a headless adapter over the native store, the image service and 107's chat records. It is the first writer of V2 state from a V1 library.
 
 The desktop Import page and the Python API use the same reviewed apply. Both read V1 locally and report zero provider calls. [Desktop review API](REVIEW_UI.md)

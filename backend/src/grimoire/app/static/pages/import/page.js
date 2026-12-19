@@ -12,7 +12,7 @@
 // Every value shown comes from a library, card or export and is only ever set as text, never as markup.
 
 import { cardForm } from "./card.js";
-import { catalogForm, knowledgeFile, pendingPlay, portrayalFile, sourceDiagnostic } from "./v1.js";
+import { catalogForm, knowledgeFile, pendingPlay, portrayalFile, sourceDiagnostic, transferNotice } from "./v1.js";
 
 const MAX_FILE = 34 * 1024 * 1024;  // the app takes a request of 48 MiB, base64 included
 const HISTORY_ACCEPT = ".jsonl,application/jsonl,text/plain";
@@ -384,10 +384,11 @@ export async function mount(root, ctx) {
       rows("Flagged", r.flags, sourceDiagnostic), rows("Skipped", r.skipped, sourceDiagnostic));
     return step("Import report: " + receipts.archive_id + ", run " + r.run,
       facts([["Applied", r.applied_at], ["Files written so far", receipts.written]]),
+      transferNotice(el, rows, r),
       portrayalFiles(receipts),
       rows("Imported visibility files", r.knowledge_sources, knowledgeFile),
       rows("Mapped authored records", r.authored_records, row => row.legacy_id + " → " + row.ref),
-      warnings.length ? warnings : el("p", { class: "g-muted" }, "This run reported nothing left behind."),
+      warnings,
       r.unreadable && r.unreadable.length
         ? el("p", { class: "g-notice g-bad", role: "alert" }, "The receipt holds parts of this report in a form this app cannot read: "
           + r.unreadable.join(", ") + ".") : null);

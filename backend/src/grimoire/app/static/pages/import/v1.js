@@ -6,6 +6,21 @@ export function sourceDiagnostic(row) {
   return sourcePathLabel(typeof row === "object" ? JSON.stringify(row) : row);
 }
 
+export function transferNotice(el, rows, report) {
+  const t = report.transfer;
+  if (!t?.partial) return null;
+  return el("section", { class: "g-notice", role: "status" },
+    el("strong", {}, "Partial transfer"),
+    el("p", {}, "Some information or actions still need review. Keep the V1 library until you have verified the transfer."),
+    t.omissions ? el("p", {}, "Omissions or unresolved items in this review: " + t.omissions) : null,
+    t.pending_files ? el("p", {}, "Files with pending actions across this archive, including earlier selections: " +
+      t.pending_files + ". Open File coverage for details.") : null,
+    rows("Preserved local changes or conflicts", t.exceptions, sourceDiagnostic),
+    rows("Pending uses of source files", t.pending_sources, sourceDiagnostic),
+    rows("Findings requiring review", t.findings, sourceDiagnostic),
+    rows("Flags requiring review", t.flags, sourceDiagnostic));
+}
+
 export function pendingPlay(row) {
   const details = [row.audience === "owner" ? "owner-only text" : null,
     row.activation === "pending" ? "activation rules" : null, ...(row.gates || [])].filter(Boolean);
@@ -191,15 +206,17 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       show(review(proposal, {
         title: "V1 library " + found.archive_id,
         summary: facts([["Archive", found.archive_id], ["Outcomes", r.outcome_counts], ["Model calls", r.provider_calls]]),
-        notes: present(replay, assigned, ...dependencies,
+        notes: present(transferNotice(el, rows, r), replay, assigned, ...dependencies,
           rows("Portrayal guidance", r.mapping?.portrayal_sidecars, portrayalFile),
           rows("Imported visibility files", r.knowledge_sources, knowledgeFile),
-          r.file_coverage_total && proposal.proposal
-            ? fileEvidence({ archive_id: found.archive_id, proposal: proposal.proposal }) : null,
+          r.file_coverage_total && (proposal.proposal || r.coverage_run)
+            ? fileEvidence({ archive_id: found.archive_id, ...(proposal.proposal
+              ? { proposal: proposal.proposal } : { run: r.coverage_run }) }) : null,
           rows("Mapped authored records", r.authored_records, row => row.legacy_id + " → " + row.ref),
           rows("Authored records with pending play behavior", r.authored_play_pending, pendingPlay),
           rows("Authored records with pending artwork", r.authored_art_pending, row => row.legacy_id),
           rows("Unresolved", r.unresolved, sourceDiagnostic), rows("Not imported", r.not_imported, sourceDiagnostic),
+          rows("Skipped", r.skipped, sourceDiagnostic), rows("Unresolved in the V1 manifest", r.manifest_unresolved, sourceDiagnostic),
           rows("Flagged", r.flags, sourceDiagnostic), rows("Not carried over", r.losses, sourceDiagnostic), rows("Findings for this selection", r.findings, sourceDiagnostic)),
       }, async () => {
         const receipt = await ctx.api("imports.v1_receipts", { archive_id: found.archive_id });

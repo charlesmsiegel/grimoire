@@ -100,7 +100,30 @@ def _sampling_uses(legacy, editions, selections):
     return uses or [{"operation": "import_sampler_preset", "status": "pending", "reason": "sampler_source_unavailable"}]
 
 
-def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=(), response_lengths=None):
+_CAMPAIGN_GAPS = {
+    "plot.json": "follow_plot_threads", "climate.json": "apply_campaign_climate",
+    "weather.json": "resume_weather", "scene_ideas.json": "open_scene_ideas",
+    "continuity.json": "use_continuity_decisions", "sheet_baselines.json": "compare_sheet_baselines",
+    "rolls.json": "resume_campaign_rolls", "proposals.json": "review_campaign_proposals",
+}
+_WORLD_GAPS = {"tags.md": "resolve_world_tags", "calendar.json": "use_world_calendar"}
+_LIBRARY_GAPS = {"pricing.json": "use_custom_prices", "chores.json": "restore_dismissals"}
+
+
+def _gap_operation(path, owners, whole):
+    parts = path.split("/")
+    if len(parts) == 3 and parts[1] in owners.get(parts[0], ()):
+        operations = _CAMPAIGN_GAPS if parts[0] == "campaigns" else _WORLD_GAPS
+        return operations.get(parts[2].casefold())
+    if whole:
+        if len(parts) == 2 and parts[0] == "styles" and path.casefold().endswith(".md"):
+            return "apply_custom_style"
+        return _LIBRARY_GAPS.get(path.casefold())
+    return None
+
+
+def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=(), response_lengths=None,
+                 losses=()):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT
     from ._instruction_sources import EVENT_FILE, literal_file_spelling, replay_candidates
@@ -166,10 +189,17 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     replay_entries = {entry["path"]: entry for entry in manifest["entries"] if entry["family"] == "campaign_replay"}
     replays = {campaign: replay_candidates(replay_entries, campaign) for campaign in selected_campaigns}
     reviewed = {}
+    whole = (scope or {}).get("whole_library", manifest.get("reviewed_whole_library", False))
     for path, evidence in previous.items():
         family, _, remainder = path.partition("/")
         owner = remainder.partition("/")[0]
-        fully_reviewed = bool(scope and scope["whole_library"]) or owner in full_owners.get(family, ())
+        fully_reviewed = whole or owner in full_owners.get(family, ())
+        if fully_reviewed and any(use.get("reason") == "transfer_pending" for use in evidence["uses"]):
+            # Recompute from reconciled losses, including upgrades that now handle this input.
+            uses = [use for use in evidence["uses"] if use.get("reason") != "transfer_pending"]
+            if not uses:
+                continue
+            evidence = {**evidence, "uses": uses}
         if path in seen or not fully_reviewed:
             reviewed[path] = evidence
     for entry in manifest["entries"]:
@@ -484,6 +514,16 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                  not use["operation"].startswith(("read_response", "retain_response", "edit_response", "use_response",
                                                    "apply_other_layout"))]
         reviewed[path] = {**row, "uses": [*prior, *response["uses"]]}
+    for path in dict.fromkeys(loss.get("path") for loss in losses):
+        entry = entries.get(path)
+        if not entry or entry["kind"] != "file" or not entry.get("sha256") or entry.get("legacy_id") in selection.skip:
+            continue
+        operation = _gap_operation(path, full_owners, whole)
+        if operation:
+            row = reviewed.get(path, {})
+            uses = row["uses"] if row.get("sha256") == entry["sha256"] else []
+            pending_use = {"operation": operation, "status": "pending", "reason": "transfer_pending"}
+            reviewed[path] = {"sha256": entry["sha256"], "uses": [*uses, pending_use]}
     return reviewed
 
 
