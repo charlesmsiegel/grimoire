@@ -387,7 +387,7 @@ class Snapshot:
                          and actual.lower() == "quick_replies.json" and stat.S_ISREG(info.st_mode))
         tracker = _tracker_coordinate(parts, info, layout)
         ledger = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() in (
-            "replay.json", "plot.json", "scene_ideas.json")
+            "replay.json", "plot.json", "scene_ideas.json", "continuity.json")
         commitments = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() == "commitments.json"
         sampler_dir = len(parts) == 1 and actual.casefold() == DIRECTORY and stat.S_ISDIR(info.st_mode)
         sampler_file = (len(parts) == 2 and parts[0].casefold() == DIRECTORY and actual.casefold().endswith(".json")

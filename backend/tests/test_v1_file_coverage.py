@@ -53,8 +53,8 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     journal = CAMPAIGN + "/journal.json"
     lore = "worlds/saltmarch/lore/the-salt-pact.md"
     write(env.v1, journal, '{"entries":[]}')
-    continuity = CAMPAIGN + "/continuity.json"
-    write(env.v1, continuity, "{}")
+    weather = CAMPAIGN + "/weather.json"
+    write(env.v1, weather, "{}")
     try:
         catalog = Catalog(env.store, home=env.home, environ={})
         scan = catalog.refresh(env.v1, ARCHIVE)
@@ -79,9 +79,9 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     with Device(phone) as device:
         api = AppApi(device.api)
         assert api.call("imports.v1_receipts", {"archive_id": ARCHIVE})["report"]["transfer"]["partial"]
-        gap = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": continuity})
+        gap = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": weather})
         assert gap["rows"][0]["uses"] == [
-            {"operation": "use_continuity_decisions", "status": "pending", "reason": "transfer_pending"}]
+            {"operation": "resume_weather", "status": "pending", "reason": "transfer_pending"}]
         page = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})
         with pytest.raises(ApiRefused) as stale:
             api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "run": page["run"] + 1, "offset": 20})

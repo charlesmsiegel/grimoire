@@ -663,6 +663,7 @@ def _imported_journal_originals(ctx, args):
 
 def _story(ctx, args, *, original=False):
     import base64
+    from grimoire.import_v1.continuity import SECTIONS
     from grimoire.import_v1.story_ledgers import KINDS, verified, view
     from grimoire.store import StoreError
 
@@ -670,8 +671,9 @@ def _story(ctx, args, *, original=False):
     scope = _campaign(args)
     kind, edition = args.get("kind"), args.get("edition")
     status, query, offset = args.get("status", "all"), args.get("query", ""), args.get("offset", 0)
-    choices = ("all", "open", "closed") if kind == "plot" else ("all", "used", "active", "dismissed")
-    if (not isinstance(kind, str) or kind not in KINDS or status not in choices
+    choices = {"plot": ("all", "open", "closed"), "ideas": ("all", "used", "active", "dismissed"),
+               "continuity": ("all", *SECTIONS)}
+    if (not isinstance(kind, str) or kind not in KINDS or status not in choices[kind]
             or not isinstance(query, str) or len(query) > 500 or type(offset) is not int or offset < 0
             or edition is not None and not isinstance(edition, str)):
         raise ApiRefused("invalid_field", "Choose a planning ledger, edition and page.")

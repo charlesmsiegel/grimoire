@@ -9,6 +9,13 @@ export function storyLedgers(ctx, campaign) {
   let revision = 0;
 
   function entry(row, kind) {
+    if (kind === "continuity") {
+      return el("li", { class: "g-card g-stack" }, el("strong", {}, row.id),
+        field("Section", row.status), field("Recorded target", row.to), field("Final recorded target", row.resolved),
+        field("Check original", row.warning), field("From", row.a), field("Relation", row.relation), field("To", row.b),
+        field("Scene", row.scene), field("Kind", row.kind), field("References", row.refs?.join(", ")),
+        field("Decision", row.decision), field("Source", row.source), field("Created", row.created), field("Note", row.note));
+    }
     const detail = kind === "plot" ? [
       field("Last scene", row.last_scene),
       el("ol", {}, row.beats.map(beat => el("li", {}, field("Scene", beat.scene), el("p", {}, beat.text)))),
@@ -35,7 +42,7 @@ export function storyLedgers(ctx, campaign) {
       return;
     }
     if (!current()) return;
-    const name = kind === "plot" ? "plot.json" : "scene_ideas.json";
+    const name = { plot: "plot.json", ideas: "scene_ideas.json", continuity: "continuity.json" }[kind];
     if (!result.editions.length) {
       body.replaceChildren(el("p", {}, "No reviewed editions of " + name + "."));
       return;
@@ -55,9 +62,12 @@ export function storyLedgers(ctx, campaign) {
       body.append(el("p", { role: "alert" }, "Only the original is available. The document could not be read."));
       return;
     }
+    if (kind === "continuity") body.append(el("p", {}, "These recorded decisions have no effect on live records. Their targets may no longer exist."));
     if (result.issues.length) body.append(el("p", { role: "alert" },
-      "Check the original for incomplete records at positions " + result.issues.join(", ")));
-    const filters = kind === "plot" ? ["all", "open", "closed"] : ["all", "active", "used", "dismissed"];
+      (kind === "continuity" ? "Check the original for " : "Check the original for incomplete records at positions ") +
+      result.issues.join(", ")));
+    const filters = { plot: ["all", "open", "closed"], ideas: ["all", "active", "used", "dismissed"],
+      continuity: ["all", "aliases", "links", "suppressions"] }[kind];
     const chooser = el("select", { "aria-label": "Planning status" },
       filters.map(value => el("option", { value }, value === "open" ? "Open and advanced" : value)));
     chooser.value = status;
@@ -69,9 +79,10 @@ export function storyLedgers(ctx, campaign) {
     if (offset + 20 < result.total) body.append(button("Next records", () => load(kind, selected, status, query, offset + 20)));
   }
 
-  const panel = el("details", { class: "g-card g-stack" }, el("summary", {}, "Imported plot threads and scene ideas"),
+  const panel = el("details", { class: "g-card g-stack" }, el("summary", {}, "Imported plot threads, scene ideas and continuity"),
     el("p", {}, "These are historical records. References use the original V1 names."),
-    el("div", { class: "g-row" }, button("Plot threads", () => load("plot")), button("Scene ideas", () => load("ideas"))), body);
+    el("div", { class: "g-row" }, button("Plot threads", () => load("plot")), button("Scene ideas", () => load("ideas")),
+      button("Continuity decisions", () => load("continuity"))), body);
   panel.addEventListener("toggle", () => {
     if (panel.open && !revision) ctx.act(() => load("plot"));
   });

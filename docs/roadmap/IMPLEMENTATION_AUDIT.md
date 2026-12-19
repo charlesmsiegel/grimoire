@@ -970,6 +970,8 @@ Voice/immersion implementations and UI exit 119 are absent.
 
 ## Complete V1 library transfer
 
+[Continuity decisions](../IMPORT_V1.md#imported-plot-threads-and-scene-ideas) preserve reviewed links, aliases and dismissals in Director history. The [release and paired comparisons](../../backend/tests/test_v1_story_ledgers.py) cover chained and cyclic aliases, malformed sections, review-only access and exact portable originals. Current ledger resolution and candidate-only history remain open.
+
 The [Director planning history](../IMPORT_V1.md#imported-plot-threads-and-scene-ideas) projects V1 plot threads and saved ideas from reviewed editions. [Tagged-reader, Chromium and paired tests](../../backend/tests/test_v1_story_ledgers.py) cover ordering, search, statuses, privacy, exact downloads, repeat import, malformed rows, damaged originals and use without V1. Live actions and scene bindings remain open.
 
 [Milestone and acceptance](README.md#milestone-complete-v1-library-transfer) · [Import contract](../IMPORT_V1.md#campaign-group-state)

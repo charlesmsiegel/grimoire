@@ -23,6 +23,7 @@ from textapi_fixtures import DESKTOP, Device, pair_devices, phone_library, servi
 from v1_fixture import CAMPAIGN, SID, tree_digest, write
 
 PLOT, IDEAS = CAMPAIGN + "/plot.json", CAMPAIGN + "/scene_ideas.json"
+CONTINUITY = CAMPAIGN + "/continuity.json"
 ARGS = {"campaign": CAMPAIGN_ID, "audience": "director"}
 READ = "chronicle.imported_story"
 DOWNLOAD = "chronicle.imported_story_original"
@@ -41,7 +42,14 @@ def library(tmp_path):
                    "drivers": [{"ref": "thread:key", "action": "advance"}],
                    "time_anchor": {"ref": "event:night", "relation": "before", "native": "Spring"}}
              for key in ("active", "used", "dismissed")}
-    for path, doc in ((PLOT, plot), (IDEAS, ideas)):
+    decisions = {"version": 1, "aliases": {
+        "thread:start": {"to": "thread:second", "source": "manual", "note": "Merged before dawn"},
+        "thread:second": {"to": "thread:key", "created": "2026-01-01"}},
+        "links": {"original:id": {"a": "thread:start", "b": "event:night:3", "relation": "before",
+                                  "scene": SID, "created": "2026-01-02", "note": "Before nightfall"}},
+        "suppressions": {"fingerprint": {"kind": "possible_duplicate", "refs": ["thread:key", "thread:lost"],
+                                         "decision": "dismiss", "created": "2026-01-03"}}}
+    for path, doc in ((PLOT, plot), (IDEAS, ideas), (CONTINUITY, decisions)):
         write(env.v1, path, json.dumps(doc, indent=2))
     env.rescan()
     return env
@@ -57,7 +65,7 @@ cid = sys.argv[2]
 print(json.dumps([plot.open_threads(cid, True), plot.open_threads(cid), scene_ideas.records(cid)]))
 """)
         before = tree_digest(env.v1)
-        raw = {path: (env.v1 / path).read_bytes() for path in (PLOT, IDEAS)}
+        raw = {path: (env.v1 / path).read_bytes() for path in (PLOT, IDEAS, CONTINUITY)}
         catalog = Catalog(env.store, home=env.home, environ={})
         scan = catalog.refresh(env.v1, ARCHIVE)
         def plan(selection):
@@ -65,7 +73,7 @@ print(json.dumps([plot.open_threads(cid, True), plot.open_threads(cid), scene_id
         assert PLOT not in plan({"worlds": ["saltmarch"]}).review()["file_coverage"]
         full = plan({"whole_library": True})
         report = full.review()
-        assert not {PLOT, IDEAS}.intersection(r["path"] for r in report["losses"])
+        assert raw.keys().isdisjoint(r["path"] for r in report["losses"])
         assert report["provider_calls"] == 0
         full.apply()
         assert not plan({"whole_library": True}).preview()
@@ -91,6 +99,17 @@ print(json.dumps([plot.open_threads(cid, True), plot.open_threads(cid), scene_id
             evidence = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": path})
             assert [u["status"] for u in evidence["rows"][0]["uses"]] == ["verified", "verified", "pending"]
         assert api.call(READ, {**ARGS, "kind": "ideas", "query": "wind rain", "status": "used"})["total"] == 1
+        args = {**ARGS, "kind": "continuity"}
+        decisions = api.call(READ, {**args, "status": "aliases", "query": "merged before"})
+        assert decisions["rows"][0]["resolved"] == "thread:key"
+        assert api.call(READ, {**args, "status": "suppressions"})["rows"][0]["decision"] == "dismiss"
+        saved = api.call(DOWNLOAD, {**args, "edition": decisions["selected"]})
+        assert base64.b64decode(saved["original"]) == raw[CONTINUITY]
+        evidence = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": CONTINUITY})
+        assert [u["status"] for u in evidence["rows"][0]["uses"]] == ["verified", "verified", "pending"]
+        for op in (READ, DOWNLOAD):
+            with pytest.raises(ApiRefused, match="irector"):
+                api.call(op, {**args, "audience": "table", "edition": decisions["selected"]})
 
 
 def test_declines_and_private_text(tmp_path):
@@ -99,7 +118,10 @@ def test_declines_and_private_text(tmp_path):
         for path in (PLOT, CAMPAIGN + "/scenes/" + SID + ".md", CAMPAIGN + "/appearances.json",
                      "worlds/saltmarch/characters/mara/default.json"):
             plan = env.plan(replace(Selection.proposed(env.manifest), skip=frozenset({f"v1:{ARCHIVE}:{path}"})))
-            assert all(row["path"] != PLOT for row in plan.review()["mapping"].get("instruction_sources", ()))
+            retained = {row["path"] for row in plan.review()["mapping"].get("instruction_sources", ())}
+            assert PLOT not in retained
+            if path != PLOT:
+                assert CONTINUITY not in retained
         env.plan().apply()
         root = env.store.root
     secure(root)
@@ -113,7 +135,8 @@ def test_declines_and_private_text(tmp_path):
         scenario(device, chat)
         device("post", chat=chat, text="Where are we?")
         device("generate", chat=chat, director=True, speakers=[str(MARA)])
-        assert len(prompts(device)) == 2 and all(PRIVATE not in p for p in prompts(device))
+        assert len(prompts(device)) == 2 and all(PRIVATE not in p and "Merged before dawn" not in p
+                                                 for p in prompts(device))
 
 
 def test_director_browser(tmp_path, browser):  # noqa: F811
@@ -128,7 +151,7 @@ def test_director_browser(tmp_path, browser):  # noqa: F811
         page.get_by_role("heading", name="Your characters").wait_for()
         page.evaluate("(id) => location.hash = '#/chronicle/' + id", CAMPAIGN_ID)
         page.get_by_text("Director view", exact=True).click()
-        page.get_by_text("Imported plot threads and scene ideas", exact=True).click()
+        page.get_by_text("Imported plot threads, scene ideas and continuity", exact=True).click()
         page.get_by_text("The key", exact=True).wait_for()
         page.get_by_role("button", name="Scene ideas", exact=True).click()
         page.get_by_text(PRIVATE, exact=True).first.wait_for()
@@ -136,7 +159,58 @@ def test_director_browser(tmp_path, browser):  # noqa: F811
         with page.expect_download() as download:
             page.get_by_role("button", name="Download scene_ideas.json").click()
         assert download.value.path().read_bytes() == (env.v1 / IDEAS).read_bytes()
+        page.get_by_role("button", name="Continuity decisions").click()
+        page.get_by_text("Merged before dawn", exact=False).wait_for()
+        page.get_by_label("Planning status").select_option("links")
+        page.get_by_label("Search planning history").fill("nightfall")
+        page.get_by_role("button", name="Filter history").click()
+        page.get_by_text("1 matching records").wait_for()
+        page.get_by_text("Before nightfall", exact=False).wait_for()
         page.close()
+
+
+def test_recorded_alias_resolution_matches_release_without_applying_it(tmp_path, tagged):  # noqa: F811
+    from grimoire.import_v1.story_ledgers import decode
+
+    env = library(tmp_path)
+    with closing(env.store):
+        doc = json.loads((env.v1 / CONTINUITY).read_bytes())
+        doc["aliases"].update({"thread:entry": {"to": "thread:x"}, "thread:x": {"to": "thread:y"},
+                               "thread:y": {"to": "thread:x"}})
+        doc["suppressions"] = 42
+        write(env.v1, CONTINUITY, json.dumps(doc))
+        expected = run_tagged(tagged, env, """
+import json, sys
+from grimoire.store.continuity import doc, canon
+data=doc.read(sys.argv[2])
+print(json.dumps([{k:canon.resolve(data["aliases"],k) for k in data["aliases"]}, data["links"]]))
+""")
+        rows, problems = decode("continuity_decisions", (env.v1 / CONTINUITY).read_bytes())
+        assert {r["id"]: r["resolved"] for r in rows if r["status"] == "aliases"} == expected[0]
+        assert {r["id"] for r in rows if r["status"] == "links"} == set(expected[1])
+        assert "suppressions: malformed section" in problems
+        assert sum("cycle" in reason for reason in problems) == 3
+
+
+@pytest.mark.parametrize("invalid", [b'1e400', br'"\ud800"'])
+def test_unrepresentable_decision_keeps_other_sections(invalid):
+    from grimoire.import_v1.story_ledgers import decode
+
+    raw = (b'{"aliases":{"thread:a":{"to":"thread:b","note":' + invalid +
+           b'}},"links":{"ok":{"a":"thread:x","relation":"pays_off","b":"commitment:p"}}}')
+    rows, issues = decode("continuity_decisions", raw)
+    assert [row["id"] for row in rows] == ["ok"]
+    assert issues == ["aliases 1: unrepresentable decision"]
+
+
+def test_damaged_decisions_never_discard_healthy_siblings():
+    from grimoire.import_v1.story_ledgers import decode
+
+    rows, issues = decode("continuity_decisions", b"""{"version":2,
+        "aliases":{"thread:k":{"to":"thread:a","to":"thread:b"},"thread:j":{"to":"event:a"}},
+        "links":{"ok":{"a":"thread:x","relation":"pays_off","b":"commitment:p"},"invalid":false}}""")
+    assert [row["id"] for row in rows] == ["ok"]
+    assert len(issues) == 4 and any("duplicate" in issue for issue in issues)
 
 
 def test_preserve_malformed_editions_and_healthy_siblings(tmp_path):

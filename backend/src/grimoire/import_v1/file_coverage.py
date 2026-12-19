@@ -102,7 +102,7 @@ def _sampling_uses(legacy, editions, selections):
 
 _CAMPAIGN_GAPS = {
     "climate.json": "apply_campaign_climate", "weather.json": "resume_weather",
-    "continuity.json": "use_continuity_decisions", "sheet_baselines.json": "compare_sheet_baselines",
+    "sheet_baselines.json": "compare_sheet_baselines",
     "rolls.json": "resume_campaign_rolls", "proposals.json": "review_campaign_proposals",
 }
 _WORLD_GAPS = {"tags.md": "resolve_world_tags", "calendar.json": "use_world_calendar"}
@@ -660,9 +660,9 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_c
     def verify(key, digest, use):
         if use["operation"] in ("read_story_original", "browse_story_ledger"):
             from grimoire.core.identity import ScopeRef
-            from .story_ledgers import decode, verified
+            from .story_ledgers import KIND_BY_FAMILY, decode, verified
 
-            kind = "plot" if use["family"] == "plot_threads" else "ideas"
+            kind = KIND_BY_FAMILY[use["family"]]
             source, data = verified(store, owner, ScopeRef.parse(use["scope"]), kind, use["ref"], archive=archive)
             if source.path != key or source.sha256 != digest:
                 raise ValueError("The planning edition does not match this file")

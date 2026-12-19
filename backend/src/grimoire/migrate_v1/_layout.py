@@ -187,7 +187,8 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(CAMPAIGN_CLOCK_FILES[name.casefold()], **scope)
         if campaign and name.casefold() == "events.json":
             return _interpreted(CAMPAIGN_EVENTS, **scope)
-        if campaign and (name in CAMPAIGN_UNSUPPORTED_FILES or name.lower() in ("plot.json", "scene_ideas.json")):
+        if campaign and (name in CAMPAIGN_UNSUPPORTED_FILES or name.lower() in (
+                "plot.json", "scene_ideas.json", "continuity.json")):
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:
             return _unsupported("world_state", **scope)

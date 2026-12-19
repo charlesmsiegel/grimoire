@@ -10,10 +10,13 @@ from grimoire.store.layout import address_parts
 
 from ._receipts import reviewed_head
 from .chronicle_view import _scope, held
+from . import continuity
 
-FILES = {"plot.json": "plot_threads", "scene_ideas.json": "scene_ideas"}
-KINDS = {"plot": "plot.json", "ideas": "scene_ideas.json"}
-LIVE = {"plot_threads": "advance_plot_threads", "scene_ideas": "use_and_edit_scene_ideas"}
+FILES = {"plot.json": "plot_threads", "scene_ideas.json": "scene_ideas", "continuity.json": "continuity_decisions"}
+KINDS = {"plot": "plot.json", "ideas": "scene_ideas.json", "continuity": "continuity.json"}
+KIND_BY_FAMILY = {FILES[name]: kind for kind, name in KINDS.items()}
+LIVE = {"plot_threads": "advance_plot_threads", "scene_ideas": "use_and_edit_scene_ideas",
+        "continuity_decisions": "apply_live_continuity_decisions"}
 _BREAKS = str.maketrans({c: " " for c in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"})
 
 
@@ -86,9 +89,12 @@ def _thread(key, record):
 
 def decode(family, data):
     try:
-        doc = json.loads(data.decode("utf-8"), object_pairs_hook=_object)
+        hook = continuity.DecisionObject if family == "continuity_decisions" else _object
+        doc = json.loads(data.decode("utf-8"), object_pairs_hook=hook)
         if not isinstance(doc, dict):
             raise ValueError
+        if family == "continuity_decisions":
+            return continuity.project(doc)
         # Reject unpaired Unicode escapes and non-finite numbers before building an API response.
         json.dumps(doc, allow_nan=False, ensure_ascii=False).encode()
     except (ValueError, RecursionError) as error:
@@ -118,7 +124,8 @@ def describe(row, data):
         return False
     row["consumers"].append("chronicle.imported_story")
     if issues:
-        row["limitations"] = {"malformed_record_positions": issues}
+        field = "continuity_review" if row["family"] == "continuity_decisions" else "malformed_record_positions"
+        row["limitations"] = {field: issues}
     return not issues
 
 
