@@ -970,6 +970,8 @@ Voice/immersion implementations and UI exit 119 are absent.
 
 ## Complete V1 library transfer
 
+[Roll history tests](../../backend/tests/test_v1_roll_history.py) compare saved outcomes to the released dice replay, preserve historical decisions and verify that partial approvals never release entire files. [Director review](../IMPORT_V1.md#imported-rolls-and-roll-proposals) leaves live decisions, projection recovery and narration pending.
+
 [Library and world file tests](../../backend/tests/test_v1_reference_files.py) compare custom styles, rates, dismissed chores, world tags and world calendar defaults to 0.2.1 and check offline paired access, selection, original downloads and rejected JSON. [The saved report](../IMPORT_V1.md#imported-library-and-world-files) leaves live settings pending.
 
 [Campaign choices](../../backend/tests/test_v1_campaign_marks.py) cover historical greeting memberships, occurrence acknowledgements, world update holds and a read-only context rule preview compared with V1. [Change and sheet evidence](../../backend/tests/test_v1_audit_history.py) covers rolling record changes, original field citations and raw scene-start sheets. Both include Director access, Chromium, offline paired reads and original downloads. Live adoption, field bindings, sheet defaults, automatic comparisons and undo remain open.

@@ -12,6 +12,22 @@ export function storyLedgers(ctx, campaign) {
   let revision = 0;
 
   function entry(row, kind) {
+    if (kind === "rolls" || kind === "proposals") {
+      const roll = kind === "rolls";
+      const replay = { match: "Replay matched", mismatch: "Replay differs", unavailable: "Replay unavailable" };
+      return el("li", { class: "g-card g-stack" },
+        el("strong", {}, row.id || "Missing ID"), field("Position", String(row.position)),
+        el("strong", {}, roll ? replay[row.status] : row.status),
+        row.label ? el("p", {}, row.label) : null, field("Scene", row.scene),
+        field("Recorded", row.when), field("Proposal", row.proposal), field("Tier", row.tier),
+        field("Notation", row.notation), field("Seed", row.seed),
+        field("Origin post", row.post), field("Narration intent", row.intent),
+        row.payload ? field("Proposed check", el("pre", {}, row.payload)) : null,
+        row.resolution ? field("Resolution", el("pre", {}, row.resolution)) : null,
+        el("details", { open: row.status === "mismatch" }, el("summary", {}, "Recorded entry"),
+          el("pre", {}, row.record)),
+        row.recomputed ? field("Recomputed result", el("pre", {}, row.recomputed)) : null);
+    }
     if (kind === "weather" || kind === "climate") return weatherEntry(el, field, row, kind);
     if (auditFilters[kind]) return auditEntry(el, field, row, kind);
     if (["played", "notices", "sync_pins", "pins"].includes(kind)) {
@@ -77,6 +93,8 @@ export function storyLedgers(ctx, campaign) {
       return;
     }
     if (kind === "continuity") body.append(el("p", {}, "These recorded decisions have no effect on live records. Their targets may no longer exist."));
+    if (kind === "rolls") body.append(el("p", {}, "Newest first. Replay checks the saved seed and notation against the recorded result. It leaves the campaign unchanged."));
+    if (kind === "proposals") body.append(el("p", {}, "Historical decisions only. Scene and roll IDs refer to V1. Opening a pending proposal leaves it inactive."));
     if (auditFilters[kind]) body.append(el("p", {}, "These values belong to the reviewed edition. Current records, sheet defaults and undo eligibility are unverified."));
     if (result.issues.length) body.append(el("p", { role: "alert" },
       (["plot", "ideas"].includes(kind) ? "Check the original for incomplete records at positions " : "Check the original for ") +
@@ -85,7 +103,9 @@ export function storyLedgers(ctx, campaign) {
       continuity: ["all", "aliases", "links", "suppressions"], played: ["all", "played", "completed", "skipped"],
       notices: ["all", "event", "holiday", "unknown"], sync_pins: ["all", "held", "released"],
       pins: ["all", "pin", "exclude"], weather: ["all", "manual", "extractor", "other"],
-      climate: ["all", "configured", "unset"], ...auditFilters }[kind];
+      climate: ["all", "configured", "unset"], rolls: ["all", "match", "mismatch", "unavailable"],
+      proposals: ["all", "pending", "resolving", "resolved", "declined", "narrated", "superseded", "unavailable"],
+      ...auditFilters }[kind];
     const chooser = el("select", { "aria-label": "Planning status" },
       filters.map(value => el("option", { value }, value === "open" ? "Open and advanced" : value)));
     chooser.value = status;
@@ -127,7 +147,8 @@ export function storyLedgers(ctx, campaign) {
       button("World update holds", () => load("sync_pins"))),
     el("div", { class: "g-row" }, button("Record changes", () => load("changes")),
       button("Field citations", () => load("provenance")), button("Scene-start sheets", () => load("sheet_baselines")),
-      button("Campaign climate", () => load("climate")), button("Weather overrides", () => load("weather"))), body);
+      button("Campaign climate", () => load("climate")), button("Weather overrides", () => load("weather")),
+      button("Roll history", () => load("rolls")), button("Roll proposals", () => load("proposals"))), body);
   panel.addEventListener("toggle", () => {
     if (panel.open && !revision) ctx.act(() => load("plot"));
   });

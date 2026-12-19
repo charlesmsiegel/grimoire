@@ -5,20 +5,21 @@ import json
 
 from grimoire.core.identity import SourceRef
 from grimoire.history_original import OriginalUnavailable
-from grimoire.migrate_v1._layout import STORY_FILES as FILES
+from grimoire.migrate_v1._layout import ROLL_FILES, STORY_FILES
 from grimoire.scene_material import SourceFile, file_descriptors, read_file
 from grimoire.store.layout import address_parts
 
 from ._receipts import reviewed_head
 from .chronicle_view import _scope, held
-from . import audit_history, campaign_marks, continuity, weather_history
+from . import audit_history, campaign_marks, continuity, roll_history, weather_history
 
-FILTERS = {"plot": ("open", "closed"), "ideas": ("used", "active", "dismissed"),
+FILES = {**STORY_FILES, **ROLL_FILES}
+FILTERS = {"plot": ("open", "closed"), "ideas": ("used", "active", "dismissed"), **roll_history.FILTERS,
            "continuity": continuity.SECTIONS, **campaign_marks.FILTERS, **audit_history.FILTERS,
            **weather_history.FILTERS}
 KINDS = {kind: "scene_ideas.json" if kind == "ideas" else kind + ".json" for kind in FILTERS}
 KIND_BY_FAMILY = {FILES[name]: kind for kind, name in KINDS.items()}
-LIVE = {"plot_threads": "advance_plot_threads", "scene_ideas": "use_and_edit_scene_ideas",
+LIVE = {**roll_history.LIVE, "plot_threads": "advance_plot_threads", "scene_ideas": "use_and_edit_scene_ideas",
         "continuity_decisions": "apply_live_continuity_decisions",
         campaign_marks.PROGRESS: "apply_greeting_availability",
         campaign_marks.NOTICES: "apply_notice_acknowledgements",
@@ -96,6 +97,8 @@ def _thread(key, record):
 
 def decode(family, data):
     try:
+        if family in roll_history.LIVE:
+            return roll_history.project(family, roll_history.parse(data))
         marks = family in campaign_marks.FAMILIES
         hook = _object if family in ("plot_threads", "scene_ideas") else continuity.DecisionObject
         doc = json.loads(data.decode("utf-8"), object_pairs_hook=hook)
@@ -145,6 +148,8 @@ def describe(row, data):
             field = "campaign_evidence_review"
         if row["family"] in weather_history.LIVE:
             field = "weather_review"
+        if row["family"] in roll_history.LIVE:
+            field = "roll_history_review"
         row["limitations"] = {field: issues}
     return not issues
 
@@ -164,12 +169,16 @@ def _editions(store, owner, scope, kind, archive=None):
     for row in receipt["mapping"].get("instruction_sources", ()):
         if row.get("scope") != str(scope) or row.get("family") != FILES[KINDS[kind]]:
             continue
+        if row["family"] in roll_history.LIVE and not roll_history.whole(row):
+            continue
         source = SourceFile(archive, str(scope), row["path"], row["family"], row["sha256"], row["size"])
         if (source.path.rpartition("/")[0] != f"campaigns/{campaign}"
                 or source.path.rpartition("/")[2].casefold() != KINDS[kind]
                 or row["ref"] != str(source.pin) or row.get("status") != "verified_original"):
             raise OriginalUnavailable("Unverified planning edition")
         sources[row["ref"]] = source
+    if kind in roll_history.FILTERS:
+        sources = roll_history.approved_editions(store, owner, archive, campaign, scope, receipt, sources)
     return sources, receipt["written"]
 
 
@@ -229,4 +238,7 @@ def view(store, owner, scope, kind, edition, query, status, offset, *, scene=Non
     if query:
         needle = query.casefold()
         rows = [r for r in rows if _matches(r, needle)]
-    return {**result, "issues": issues, "rows": rows[offset:offset + 20], "total": len(rows), "offset": offset}
+    page = rows[offset:offset + 20]
+    if kind == "rolls":
+        roll_history.display_page(page)
+    return {**result, "issues": issues, "rows": page, "total": len(rows), "offset": offset}

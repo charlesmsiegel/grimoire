@@ -54,6 +54,7 @@ RELATIONSHIP_FILES = {"relationships.json": "relationship_standing",
                       "relationship_history.json": "relationship_history"}
 CAMPAIGN_FACTS = "campaign_facts"
 CAMPAIGN_EVENTS = "scheduled_campaign_events"
+ROLL_FILES = {"rolls.json": "roll_witness", "proposals.json": "proposal_witness"}
 STORY_FILES = {"plot.json": "plot_threads", "scene_ideas.json": "scene_ideas",
                "climate.json": "campaign_climate", "weather.json": "weather_history",
                "changes.json": "record_changes", "provenance.json": "field_citations",
@@ -62,8 +63,8 @@ STORY_FILES = {"plot.json": "plot_threads", "scene_ideas.json": "scene_ideas",
                "notices.json": "notice_history", "pins.json": "context_rules", "sync_pins.json": "world_update_holds"}
 #: Campaign-local state hashed for separate import review (V1 overlay docstring).
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
-    "proposals.json", *STORY_FILES,
-    "rolls.json", "responses.json", "continuity_candidates.json",
+    *ROLL_FILES, *STORY_FILES,
+    "responses.json", "continuity_candidates.json",
     "commits.json", "attempts.json",
     "authors_notes.json", "membership_review_tokens.json", "revision.txt",
     "activity.txt", "plotmap.json"})
@@ -191,7 +192,7 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(CAMPAIGN_CLOCK_FILES[name.casefold()], **scope)
         if campaign and name.casefold() == "events.json":
             return _interpreted(CAMPAIGN_EVENTS, **scope)
-        if campaign and (name in CAMPAIGN_UNSUPPORTED_FILES or name.lower() in STORY_FILES):
+        if campaign and (name in CAMPAIGN_UNSUPPORTED_FILES or name.lower() in STORY_FILES or name.lower() in ROLL_FILES):
             return _unsupported("campaign_state", **scope)
         if not campaign and (name in WORLD_UNSUPPORTED_FILES or name.lower() in ("calendar.json", "tags.md")):
             return _unsupported("world_state", **scope)

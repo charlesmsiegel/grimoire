@@ -100,18 +100,14 @@ def _sampling_uses(legacy, editions, selections):
     return uses or [{"operation": "import_sampler_preset", "status": "pending", "reason": "sampler_source_unavailable"}]
 
 
-_CAMPAIGN_GAPS = {
-    "rolls.json": "resume_campaign_rolls", "proposals.json": "review_campaign_proposals",
-}
 _WORLD_GAPS = {"tags.md": "resolve_world_tags", "calendar.json": "use_world_calendar"}
 _LIBRARY_GAPS = {"pricing.json": "use_custom_prices", "chores.json": "restore_dismissals"}
 
 
 def _gap_operation(path, owners, whole):
     parts = path.split("/")
-    if len(parts) == 3 and parts[1] in owners.get(parts[0], ()):
-        operations = _CAMPAIGN_GAPS if parts[0] == "campaigns" else _WORLD_GAPS
-        return operations.get(parts[2].casefold())
+    if len(parts) == 3 and parts[0] == "worlds" and parts[1] in owners["worlds"]:
+        return _WORLD_GAPS.get(parts[2].casefold())
     if whole:
         if len(parts) == 2 and parts[0].lower() == "styles" and path.casefold().endswith(".md"):
             return "apply_custom_style"
@@ -128,6 +124,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     from .relationship_records import FILES
     from .tracker_layer_input import _lookup
     from .story_ledgers import FILES as STORY_FILES, LIVE
+    from . import roll_history
     from . import reference_data as reference
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER, scoped_lookups
 
@@ -197,6 +194,11 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         family, _, remainder = path.partition("/")
         owner = remainder.partition("/")[0]
         fully_reviewed = whole or owner in full_owners.get(family, ())
+        if fully_reviewed and (reference.coordinate(path) or
+                family == "campaigns" and remainder.partition("/")[2].lower() in STORY_FILES):
+            # The reader retains approved editions. The coverage row describes only
+            # this selection, even when the new file was skipped or unreadable.
+            continue
         if fully_reviewed and any(use.get("reason") == "transfer_pending" for use in evidence["uses"]):
             # Recompute from reconciled losses, including upgrades that now handle this input.
             uses = [use for use in evidence["uses"] if use.get("reason") != "transfer_pending"]
@@ -229,6 +231,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                 and parts[2].lower() in STORY_FILES):
             family = STORY_FILES[parts[2].lower()]
             source = ledgers.get(path)
+            if source and family in roll_history.LIVE and not roll_history.whole(source):
+                source = None
             uses = []
             for operation in ("read_story_original", "browse_story_ledger"):
                 use = {"operation": operation, "status": "pending", "reason": "story_source_unavailable"}

@@ -96,10 +96,8 @@ def test_losses_survive_approval_and_stay_scoped(tmp_path):
         for path in files:
             row = review["file_coverage"][path]
             assert row["sha256"] == hashlib.sha256((env.v1 / path).read_bytes()).hexdigest()
-            if not path.endswith(("/rolls.json", "/proposals.json")):
-                assert [u["status"] for u in row["uses"]] == ["planned", "planned", "pending"]
-            else:
-                assert len(row["uses"]) == 1 and row["uses"][0]["status"] == "pending"
+            browse = "pending" if path.endswith("/rolls.json") else "planned"  # {} is not a roll list
+            assert [u["status"] for u in row["uses"]] == ["planned", browse, "pending"]
         assert {s["family"] for s in review["mapping"]["instruction_sources"]} >= {"roll_witness", "proposal_witness"}
         full.apply()
         receipt = read_receipts(env.store, ARCHIVE)

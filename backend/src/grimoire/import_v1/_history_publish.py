@@ -308,7 +308,7 @@ def _with_response_files(plan, scene, record):
     from grimoire.migrate_v1._layout import TRACKER_INDEX, TRACKER_SNAPSHOT
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER
     from ._instruction_sources import CHRONICLE_FILES, COMMITMENTS, REPLAY
-    from .story_ledgers import KIND_BY_FAMILY
+    from grimoire.migrate_v1._layout import ROLL_FILES, STORY_FILES
     from .reference_data import PENDING as REFERENCE_FILES
     from .quick_reply_records import FAMILY as QUICK_REPLIES
 
@@ -326,7 +326,10 @@ def _with_response_files(plan, scene, record):
             "history_knowledge", "change_journal", "campaign_facts", "relationship_standing", "relationship_history",
             QUICK_REPLIES, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT, REPLAY,
             "campaign_clock", "campaign_calendar", "scheduled_events_source", COMMITMENTS, SAMPLER,
-        ) or family in CHRONICLE_FILES or family in KIND_BY_FAMILY or family in REFERENCE_FILES:
+        ) or family in CHRONICLE_FILES or family in STORY_FILES.values() or family in REFERENCE_FILES:
+            continue
+        # Replay only accepts the literal V1 witness names. Aliases are Director history only.
+        if family in ROLL_FILES.values() and path.rsplit("/", 1)[-1] not in ROLL_FILES:
             continue
         if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):
             continue

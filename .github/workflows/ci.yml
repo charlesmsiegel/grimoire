@@ -95,12 +95,13 @@ jobs:
             backend/tests/test_v1_audit_history.py::test_audit_browser \
             backend/tests/test_v1_weather_history.py::test_weather_browser \
             backend/tests/test_v1_reference_files.py::test_reference_browser \
+            backend/tests/test_v1_roll_history.py::test_roll_browser \
             backend/tests/test_v1_rules_samples.py::test_rules_page_creates_and_opens_the_native_sample
           python - "$RUNNER_TEMP/mechanics-browser.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
           cases = ET.parse(sys.argv[1]).findall(".//testcase")
-          assert len(cases) >= 10 and all(case.find("skipped") is None for case in cases)
+          assert len(cases) >= 11 and all(case.find("skipped") is None for case in cases)
           PY
 
   # 061's local recognizer and 083's performances: the acoustic tests run only where pocketsphinx and an ffmpeg

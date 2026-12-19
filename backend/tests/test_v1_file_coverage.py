@@ -81,8 +81,8 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
         api = AppApi(device.api)
         assert api.call("imports.v1_receipts", {"archive_id": ARCHIVE})["report"]["transfer"]["partial"]
         gap = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": CAMPAIGN + "/rolls.json"})
-        assert gap["rows"][0]["uses"] == [
-            {"operation": "resume_campaign_rolls", "status": "pending", "reason": "transfer_pending"}]
+        assert {use["operation"]: use["status"] for use in gap["rows"][0]["uses"]} == {
+            "read_story_original": "verified", "browse_story_ledger": "pending", "resume_campaign_rolls": "pending"}
         spans = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": weather})
         assert {use["operation"]: use["status"] for use in spans["rows"][0]["uses"]} == {
             "read_story_original": "verified", "browse_story_ledger": "verified", "resume_weather": "pending"}

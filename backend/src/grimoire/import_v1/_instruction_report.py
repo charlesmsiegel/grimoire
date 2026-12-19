@@ -149,7 +149,7 @@ def _describe(row, data, scenes):
 
 
 def reconcile_losses(plan, review):
-    from . import reference_data, reference_files, story_ledgers
+    from . import reference_data, reference_files, roll_history, story_ledgers
     originals = {str(s.pin): data for s, data, _ in plan.desired.instruction_files }
     if not originals:
         return set()
@@ -167,8 +167,20 @@ def reconcile_losses(plan, review):
                 review["unresolved"].append({"legacy_id": f"v1:{plan.archive_id}:{row['path']}",
                                              "reason": "reference_review"})
             continue
+        if family in roll_history.LIVE:
+            # Keep the existing canonical witness for response safety and Replay.
+            # Declining appearances does not authorize the Director history reader.
+            folder = row["path"].rpartition("/")[0]
+            if f"v1:{plan.archive_id}:{folder}/appearances.json" in plan.selection.skip:
+                row["response_only"] = True
+            if not roll_history.whole(row):
+                _describe(row, originals[pin], by_pin.get(pin, ()))
+                continue
         if family in story_ledgers.LIVE:
-            if story_ledgers.describe(row, originals[pin]):
+            healthy = story_ledgers.describe(row, originals[pin])
+            if family in roll_history.LIVE and row["path"].endswith("/" + story_ledgers.KIND_BY_FAMILY[family] + ".json"):
+                row["consumers"].append("responses.activate")
+            if healthy:
                 resolved.add((row["path"], "campaign_state"))
             else:
                 review["unresolved"].append({"legacy_id": f"v1:{plan.archive_id}:{row['path']}",

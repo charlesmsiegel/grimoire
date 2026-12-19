@@ -7,8 +7,9 @@ import re
 
 from grimoire.core.identity import ScopeRef
 from grimoire.library import LibraryPathError
+from grimoire.migrate_v1 import TooLarge
 from grimoire.migrate_v1._layout import (
-    CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, CHANGE_JOURNAL, REFUSED, RELATIONSHIP_FILES,
+    CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, CHANGE_JOURNAL, REFUSED, RELATIONSHIP_FILES, ROLL_FILES,
     TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT, UNREADABLE, effective_file_spelling,
 )
 from grimoire.scene_material import SourceFile
@@ -19,7 +20,7 @@ from .quick_reply_records import FAMILY as QUICK_REPLIES
 
 _CAMPAIGN_FILES = {"responses.json": "responses", "authors_notes.json": "authors_notes",
                    "default_prompt.md": "campaign_default", "regex.json": "campaign_regex",
-                   "rolls.json": "roll_witness", "proposals.json": "proposal_witness",
+                   **ROLL_FILES,
                    "chronicle.json": "chronicle_source", "timeline.md": "search_timeline_source"}
 CHRONICLE_FILES = frozenset(("chronicle_source", "search_timeline_source"))
 EVENT_FILE = "scheduled_events_source"
@@ -214,7 +215,14 @@ def map_files(mapper):
                 if story.get((scope, name)) != [path]:
                     mapper.unresolved(legacy, "story_filename_unverified")
                     continue
-                if (scope in partial or mapper.skipped(legacy)
+                if name in ROLL_FILES:
+                    if mapper.skipped(legacy) or mapper.skipped(mapper.legacy(f"campaigns/{scope}/{name}")):
+                        continue
+                    if name != rest[0] and (scope in partial or
+                            mapper.skipped(mapper.legacy(f"campaigns/{scope}/appearances.json"))):
+                        mapper.unresolved(legacy, "whole_file_excluded_by_selection")
+                        continue
+                elif (scope in partial or mapper.skipped(legacy)
                         or (name == "weather.json" and _declined_weather_location(mapper, campaigns[scope]))
                         or (STORY_FILES[name] in AUDIT_FAMILIES and _declined_evidence_source(mapper, scope))
                         or mapper.skipped(mapper.legacy(f"campaigns/{scope}/appearances.json"))
@@ -289,7 +297,17 @@ def map_files(mapper):
         if scope in partial and family == "response_snapshot":
             if "/".join(rest[1:]) not in snapshot_members.get(scope, ()):
                 continue
-        data = mapper.read(path)
+        try:
+            data = mapper.read(path)
+        except TooLarge:
+            if family in ROLL_FILES.values() and rest[0] in ROLL_FILES:
+                from ._map import ImportRefused
+                raise ImportRefused("The V1 roll or proposal file exceeds the response verification limit.",
+                                    "state_witness_too_large") from None
+            if family not in STORY_FILES.values():
+                raise
+            mapper.unresolved(legacy, "story_file_too_large")
+            continue
         digest = hashlib.sha256(data).hexdigest()
         if len(data) != row["size"] or digest != row["sha256"]:
             mapper.unresolved(legacy, "instruction_source_changed")

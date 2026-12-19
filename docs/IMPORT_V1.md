@@ -276,6 +276,14 @@ The preview clears the scan's campaign-state loss for a readable, fully projecte
 
 Scene identifiers, cast, drivers and anchors retain their historical labels. They grant no authority or actor knowledge. The importer excludes these historical attachments from generation and holds them back on selective scene or cast exclusions. Live thread changes, idea adoption, prompt use and undo remain pending. Earlier V2 versions may lack some or all views. Refresh the inventory and approve a new preview to add planning history to an earlier import.
 
+### Imported rolls and roll proposals
+
+Open **Chronicle → Director view → Imported V1 planning and campaign history**. Choose **Roll history** for the newest rolls first, including rolls made outside a scene. Each entry retains its original position in the downloaded log. V2 checks supported notation and stored seeds against the recorded result, including dropped dice and explosion chains. The check uses an isolated generator and leaves the live campaign unchanged. If the results differ, inspect the recorded and recomputed values together. Missing, ambiguous or unsupported evidence can make the check unavailable. A matching result verifies the calculation only. It grants no authority to edit a transcript or continue a scene.
+
+Choose **Roll proposals** to inspect the original request, post, resolution and narration details. Filter by recorded status or search by scene, proposal or roll ID. These identifiers refer to V1. Pending requests stay inactive and interrupted resolutions remain available for review.
+
+V2 can open existing whole files when a saved approval verifies the selection. Previously selected excerpts continue to support response checks within their original scope. An excerpt cannot authorize a full download, even if its contents happen to equal the entire file. A new preview and approval refreshes the file report. Above 100,000 entries the reader offers only the approved original. If a canonical file exceeds the import read limit, preview stops to protect response checks. Retain the source for pending actions and repair.
+
 ### Imported library and world files
 
 Open **Import → V1 library → Show the last import report → Imported library and world files**. Filter filenames, choose an edition by its source digest and search within the file. The Director can download each verified original. If the report predates these readers, refresh the inventory and approve a new preview to add the files. Existing editions remain available on paired devices with V1 disconnected.
