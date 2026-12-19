@@ -53,8 +53,8 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     journal = CAMPAIGN + "/journal.json"
     lore = "worlds/saltmarch/lore/the-salt-pact.md"
     write(env.v1, journal, '{"entries":[]}')
-    plot = CAMPAIGN + "/plot.json"
-    write(env.v1, plot, "{}")
+    continuity = CAMPAIGN + "/continuity.json"
+    write(env.v1, continuity, "{}")
     try:
         catalog = Catalog(env.store, home=env.home, environ={})
         scan = catalog.refresh(env.v1, ARCHIVE)
@@ -79,9 +79,9 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     with Device(phone) as device:
         api = AppApi(device.api)
         assert api.call("imports.v1_receipts", {"archive_id": ARCHIVE})["report"]["transfer"]["partial"]
-        gap = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": plot})
+        gap = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": continuity})
         assert gap["rows"][0]["uses"] == [
-            {"operation": "follow_plot_threads", "status": "pending", "reason": "transfer_pending"}]
+            {"operation": "use_continuity_decisions", "status": "pending", "reason": "transfer_pending"}]
         page = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})
         with pytest.raises(ApiRefused) as stale:
             api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "run": page["run"] + 1, "offset": 20})
@@ -162,7 +162,7 @@ def test_file_operations_are_visible_before_and_after_apply(tmp_path, browser):
         page.get_by_text("File coverage", exact=True).click()
         page.get_by_role("button", name="Load file coverage").click()
         page.get_by_text("read transcript (planned)").first.wait_for()
-        page.get_by_text("follow plot threads (pending", exact=False).first.wait_for()
+        page.get_by_text("browse story ledger (planned)", exact=True).first.wait_for()
         page.get_by_role("button", name="Approve and write").click()
         page.get_by_role("dialog").get_by_role("button", name="Write ", exact=False).click()
         page.get_by_role("heading", name=f"Import report: {ARCHIVE}, run 1").wait_for()
@@ -173,7 +173,7 @@ def test_file_operations_are_visible_before_and_after_apply(tmp_path, browser):
         page.get_by_text("File coverage", exact=True).click()
         page.get_by_role("button", name="Load file coverage").click()
         page.get_by_text("read transcript (verified)").first.wait_for()
-        page.get_by_text("follow plot threads (pending", exact=False).first.wait_for()
+        page.get_by_text("browse story ledger (verified)", exact=True).first.wait_for()
         page.get_by_role("button", name="Open saved inventory").click()
         page.get_by_role("checkbox", name="Whole library", exact=True).check()
         page.get_by_role("button", name="Preview import").click()
@@ -181,7 +181,7 @@ def test_file_operations_are_visible_before_and_after_apply(tmp_path, browser):
         page.get_by_text("Partial transfer", exact=True).wait_for()
         page.get_by_text("File coverage", exact=True).click()
         page.get_by_role("button", name="Load file coverage").click()
-        page.get_by_text("follow plot threads (pending", exact=False).first.wait_for()
+        page.get_by_text("advance plot threads (pending", exact=False).first.wait_for()
 
 
 def test_reselecting_an_owner_retires_missing_source_rows(tmp_path):

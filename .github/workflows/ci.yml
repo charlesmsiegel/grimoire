@@ -96,7 +96,7 @@ jobs:
           import sys
           import xml.etree.ElementTree as ET
           cases = ET.parse(sys.argv[1]).findall(".//testcase")
-          assert len(cases) >= 5 and all(case.find("skipped") is None for case in cases)
+          assert len(cases) >= 6 and all(case.find("skipped") is None for case in cases)
           PY
 
   # 061's local recognizer and 083's performances: the acoustic tests run only where pocketsphinx and an ffmpeg

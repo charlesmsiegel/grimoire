@@ -101,8 +101,7 @@ def _sampling_uses(legacy, editions, selections):
 
 
 _CAMPAIGN_GAPS = {
-    "plot.json": "follow_plot_threads", "climate.json": "apply_campaign_climate",
-    "weather.json": "resume_weather", "scene_ideas.json": "open_scene_ideas",
+    "climate.json": "apply_campaign_climate", "weather.json": "resume_weather",
     "continuity.json": "use_continuity_decisions", "sheet_baselines.json": "compare_sheet_baselines",
     "rolls.json": "resume_campaign_rolls", "proposals.json": "review_campaign_proposals",
 }
