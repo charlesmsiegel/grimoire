@@ -163,6 +163,12 @@ def test_questionable_refs_keep_readable_evidence_and_healthy_siblings():
 def test_excluded_sources_and_no_prompt_use(tmp_path):
     env = library(tmp_path)
     with closing(env.store):
+        for placement in ("characters/mara/assets/default/image-refs/avatar.json",
+                          "locations/quay/assets/default/image-refs/gallery_1.json"):
+            selection = replace(Selection.proposed(env.manifest),
+                                skip=frozenset({f"v1:{ARCHIVE}:{CAMPAIGN}/{placement}"}))
+            sources = env.plan(selection).review()["mapping"].get("instruction_sources", ())
+            assert set(PATHS.values()).issubset(r["path"] for r in sources)
         for path in (CAMPAIGN + "/scenes/" + SID + ".md", CAMPAIGN + "/appearances.json",
                      CAMPAIGN + "/sheets/characters--nobody.json", CAMPAIGN + "/lore/bell.md"):
             selection = replace(Selection.proposed(env.manifest), skip=frozenset({f"v1:{ARCHIVE}:{path}"}))

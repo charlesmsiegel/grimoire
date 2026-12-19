@@ -127,8 +127,15 @@ def _declined_evidence_source(mapper, campaign):
     from grimoire.migrate_v1._layout import ACTOR_BASES, FLAT_KINDS
 
     prefix = f"v1:{mapper.archive}:campaigns/{campaign}/"
-    return any(path.removeprefix(prefix).partition("/")[0].casefold() in (*ACTOR_BASES, *FLAT_KINDS, "sheets")
-               for path in mapper.sel.skip if path.startswith(prefix))
+    for path in mapper.sel.skip:
+        if not path.startswith(prefix):
+            continue
+        parts = path[len(prefix):].split("/")
+        if len(parts) >= 4 and parts[2].casefold() == "assets":
+            continue  # Declining a picture leaves the record and sheet selected.
+        if parts[0].casefold() in (*ACTOR_BASES, *FLAT_KINDS, "sheets"):
+            return True
+    return False
 
 
 def _declined_weather_location(mapper, campaign):
