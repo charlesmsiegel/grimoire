@@ -124,6 +124,7 @@ def replay_candidates(entries, campaign):
 
 
 def map_files(mapper):
+    from .story_ledgers import FILES as STORY_FILES
     from .tracker_layer_input import capture
 
     mapper.tracker_layer_inputs = capture(mapper)
@@ -134,9 +135,13 @@ def map_files(mapper):
     declined_cast = {cid for cid, _ in mapper.declined_appearances}
     partial = {cid for cid in campaigns if partial_campaign(mapper, cid)}
     journals = {}
+    story = {}
     events = {}
     for path, row in mapper.entries.items():
         parts = path.split("/")
+        if (len(parts) == 3 and parts[0] == "campaigns" and parts[2].lower() in STORY_FILES
+                and row.get("kind") == "file" and literal_file_spelling(path, row, mapper.entries)):
+            story.setdefault((parts[1], parts[2].lower()), []).append(path)
         if (len(parts) == 3 and parts[0] == "campaigns" and parts[2].casefold() == "journal.json"
                 and row.get("kind") == "file"
                 and effective_file_spelling(parts[2], "journal.json", row.get("flat_lower_alias"))):
@@ -176,6 +181,18 @@ def map_files(mapper):
             dest = mapper.sel.worlds[scope]
         elif root == "campaigns" and scope in campaigns:
             family = _campaign_file(rest, scene_ids[scope], identities[scope])
+            name = rest[0].lower()
+            if len(rest) == 1 and name in STORY_FILES:
+                legacy = mapper.legacy(path)
+                if story.get((scope, name)) != [path]:
+                    mapper.unresolved(legacy, "story_filename_unverified")
+                    continue
+                if (scope in partial or mapper.skipped(legacy)
+                        or mapper.skipped(mapper.legacy(f"campaigns/{scope}/appearances.json"))
+                        or mapper.skipped(mapper.legacy(f"campaigns/{scope}/{name}"))):
+                    mapper.unresolved(legacy, "whole_file_excluded_by_selection")
+                    continue
+                family = STORY_FILES[name]
             if path in events.get(scope, ()) and scope not in partial:
                 if len(events[scope]) == 1:
                     family = EVENT_FILE

@@ -149,6 +149,7 @@ def _describe(row, data, scenes):
 
 
 def reconcile_losses(plan, review):
+    from . import story_ledgers
     originals = {str(s.pin): data for s, data, _ in plan.desired.instruction_files }
     if not originals:
         return set()
@@ -157,6 +158,13 @@ def reconcile_losses(plan, review):
     for row in review["mapping"].get("instruction_sources", ()):
         family, pin = row["family"], row["ref"]
         if pin not in originals:
+            continue
+        if family in story_ledgers.LIVE:
+            if story_ledgers.describe(row, originals[pin]):
+                resolved.add((row["path"], "campaign_state"))
+            else:
+                review["unresolved"].append({"legacy_id": f"v1:{plan.archive_id}:{row['path']}",
+                    "reason": row.get("pending", "malformed_story_records"), "detail": row.get("limitations", {})})
             continue
         if family not in FAMILIES:
             _describe(row, originals[pin], by_pin.get(pin, ()))

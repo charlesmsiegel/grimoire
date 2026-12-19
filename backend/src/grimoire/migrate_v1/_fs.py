@@ -386,7 +386,8 @@ class Snapshot:
         quick_replies = (len(parts) == 3 and parts[0] in ("worlds", "campaigns")
                          and actual.lower() == "quick_replies.json" and stat.S_ISREG(info.st_mode))
         tracker = _tracker_coordinate(parts, info, layout)
-        replay = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() == "replay.json"
+        ledger = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() in (
+            "replay.json", "plot.json", "scene_ideas.json")
         commitments = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() == "commitments.json"
         sampler_dir = len(parts) == 1 and actual.casefold() == DIRECTORY and stat.S_ISDIR(info.st_mode)
         sampler_file = (len(parts) == 2 and parts[0].casefold() == DIRECTORY and actual.casefold().endswith(".json")
@@ -394,7 +395,7 @@ class Snapshot:
         name = actual.casefold() if plugin_directory or clock_path or journal or standing or tracker else actual.lower()
         if sampler_file and name == actual:
             name = actual.upper()
-        if (not (flat or plugin_directory or clock_path or journal or standing or quick_replies or tracker or commitments or replay
+        if (not (flat or plugin_directory or clock_path or journal or standing or quick_replies or tracker or commitments or ledger
                  or sampler_dir or sampler_file) or name == actual
                 or not (sampler_dir or sampler_file) and not name.isascii()):
             return False

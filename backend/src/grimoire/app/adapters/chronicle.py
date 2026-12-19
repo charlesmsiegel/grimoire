@@ -661,12 +661,36 @@ def _imported_journal_originals(ctx, args):
         raise ApiRefused("journal_originals_unavailable", "The journal's exact source approvals are unavailable.") from error
 
 
+def _story(ctx, args, *, original=False):
+    import base64
+    from grimoire.import_v1.story_ledgers import KINDS, verified, view
+    from grimoire.store import StoreError
+
+    _director(args, "Imported planning history")
+    scope = _campaign(args)
+    kind, edition = args.get("kind"), args.get("edition")
+    status, query, offset = args.get("status", "all"), args.get("query", ""), args.get("offset", 0)
+    choices = ("all", "open", "closed") if kind == "plot" else ("all", "used", "active", "dismissed")
+    if (not isinstance(kind, str) or kind not in KINDS or status not in choices
+            or not isinstance(query, str) or len(query) > 500 or type(offset) is not int or offset < 0
+            or edition is not None and not isinstance(edition, str)):
+        raise ApiRefused("invalid_field", "Choose a planning ledger, edition and page.")
+    try:
+        if original:
+            source, raw = verified(ctx.store, ctx.owner, scope, kind, edition)
+            return {"path": source.path, "original": base64.b64encode(raw).decode("ascii")}
+        return view(ctx.store, ctx.owner, scope, kind, edition, query, status, offset)
+    except (KeyError, ValueError, TypeError, StoreError, OSError) as error:
+        raise ApiRefused("story_unavailable", "The reviewed planning edition is unavailable.") from error
+
+
 ADAPTER = Adapter("chronicle", owner="115",
                   ops={"clock": _calendar(_clock), "clock_plan": _calendar(_clock_plan),
                        "imported_clock": _imported_clock, "imported_clock_originals": _imported_clock_originals,
                        "clock_commit": _calendar(_clock_commit),
                        "memory": _memory, "remember": _remember, "coverage": _coverage,
                        "imported_history": _imported_history, "correct_imported_recap": _correct_imported_recap,
+                       "imported_story": _story, "imported_story_original": lambda ctx, args: _story(ctx, args, original=True),
                        "imported_original": _imported_chronicle_original,
                        "campaign_dossiers": _campaign_dossiers, "campaign_dossier": _campaign_dossier,
                        "save_campaign_dossier": _save_campaign_dossier,

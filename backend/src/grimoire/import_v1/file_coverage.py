@@ -130,10 +130,12 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
     from .tracker_layer_input import _lookup
+    from .story_ledgers import FILES as STORY_FILES, LIVE
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER, scoped_lookups
 
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
     selected_campaigns = set(selection.campaigns)
+    ledgers = {item["path"]: item for item in mapping.get("instruction_sources", ()) if item["family"] in LIVE}
     scene_paths = {row["path"] for row in manifest["scenes"] if row["campaign"] in selected_campaigns}
     authored = {LegacyId.parse(row["legacy_id"]).path: row["ref"] for row in mapping.get("records", ())}
     chosen = {"world": selection.worlds, "campaign": selected_campaigns}
@@ -207,6 +209,23 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         parts = path.split("/")
         legacy = entry.get("legacy_id")
         if entry["kind"] != "file" or not legacy or legacy in selection.skip:
+            continue
+        if (len(parts) == 3 and parts[0] == "campaigns" and parts[1] in selected_campaigns
+                and parts[2].lower() in STORY_FILES):
+            family = STORY_FILES[parts[2].lower()]
+            source = ledgers.get(path)
+            uses = []
+            for operation in ("read_story_original", "browse_story_ledger"):
+                use = {"operation": operation, "status": "pending", "reason": "story_source_unavailable"}
+                if source and source["sha256"] == entry["sha256"]:
+                    if operation == "browse_story_ledger" and source.get("pending"):
+                        use["reason"] = source["pending"]
+                    else:
+                        use = {"operation": operation, "status": "planned", "scope": source["scope"],
+                               "ref": source["ref"], "family": family}
+                uses.append(use)
+            uses.append({"operation": LIVE[family], "status": "pending", "reason": "story_live_action_pending"})
+            reviewed[path] = {"sha256": entry["sha256"], "uses": uses}
             continue
         is_scene = path in scene_paths
         is_authored = path in authored_paths
@@ -640,6 +659,17 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_c
             _check_holds(store, receipt_source(archive), receipt.run, evidence)
 
     def verify(key, digest, use):
+        if use["operation"] in ("read_story_original", "browse_story_ledger"):
+            from grimoire.core.identity import ScopeRef
+            from .story_ledgers import decode, verified
+
+            kind = "plot" if use["family"] == "plot_threads" else "ideas"
+            source, data = verified(store, owner, ScopeRef.parse(use["scope"]), kind, use["ref"], archive=archive)
+            if source.path != key or source.sha256 != digest:
+                raise ValueError("The planning edition does not match this file")
+            if use["operation"] == "browse_story_ledger" and decode(source.family, data)[1]:
+                return {"status": "pending", "reason": "malformed_story_records"}
+            return None
         if use["operation"] == "open_authored_revision":
             found = store.check_definition(SourceRef.parse(use["ref"]))
             if (not isinstance(found, StoredDefinition) or found.envelope.owner != owner

@@ -13,6 +13,7 @@ import { campaignName, count } from "../campaign/logic.js";
 import { advanceMinutes, newOperationId, parseTime, planText, statusText, topicId } from "./logic.js";
 import { showImported } from "./imported.js";
 import { journalPanel } from "./journal.js";
+import { storyLedgers } from "./story-ledgers.js";
 import { importedClockPanel } from "./v1-clock.js";
 
 const AUDIENCES = [{ value: "table", label: "Table view" }, { value: "director", label: "Director view" }];
@@ -55,6 +56,7 @@ export async function mount(root, ctx) {
 
   const cards = el("div", { class: "chronicle-cards" });
   if (audience === "director" && ctx.has("chronicle.imported_journal")) root.append(journalPanel(ctx, campaign));
+  if (audience === "director" && ctx.has("chronicle.imported_story")) root.append(storyLedgers(ctx, campaign));
   root.append(cards);
   const clockCard = el("div", {}), memoryCard = el("div", {}), elsewhereCard = el("div", {});
   const imported = audience === "director" && ctx.has("chronicle.imported_history") ? el("div", {}) : null;

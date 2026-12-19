@@ -90,6 +90,7 @@ jobs:
           python -m pytest -q --junitxml="$RUNNER_TEMP/mechanics-browser.xml" \
             backend/tests/test_v1_file_coverage.py::test_file_operations_are_visible_before_and_after_apply \
             backend/tests/test_v1_mechanics_browser.py \
+            backend/tests/test_v1_story_ledgers.py::test_director_browser \
             backend/tests/test_v1_rules_samples.py::test_rules_page_creates_and_opens_the_native_sample
           python - "$RUNNER_TEMP/mechanics-browser.xml" <<'PY'
           import sys

@@ -324,6 +324,7 @@ def _with_response_files(plan, scene, record):
             "history_knowledge", "change_journal", "campaign_facts", "relationship_standing", "relationship_history",
             QUICK_REPLIES, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT, REPLAY,
             "campaign_clock", "campaign_calendar", "scheduled_events_source", COMMITMENTS, SAMPLER,
+            "plot_threads", "scene_ideas",
         ) or family in CHRONICLE_FILES:
             continue
         if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):
