@@ -246,6 +246,7 @@ class ReviewApi:
             "history.scan": self._history_scan, "history.preview": self._history_preview,
             "v1.scan": self._v1_scan, "v1.preview": self._v1_preview, "v1.receipts": self._v1_receipts,
             "v1.file_coverage": self._v1_file_coverage,
+            "v1.reference_files": self._v1_reference_files,
             "v1.status": self._v1_status,
             "rebase.candidates": self._rebase_candidates, "rebase.review": self._rebase_review,
             "rebase.preview": self._rebase_preview,
@@ -707,6 +708,8 @@ class ReviewApi:
         view["file_coverage_total"] = len(coverage)
         preview = plan.preview()
         if not preview:
+            if coverage and plan.receipts.run and coverage == plan.receipts.report.get("file_coverage"):
+                view["coverage_run"] = plan.receipts.run
             phase("No V1 changes to apply", 0, "paths")
             return {"kind": "v1", "state": "unchanged", "proposal": None, "writes": 0, "files": [], "report": view}
 
@@ -797,6 +800,25 @@ class ReviewApi:
         if self._scene_runner is None:
             self._scene_runner = SceneRunner(self.store, self.authority, self.handle, owner=self.owner)
         return has_current_actor_context(self._scene_runner, self.owner, chat, selected)
+
+    def _v1_reference_files(self, args: Mapping[str, object]) -> dict:
+        from grimoire.import_v1.reference_files import browse
+
+        if args.get("audience") != "director":
+            raise ReviewRefused("director_only", "Open the Director view of the saved import.")
+        archive = _text(args, "archive_id", limit=128)
+        run = _field(args, "run", int)
+        edition = _text(args, "edition", required=False, limit=512)
+        query = _field(args, "query", str, required=False, default="")
+        model = _field(args, "model", str, required=False)
+        offset = _field(args, "offset", int, required=False, default=0)
+        original = _field(args, "original", bool, required=False, default=False)
+        if len(query) > 500 or len(model or "") > 500 or offset < 0 or run < 1:
+            raise ReviewRefused("invalid_field", "Choose a saved report, search and page.")
+        try:
+            return browse(self.store, archive, self.owner, run, edition, query, offset, original, model)
+        except (V1Refused, OSError, KeyError, TypeError, ValueError, StoreError, RecursionError) as error:
+            raise ReviewRefused("reference_unavailable", "Reopen the saved report and check the selected file.") from error
 
     def _v1_file_coverage(self, args: Mapping[str, object]) -> dict:
         from grimoire.import_v1._plan import receipt_source
@@ -1004,10 +1026,32 @@ def _authored_report(records: list, omissions: list) -> dict:
             "authored_art_pending": bounded(artwork, MAX_ROWS), "not_imported": bounded(omitted, MAX_ROWS)}
 
 
+def _transfer_view(report: Mapping) -> dict:
+    """Count the whole review before truncation. File evidence spans previously reviewed owners."""
+    exceptions = [{"path": path, "outcome": outcome} for path, outcome in report.get("outcomes", {}).items()
+                  if outcome not in ("write", "present")]
+    findings = [row for row in report.get("findings", ()) if row.get("severity") != "info"]
+    flags = [row for row in report.get("flags", ()) if not isinstance(row, Mapping) or
+             row.get("code") not in ("ids_derived", "campaign_copy_preserved", "scene_history_upgrade")]
+    sources = report.get("mapping", {}).get("instruction_sources", report.get("instruction_sources", ()))
+    pending = [{key: row[key] for key in ("path", "pending", "pending_consumers", "limitations", "rule_issues")
+                if key in row} for row in sources
+               if any(row.get(key) for key in ("pending", "pending_consumers", "limitations", "rule_issues"))]
+    pending_files = sum(any(use["status"] == "pending" for use in row["uses"])
+                        for row in report.get("file_coverage", {}).values())
+    omissions = sum(len(report.get(key, ())) for key in
+                    ("losses", "not_imported", "skipped", "unresolved", "manifest_unresolved"))
+    return {"partial": bool(omissions or pending_files or exceptions or findings or flags or pending or
+                            report.get("unreadable")),
+            "omissions": omissions, "pending_files": pending_files,
+            "exceptions": bounded(exceptions, MAX_ROWS), "pending_sources": bounded(pending, MAX_ROWS),
+            "findings": bounded(findings, MAX_ROWS), "flags": bounded(flags, MAX_ROWS)}
+
+
 def _receipt_report_view(report: Mapping) -> dict:
     """The newest applied run's report, kept with its receipt: what it did not carry over, bounded like a preview."""
     view: dict = {"run": report.get("run"), "applied_at": report.get("applied_at"),
-                  "unreadable": list(report.get("unreadable", []))}
+                  "unreadable": list(report.get("unreadable", [])), "transfer": _transfer_view(report)}
     view.update(_authored_report(report.get("authored_records", []), report.get("not_imported", [])))
     if "portrayal_sidecars" in report:
         view["portrayal_sidecars"] = bounded(report["portrayal_sidecars"], MAX_ROWS)
@@ -1024,7 +1068,7 @@ def _v1_review_view(review: Mapping) -> dict:
         tally[outcome] = tally.get(outcome, 0) + 1
     return {"archive_id": review.get("archive_id"), "provider_calls": review.get("provider_calls", 0),
             "reviewed_scope": review.get("reviewed_scope"), "findings": bounded(list(review.get("findings", ())), MAX_ROWS),
-            "selection": review.get("selection"), "outcome_counts": tally,
+            "selection": review.get("selection"), "outcome_counts": tally, "transfer": _transfer_view(review),
             "outcomes": bounded([{"path": path, "outcome": outcome} for path, outcome in outcomes.items()], MAX_ROWS),
             "mapping": {key: bounded(list(rows), MAX_ROWS) for key, rows in review.get("mapping", {}).items()},
             "knowledge_sources": bounded(list(review.get("knowledge_sources", ())), MAX_ROWS),

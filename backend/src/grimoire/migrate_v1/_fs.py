@@ -376,6 +376,9 @@ class Snapshot:
         from ._sampling import DIRECTORY
 
         actual = parts[-1]
+        reference = (len(parts) == 1 and actual.lower() in ("pricing.json", "chores.json", "styles")
+                     or len(parts) == 3 and parts[0] == "worlds" and actual.lower() in ("tags.md", "calendar.json"))
+        style = len(parts) == 2 and parts[0].lower() == "styles" and actual.lower().endswith(".md")
         flat = len(parts) == 4 and parts[0] in ("worlds", "campaigns") and parts[2] in _layout.FLAT_KINDS
         plugin_directory = len(parts) == 1 and actual.casefold() == "calendars" and stat.S_ISDIR(info.st_mode)
         clock_path = len(parts) == 3 and parts[0] == "campaigns" and actual.casefold() in _layout.CAMPAIGN_CLOCK_FILES
@@ -386,7 +389,8 @@ class Snapshot:
         quick_replies = (len(parts) == 3 and parts[0] in ("worlds", "campaigns")
                          and actual.lower() == "quick_replies.json" and stat.S_ISREG(info.st_mode))
         tracker = _tracker_coordinate(parts, info, layout)
-        replay = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() == "replay.json"
+        ledger = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() in (
+            "replay.json", *_layout.STORY_FILES, *_layout.ROLL_FILES)
         commitments = len(parts) == 3 and parts[0] == "campaigns" and actual.lower() == "commitments.json"
         sampler_dir = len(parts) == 1 and actual.casefold() == DIRECTORY and stat.S_ISDIR(info.st_mode)
         sampler_file = (len(parts) == 2 and parts[0].casefold() == DIRECTORY and actual.casefold().endswith(".json")
@@ -394,9 +398,11 @@ class Snapshot:
         name = actual.casefold() if plugin_directory or clock_path or journal or standing or tracker else actual.lower()
         if sampler_file and name == actual:
             name = actual.upper()
-        if (not (flat or plugin_directory or clock_path or journal or standing or quick_replies or tracker or commitments or replay
-                 or sampler_dir or sampler_file) or name == actual
-                or not (sampler_dir or sampler_file) and not name.isascii()):
+        if style:
+            name = actual[:-3] + ".md"
+        if (not (flat or plugin_directory or clock_path or journal or standing or quick_replies or tracker or commitments or ledger
+                 or sampler_dir or sampler_file or reference or style) or name == actual
+                or not (sampler_dir or sampler_file or style) and not name.isascii()):
             return False
         try:
             alias = self._lstat((*parts[:-1], name), dfd)

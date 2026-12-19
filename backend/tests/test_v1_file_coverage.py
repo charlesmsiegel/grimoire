@@ -53,6 +53,9 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     journal = CAMPAIGN + "/journal.json"
     lore = "worlds/saltmarch/lore/the-salt-pact.md"
     write(env.v1, journal, '{"entries":[]}')
+    weather = CAMPAIGN + "/weather.json"
+    write(env.v1, weather, "{}")
+    write(env.v1, CAMPAIGN + "/rolls.json", "{}")
     try:
         catalog = Catalog(env.store, home=env.home, environ={})
         scan = catalog.refresh(env.v1, ARCHIVE)
@@ -76,6 +79,13 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
             assert receiver("sync", peer=DESKTOP)["status"] == "synced"
     with Device(phone) as device:
         api = AppApi(device.api)
+        assert api.call("imports.v1_receipts", {"archive_id": ARCHIVE})["report"]["transfer"]["partial"]
+        gap = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": CAMPAIGN + "/rolls.json"})
+        assert {use["operation"]: use["status"] for use in gap["rows"][0]["uses"]} == {
+            "read_story_original": "verified", "browse_story_ledger": "pending", "resume_campaign_rolls": "pending"}
+        spans = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": weather})
+        assert {use["operation"]: use["status"] for use in spans["rows"][0]["uses"]} == {
+            "read_story_original": "verified", "browse_story_ledger": "verified", "resume_weather": "pending"}
         page = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})
         with pytest.raises(ApiRefused) as stale:
             api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "run": page["run"] + 1, "offset": 20})
@@ -142,6 +152,7 @@ def test_file_report_requires_the_current_transcript_projection(tmp_path):
 
 def test_file_operations_are_visible_before_and_after_apply(tmp_path, browser):
     env = Env(tmp_path)
+    write(env.v1, CAMPAIGN + "/plot.json", "{}")
     folder = env.store.root
     env.store.close()
     secure(folder)
@@ -151,18 +162,30 @@ def test_file_operations_are_visible_before_and_after_apply(tmp_path, browser):
         page.get_by_role("button", name="Scan library", exact=True).click()
         page.get_by_role("checkbox", name="Whole library", exact=True).check()
         page.get_by_role("button", name="Preview import").click()
+        page.get_by_text("Partial transfer", exact=True).wait_for()
         page.get_by_text("File coverage", exact=True).click()
         page.get_by_role("button", name="Load file coverage").click()
         page.get_by_text("read transcript (planned)").first.wait_for()
+        page.get_by_text("browse story ledger (planned)", exact=True).first.wait_for()
         page.get_by_role("button", name="Approve and write").click()
         page.get_by_role("dialog").get_by_role("button", name="Write ", exact=False).click()
         page.get_by_role("heading", name=f"Import report: {ARCHIVE}, run 1").wait_for()
         page.close()
         page = page_at(browser, url)
         page.get_by_role("button", name="Show the last import report").click()
+        page.get_by_text("Partial transfer", exact=True).wait_for()
         page.get_by_text("File coverage", exact=True).click()
         page.get_by_role("button", name="Load file coverage").click()
         page.get_by_text("read transcript (verified)").first.wait_for()
+        page.get_by_text("browse story ledger (verified)", exact=True).first.wait_for()
+        page.get_by_role("button", name="Open saved inventory").click()
+        page.get_by_role("checkbox", name="Whole library", exact=True).check()
+        page.get_by_role("button", name="Preview import").click()
+        page.get_by_text("No changes to write", exact=True).wait_for()
+        page.get_by_text("Partial transfer", exact=True).wait_for()
+        page.get_by_text("File coverage", exact=True).click()
+        page.get_by_role("button", name="Load file coverage").click()
+        page.get_by_text("advance plot threads (pending", exact=False).first.wait_for()
 
 
 def test_reselecting_an_owner_retires_missing_source_rows(tmp_path):

@@ -19,7 +19,7 @@ jobs:
     # an idle runner), so the domain job runs in the same shards as compat (docs/TESTING.md#ci-gate).
     # The rest job also runs the pinned browser comparisons and preceding-reader check.
     # The rest-late job runs the pinned V1 comparison and Chromium mechanics tests.
-    timeout-minutes: ${{ (matrix.shard == 'rest' || matrix.shard == 'rest-late') && 45 || 30 }}
+    timeout-minutes: ${{ (matrix.shard == 'rest' || matrix.shard == 'rest-late') && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -88,13 +88,21 @@ jobs:
           export CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           test -x "$CHROMIUM"
           python -m pytest -q --junitxml="$RUNNER_TEMP/mechanics-browser.xml" \
+            backend/tests/test_v1_file_coverage.py::test_file_operations_are_visible_before_and_after_apply \
             backend/tests/test_v1_mechanics_browser.py \
+            backend/tests/test_v1_story_ledgers.py::test_director_browser \
+            backend/tests/test_v1_campaign_marks.py::test_marks_browser \
+            backend/tests/test_v1_audit_history.py::test_audit_browser \
+            backend/tests/test_v1_weather_history.py::test_weather_browser \
+            backend/tests/test_v1_reference_files.py::test_reference_browser \
+            backend/tests/test_v1_roll_history.py::test_roll_browser \
+            backend/tests/test_v1_review_history.py::test_review_history_browser \
             backend/tests/test_v1_rules_samples.py::test_rules_page_creates_and_opens_the_native_sample
           python - "$RUNNER_TEMP/mechanics-browser.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
           cases = ET.parse(sys.argv[1]).findall(".//testcase")
-          assert len(cases) >= 4 and all(case.find("skipped") is None for case in cases)
+          assert len(cases) >= 12 and all(case.find("skipped") is None for case in cases)
           PY
 
   # 061's local recognizer and 083's performances: the acoustic tests run only where pocketsphinx and an ffmpeg
@@ -131,9 +139,9 @@ jobs:
     # slower still. The app and rest groups each have two shards after slow runners reached their job
     # limits with passing pytest summaries. See tests/conftest.py and docs/TESTING.md#ci-gate.
     # The Ubuntu cells are the os x python x shard product; each include entry names another OS, so it
-    # adds a cell of its own. Windows runs one shard per cell and macOS groups the smaller shards.
+    # adds a cell of its own. Windows splits rest-late across five cells. macOS groups smaller shards.
     # Slow compatibility cells have a per-cell deadline when the default is too short.
-    timeout-minutes: ${{ matrix.timeout || 30 }}
+    timeout-minutes: ${{ matrix.timeout || (matrix.os == 'ubuntu-24.04' && matrix.shard == 'rest-late') && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -163,6 +171,7 @@ jobs:
           - os: windows-latest
             python: "3.11"
             shard: explorations
+            timeout: 45
           - os: windows-latest
             python: "3.11"
             shard: sync
@@ -179,6 +188,7 @@ jobs:
           - os: windows-latest
             python: "3.11"
             shard: app
+            timeout: 45
           - os: windows-latest
             python: "3.11"
             shard: app-late
@@ -189,7 +199,23 @@ jobs:
             timeout: 45
           - os: windows-latest
             python: "3.11"
-            shard: rest-late
+            shard: late-other
+            timeout: 90
+          - os: windows-latest
+            python: "3.11"
+            shard: late-v1-a-f
+            timeout: 90
+          - os: windows-latest
+            python: "3.11"
+            shard: late-v1-g-p
+            timeout: 90
+          - os: windows-latest
+            python: "3.11"
+            shard: late-v1-q-r
+            timeout: 90
+          - os: windows-latest
+            python: "3.11"
+            shard: late-v1-s-z
             timeout: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

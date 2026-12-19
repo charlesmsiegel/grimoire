@@ -54,13 +54,19 @@ RELATIONSHIP_FILES = {"relationships.json": "relationship_standing",
                       "relationship_history.json": "relationship_history"}
 CAMPAIGN_FACTS = "campaign_facts"
 CAMPAIGN_EVENTS = "scheduled_campaign_events"
-#: Campaign-local state the first importer does not carry (V1 overlay docstring).
+ROLL_FILES = {"rolls.json": "roll_witness", "proposals.json": "proposal_witness"}
+STORY_FILES = {"plot.json": "plot_threads", "scene_ideas.json": "scene_ideas",
+               "commits.json": "chronicle_saves", "attempts.json": "retained_sends",
+               "continuity_candidates.json": "continuity_suggestions",
+               "climate.json": "campaign_climate", "weather.json": "weather_history",
+               "changes.json": "record_changes", "provenance.json": "field_citations",
+               "sheet_baselines.json": "sheet_baselines",
+               "continuity.json": "continuity_decisions", "played.json": "greeting_progress",
+               "notices.json": "notice_history", "pins.json": "context_rules", "sync_pins.json": "world_update_holds"}
+#: Campaign-local state hashed for separate import review (V1 overlay docstring).
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
-    "climate.json", "changes.json",
-    "sheet_baselines.json", "proposals.json", "plot.json",
-    "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json",
-    "weather.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
-    "commits.json", "provenance.json", "played.json", "attempts.json",
+    *ROLL_FILES, *STORY_FILES,
+    "responses.json",
     "authors_notes.json", "membership_review_tokens.json", "revision.txt",
     "activity.txt", "plotmap.json"})
 CAMPAIGN_UNSUPPORTED_DIRS = frozenset({"response-prompts", "tracker", "rewrites", "prompts",
@@ -135,7 +141,7 @@ def classify(parts: tuple[str, ...], is_dir: bool) -> Layout:
             return _interpreted("config")
         if top.casefold() == "prompt_layout.json":
             return Layout(HASHED, "prompt_layout")
-        if top in UNSUPPORTED_ROOT_FILES:
+        if top in UNSUPPORTED_ROOT_FILES or top.lower() in ("pricing.json", "chores.json"):
             return _unsupported("settings")
         return _UNKNOWN
     if top.casefold() == "response_presets" and len(parts) == 2 and parts[1].casefold().endswith(".md"):
@@ -146,7 +152,7 @@ def classify(parts: tuple[str, ...], is_dir: bool) -> Layout:
             return Layout(HASHED, "module_member", {"role": role})
     if top.casefold() == DIRECTORY and len(parts) == 2 and parts[-1].casefold().endswith(".json"):
         return _interpreted(FAMILY)
-    if top in UNSUPPORTED_ROOT_DIRS:
+    if top in UNSUPPORTED_ROOT_DIRS or top.lower() == "styles":
         return _unsupported("settings")
     if top in ("worlds", "campaigns") and len(parts) >= 3:
         scope = "world" if top == "worlds" else "campaign"
@@ -187,9 +193,9 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(CAMPAIGN_CLOCK_FILES[name.casefold()], **scope)
         if campaign and name.casefold() == "events.json":
             return _interpreted(CAMPAIGN_EVENTS, **scope)
-        if campaign and name in CAMPAIGN_UNSUPPORTED_FILES:
+        if campaign and (name in CAMPAIGN_UNSUPPORTED_FILES or name.lower() in STORY_FILES or name.lower() in ROLL_FILES):
             return _unsupported("campaign_state", **scope)
-        if not campaign and name in WORLD_UNSUPPORTED_FILES:
+        if not campaign and (name in WORLD_UNSUPPORTED_FILES or name.lower() in ("calendar.json", "tags.md")):
             return _unsupported("world_state", **scope)
         return _UNKNOWN
     if head == "sheets" and (coords := sheet_coordinates(rest, scope)):

@@ -1,5 +1,9 @@
 # Reviewed V0.2.1 import apply
 
+**Whole library** selects the available source scopes. Keep the source backup. The [reader matrix](V1_TRANSFER.md) lists known gaps. **Partial transfer** appears in preview and on reopening a receipt when the run records omissions, pending source uses, review findings, conflicts, unreadable report sections, or when file evidence across the archive has pending operations. Counts are computed before truncating lists. One file can generate several findings. A pending operation can coexist with other working uses of that file. For example, retaining a roll as evidence for a response leaves campaign roll handling pending.
+
+File coverage includes previously reviewed owners. The pending file count describes recorded operations at review time. Loading a saved page checks supported operations against the current destination. An unchanged preview uses the matching saved run and refuses a newer run until refreshed. Earlier reports can lack coverage for newly identified gaps. Refresh the inventory and preview again to review them. If some earlier file evidence is unreadable, readable rows remain available and a whole-library review is required to rebuild coverage safely. A digest beside a pending action does not establish that the source bytes were retained. Absence of a warning cannot certify a complete transfer.
+
 **Status:** first slice of [V1 To V2 Import Apply](roadmap/sprints/v1-to-v2-import-apply.md) (Sprint 026, Wave 4), implemented as `grimoire.import_v1`, a headless adapter over the native store, the image service and 107's chat records. It is the first writer of V2 state from a V1 library.
 
 The desktop Import page and the Python API use the same reviewed apply. Both read V1 locally and report zero provider calls. [Desktop review API](REVIEW_UI.md)
@@ -257,6 +261,64 @@ Previously approved custom presets can stay available to their owning scope afte
 In the Campaign hub's Director view, open **Imported visibility statements** to inspect the reviewed V1 `knowledge.json` and download its exact bytes. A protected scene uses that reviewed edition to withhold source passages and pictures from named actors. Everyone-except-author statements exempt the original author when V2 can verify the selected response and its cast identity. The historical owner view keeps the original text and pictures.
 
 An exact named post statement can give the selected actor reviewed knowledge or labeled suspicion, including posts the actor did not witness. The Director panel and file coverage show statements admitted to the eligible actor's current brief after privacy and budget checks. The panel retains each private review note. V2 verifies each listed post or response part, the selected variant, the campaign and the actor's current portrayal. In a Replay-protected scene, a response part can qualify inside the verified accepted prefix. An archive-title conflict can leave the verified Director original available while actor use waits for resolution. Group and whole-scene grants still need their audience or summary consumers. A missing or incomplete approved ledger withholds actor recall until the evidence is repaired. An earlier V2 import can gain these protections through a new reviewed preview, keeping its saved response choices and played turns. Paired devices verify the same source dependencies. Frozen replies and cross-campaign copies require equivalent visibility guarantees before replay or transfer.
+
+### Imported plot threads and scene ideas
+
+In **Chronicle → Director view → Imported V1 planning and campaign history**, open a campaign's planning history. Choose an edition when several versions exist. Search fields and filter open and advanced threads together, closed threads, or active, used and dismissed ideas. Each page holds up to 20 records. Download the exact reviewed file from the panel. Check malformed entries by their one-based positions in the original.
+
+**Greeting progress** shows each played, completed and skipped membership from `played.json`. The same greeting can appear in several lists. The legacy single list records played greetings. **Acknowledged notices** shows each recorded occurrence in `notices.json`, its fixed day, event ID or holiday name, time and scene. Unrecognized keys retain their original labels. Greeting availability and live reminders still need separate adoption.
+
+**Context rules** lists `pins.json` in file order. Enter a V1 scene ID and the number of posts in its transcript and choose **Filter history**. V1 uses the first campaign rule for each exact reference unless a matching scene rule is still in effect. The last applicable scene rule wins. The preview resolves the full edition before applying search and page limits. If entries need review, the preview covers the readable rules only. **World update holds** shows which records V1 held back from world updates in `sync_pins.json`. These historical views leave live prompts, world updates and device sync unchanged.
+
+**Continuity decisions** shows the reviewed aliases, links and suppressions from `continuity.json`. Search by reference, note, scene or fingerprint, or filter by section. Each alias shows its immediate target and the end of its recorded chain. Cyclic paths return to their starting reference and show a warning. A malformed or ambiguous decision leaves healthy siblings available for inspection. Repeated sections are withheld. The original retains all fields. Link and alias targets have no verified live binding. Current merges, change redirection, decisions about new suggestions and undo stay pending. See [campaign review history](#imported-campaign-review-history) for archived suggestions and model-only dismissals.
+
+The preview clears the scan's campaign-state loss for a readable, fully projected file. A paired device builds the same view from the campaign's reviewed, immutable V2 attachment. A repeated import reuses an identical edition. Changed files can add editions. Removing the V1 file leaves its history available. Missing or damaged attachments, conflicts and unverifiable approvals block the affected read. Unreadable JSON and duplicate keys in plot or idea files leave only original access when custody succeeds. For campaign choices and continuity decisions, ambiguous entries are flagged and healthy siblings remain readable. Normal import size limits apply.
+
+Scene identifiers, cast, drivers and anchors retain their historical labels. They grant no authority or actor knowledge. The importer excludes these historical attachments from generation and holds them back on selective scene or cast exclusions. Live thread changes, idea adoption, prompt use and undo remain pending. Earlier V2 versions may lack some or all views. Refresh the inventory and approve a new preview to add planning history to an earlier import.
+
+### Imported campaign review history
+
+Open **Chronicle → Director view → Imported V1 planning and campaign history** after approving a complete campaign. Search a reviewed edition or filter its records. When the file contains machine-specific data, use **Download portable history** to export a JSON copy with those fields withheld. The original digest identifies the V1 edition. Keep the V1 source if you need to recover withheld fields. A paired device can read the same approved history offline.
+
+**Chronicle saves** shows completed and unfinished saves, recorded results, progress and the number of claims per scene. A damaged account leaves its readable entries unverified. Steps in an interrupted save may already have taken effect. Local paths and group approval tokens stay behind. Opening a record never retries a write or grants approval.
+
+**Retained sends** shows the combined keys V1 kept. Enter the original scene identity and attempt ID for an exact lookup across the whole edition. A missing marker cannot establish whether the post was rolled back, never arrived or aged out. V2 never resends it.
+
+**Continuity suggestions** shows historical nominations, proposals, dismissal fingerprints, supporting scenes and available investigation evidence. Model-only and model-declined labels describe recorded findings. The portable copy omits the rebuildable embedding and scoring basis. A suggestion may now be stale. V2 does not run the model, restore a dismissal or apply a proposal when reading it.
+
+### Imported rolls and roll proposals
+
+Open **Chronicle → Director view → Imported V1 planning and campaign history**. Choose **Roll history** for the newest rolls first, including rolls made outside a scene. Each entry retains its original position in the downloaded log. V2 checks supported notation and stored seeds against the recorded result, including dropped dice and explosion chains. The check uses an isolated generator and leaves the live campaign unchanged. If the results differ, inspect the recorded and recomputed values together. Missing, ambiguous or unsupported evidence can make the check unavailable. A matching result verifies the calculation only. It grants no authority to edit a transcript or continue a scene.
+
+Choose **Roll proposals** to inspect the original request, post, resolution and narration details. Filter by recorded status or search by scene, proposal or roll ID. These identifiers refer to V1. Pending requests stay inactive and interrupted resolutions remain available for review.
+
+V2 can open existing whole files when a saved approval verifies the selection. Previously selected excerpts continue to support response checks within their original scope. An excerpt cannot authorize a full download, even if its contents happen to equal the entire file. A new preview and approval refreshes the file report. Above 100,000 entries the reader offers only the approved original. If a canonical file exceeds the import read limit, preview stops to protect response checks. Retain the source for pending actions and repair.
+
+### Imported library and world files
+
+Open **Import → V1 library → Show the last import report → Imported library and world files**. Filter filenames, choose an edition by its source digest and search within the file. The Director can download each verified original. If the report predates these readers, refresh the inventory and approve a new preview to add the files. Existing editions remain available on paired devices with V1 disconnected.
+
+A whole-library selection includes custom Markdown style guides, dismissed chore IDs and historical model rates. Copy a guide to reuse its text. Enter a V1 model name to check a table of up to 500 usable rates. Exact names take precedence over the longest matching wildcard prefix and then the default. A zero rate means free. An unmatched model is unpriced. Opening these files leaves prompts, budgets and current dismissals unchanged.
+
+Selecting a whole world includes its tag vocabulary and calendar defaults, including anchors, holidays, confirmation and warning periods. A campaign selection alone omits these defaults. Browsing runs no calendar plugins and leaves the campaign clock unchanged.
+
+The report flags malformed data and unrecognized settings. For partially readable JSON, only recognized values and the original digest can travel, and original download is unavailable. Retain V1 for recovery. File coverage tracks reading separately from adoption into live settings.
+
+### Imported weather overrides
+
+Open **Chronicle → Director view → Imported V1 planning and campaign history**. **Campaign climate** shows the preset ID selected in `climate.json`. A preset may have been deleted or replaced. **Weather overrides** shows campaign and location spans from `weather.json`. Select a reviewed edition to inspect the original dates, fixed coordinates, recorded conditions and notes. V2 reconstructs V1's missing IDs and tiebreaks in memory. The import report flags repaired or duplicate spans and the exact original remains available.
+
+Enter a V1 fixed day, pick a block and optionally supply a location ID. **Filter history** previews the applicable overrides across the edition before narrowing the list. The five blocks are dawn, morning, afternoon, evening and night. The night block includes the first four hours of the following day. The fixed start is inclusive and the end is exclusive. A blank location uses campaign defaults.
+
+Condition, temperature and wind resolve independently. Manual entries outrank extracted ones. For the same source priority, a local span wins over a campaign default. V1 then compares sequence, timestamp and tiebreak. A suppression sends that axis back to procedural weather. The preview identifies the deciding span and leaves procedural values unknown. Calendar conversion, climate registry resolution, generation, live weather and edits remain pending. A location exclusion in the campaign or its parent world withholds the shared weather file.
+
+### Imported evidence for record and sheet changes
+
+In **Chronicle → Director view → Imported V1 planning and campaign history**, choose a reviewed campaign edition. **Record changes** shows the most recent write to each recorded target in `changes.json`. Compare the before and after text for each field, including fields V1 cleared. Earlier writes may appear in the separate change journal. **Field citations** shows the quotes, speakers, certainty, authority, review bands and timestamps in `provenance.json`. Search for the original key or scene. A zero certainty is a recorded value. An unknown certainty has no score.
+
+**Scene-start sheets** shows stored snapshots in `sheet_baselines.json`. Use the scene ID, module, sheet reference or field value to search. Inspect the recorded schema hash and nanosecond timestamp, sheet type, generation and fields. Field values use JSON notation. An empty snapshot means V1 recorded no sheets for that scene. The view preserves what was stored, including legacy entries without generations. Reconstructing missing defaults requires the corresponding module revision.
+
+These three historical files travel with their verified editions and remain available for download. Excluding scenes, cast, campaign sheets or authored campaign records can withhold these shared files. Warnings identify records to check in the original. Current field bindings, retcon, undo and sheet comparisons still require independent review. Importing evidence gives actors no new knowledge.
 
 ### Imported change journal
 

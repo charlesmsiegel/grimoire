@@ -100,17 +100,40 @@ def _sampling_uses(legacy, editions, selections):
     return uses or [{"operation": "import_sampler_preset", "status": "pending", "reason": "sampler_source_unavailable"}]
 
 
-def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=(), response_lengths=None):
+_WORLD_GAPS = {"tags.md": "resolve_world_tags", "calendar.json": "use_world_calendar"}
+_LIBRARY_GAPS = {"pricing.json": "use_custom_prices", "chores.json": "restore_dismissals"}
+
+
+def _gap_operation(path, owners, whole):
+    parts = path.split("/")
+    if len(parts) == 3 and parts[0] == "worlds" and parts[1] in owners["worlds"]:
+        return _WORLD_GAPS.get(parts[2].casefold())
+    if whole:
+        if len(parts) == 2 and parts[0].lower() == "styles" and path.casefold().endswith(".md"):
+            return "apply_custom_style"
+        return _LIBRARY_GAPS.get(path.casefold())
+    return None
+
+
+def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=(), response_lengths=None,
+                 losses=()):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT
     from ._instruction_sources import EVENT_FILE, literal_file_spelling, replay_candidates
     from .journal_records import FAMILY as JOURNAL
     from .relationship_records import FILES
     from .tracker_layer_input import _lookup
+    from .story_ledgers import FILES as STORY_FILES, LIVE
+    from . import roll_history
+    from . import reference_data as reference
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER, scoped_lookups
 
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
     selected_campaigns = set(selection.campaigns)
+    ledgers = {item["path"]: item for item in mapping.get("instruction_sources", ()) if item["family"] in LIVE}
+    references = {(item["path"], item.get("parent_sha256") or item["sha256"]): item
+                  for item in mapping.get("instruction_sources", ())
+                  if item["family"] in reference.PENDING}
     scene_paths = {row["path"] for row in manifest["scenes"] if row["campaign"] in selected_campaigns}
     authored = {LegacyId.parse(row["legacy_id"]).path: row["ref"] for row in mapping.get("records", ())}
     chosen = {"world": selection.worlds, "campaign": selected_campaigns}
@@ -166,10 +189,22 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     replay_entries = {entry["path"]: entry for entry in manifest["entries"] if entry["family"] == "campaign_replay"}
     replays = {campaign: replay_candidates(replay_entries, campaign) for campaign in selected_campaigns}
     reviewed = {}
+    whole = (scope or {}).get("whole_library", manifest.get("reviewed_whole_library", False))
     for path, evidence in previous.items():
         family, _, remainder = path.partition("/")
         owner = remainder.partition("/")[0]
-        fully_reviewed = bool(scope and scope["whole_library"]) or owner in full_owners.get(family, ())
+        fully_reviewed = whole or owner in full_owners.get(family, ())
+        if fully_reviewed and (reference.coordinate(path) or
+                family == "campaigns" and remainder.partition("/")[2].lower() in STORY_FILES):
+            # The reader retains approved editions. The coverage row describes only
+            # this selection, even when the new file was skipped or unreadable.
+            continue
+        if fully_reviewed and any(use.get("reason") == "transfer_pending" for use in evidence["uses"]):
+            # Recompute from reconciled losses, including upgrades that now handle this input.
+            uses = [use for use in evidence["uses"] if use.get("reason") != "transfer_pending"]
+            if not uses:
+                continue
+            evidence = {**evidence, "uses": uses}
         if path in seen or not fully_reviewed:
             reviewed[path] = evidence
     for entry in manifest["entries"]:
@@ -177,6 +212,42 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         parts = path.split("/")
         legacy = entry.get("legacy_id")
         if entry["kind"] != "file" or not legacy or legacy in selection.skip:
+            continue
+        kind = reference.coordinate(path)
+        if kind and (whole if kind in reference.LIBRARY_KINDS else parts[1] in full_owners["worlds"]):
+            source = references.get((path, entry.get("sha256")))
+            if not source:
+                continue
+            use = {"status": "planned", "family": kind, "scope": source["scope"], "ref": source["ref"]}
+            original = ({"status": "pending", "reason": "reference_fields_withheld"}
+                        if source.get("parent_sha256") else use)
+            reviewed[path] = {"sha256": entry["sha256"], "uses": [
+                {"operation": "read_reference_original", **original},
+                {"operation": "browse_reference_file", **use},
+                {"operation": reference.PENDING[kind], "status": "pending", "reason": "reference_adoption_pending"},
+            ]}
+            continue
+        if (len(parts) == 3 and parts[0] == "campaigns" and parts[1] in selected_campaigns
+                and parts[2].lower() in STORY_FILES):
+            family = STORY_FILES[parts[2].lower()]
+            source = ledgers.get(path)
+            if source and family in roll_history.LIVE and not roll_history.whole(source):
+                source = None
+            uses = []
+            portable = source and source.get("parent_sha256")
+            if portable:
+                uses.append({"operation": "read_story_original", "status": "pending", "reason": "local_fields_withheld"})
+            for operation in ("read_portable_history" if portable else "read_story_original", "browse_story_ledger"):
+                use = {"operation": operation, "status": "pending", "reason": "story_source_unavailable"}
+                if source and (portable or source["sha256"]) == entry["sha256"]:
+                    if operation == "browse_story_ledger" and source.get("pending"):
+                        use["reason"] = source["pending"]
+                    else:
+                        use = {"operation": operation, "status": "planned", "scope": source["scope"],
+                               "ref": source["ref"], "family": family}
+                uses.append(use)
+            uses.append({"operation": LIVE[family], "status": "pending", "reason": "story_live_action_pending"})
+            reviewed[path] = {"sha256": entry["sha256"], "uses": uses}
             continue
         is_scene = path in scene_paths
         is_authored = path in authored_paths
@@ -484,6 +555,16 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
                  not use["operation"].startswith(("read_response", "retain_response", "edit_response", "use_response",
                                                    "apply_other_layout"))]
         reviewed[path] = {**row, "uses": [*prior, *response["uses"]]}
+    for path in dict.fromkeys(loss.get("path") for loss in losses):
+        entry = entries.get(path)
+        if not entry or entry["kind"] != "file" or not entry.get("sha256") or entry.get("legacy_id") in selection.skip:
+            continue
+        operation = _gap_operation(path, full_owners, whole)
+        if operation and (path, entry["sha256"]) not in references:
+            row = reviewed.get(path, {})
+            uses = row["uses"] if row.get("sha256") == entry["sha256"] else []
+            pending_use = {"operation": operation, "status": "pending", "reason": "transfer_pending"}
+            reviewed[path] = {"sha256": entry["sha256"], "uses": [*uses, pending_use]}
     return reviewed
 
 
@@ -600,6 +681,23 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_c
             _check_holds(store, receipt_source(archive), receipt.run, evidence)
 
     def verify(key, digest, use):
+        if use["operation"] in ("read_reference_original", "browse_reference_file"):
+            from .reference_files import check
+            return check(store, archive, owner, key, digest, use)
+        if use["operation"] in ("read_story_original", "read_portable_history", "browse_story_ledger"):
+            from grimoire.core.identity import ScopeRef
+            from .story_ledgers import KIND_BY_FAMILY, decode, verified
+
+            kind = KIND_BY_FAMILY[use["family"]]
+            source, data = verified(store, owner, ScopeRef.parse(use["scope"]), kind, use["ref"], archive=archive)
+            portable = bool(source.parent_sha256)
+            if (source.path != key or (source.parent_sha256 or source.sha256) != digest
+                    or use["operation"] == "read_story_original" and portable
+                    or use["operation"] == "read_portable_history" and not portable):
+                raise ValueError("The planning edition does not match this file")
+            if use["operation"] == "browse_story_ledger" and decode(source.family, data, portable=portable)[1]:
+                return {"status": "pending", "reason": "malformed_story_records"}
+            return None
         if use["operation"] == "open_authored_revision":
             found = store.check_definition(SourceRef.parse(use["ref"]))
             if (not isinstance(found, StoredDefinition) or found.envelope.owner != owner

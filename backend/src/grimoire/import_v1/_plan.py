@@ -205,12 +205,37 @@ def _report_of(fields: Mapping) -> dict:
         report["selection_skip"] = list(selection["skip"])
     if type(fields.get("applied_at")) is str:
         report["applied_at"] = fields["applied_at"]
-    if isinstance(fields.get("file_coverage"), Mapping):
-        report["file_coverage"] = thaw(fields["file_coverage"])
+    unreadable = []
+    coverage = fields.get("file_coverage", {})
+    if "file_coverage" in fields:
+        if isinstance(coverage, Mapping):
+            valid = {}
+            for path, row in coverage.items():
+                if (isinstance(row, Mapping) and "sha256" in row and isinstance(row.get("uses"), (tuple, list))
+                        and all(isinstance(use, Mapping) and isinstance(use.get("operation"), str)
+                                and use.get("status") in ("pending", "planned", "excluded") for use in row["uses"])):
+                    valid[path] = thaw(row)
+            if len(valid) != len(coverage):
+                unreadable.append("file_coverage")
+            report["file_coverage"] = valid
+        else:
+            unreadable.append("file_coverage")
+    if "outcomes" in fields:
+        outcomes = fields["outcomes"]
+        if isinstance(outcomes, Mapping) and all(isinstance(value, str) for value in outcomes.values()):
+            report["outcomes"] = dict(outcomes)
+        else:
+            unreadable.append("outcomes")
     if isinstance(fields.get("knowledge_sources"), (list, tuple)):
         report["knowledge_sources"] = thaw(fields["knowledge_sources"])
-    unreadable = []
     run_mapping = fields.get("run_mapping", {})
+    for key, value in (("findings", fields.get("findings", ())),
+                       ("instruction_sources", run_mapping.get("instruction_sources", ())
+                        if isinstance(run_mapping, Mapping) else None)):
+        if isinstance(value, (tuple, list)) and all(isinstance(row, Mapping) for row in value):
+            report[key] = thaw(value)
+        else:
+            unreadable.append(key)
     if isinstance(run_mapping, Mapping) and "portrayal_sidecars" in run_mapping:
         report["portrayal_sidecars"] = thaw(run_mapping["portrayal_sidecars"])
     records = run_mapping.get("records", ()) if isinstance(run_mapping, Mapping) else None
@@ -1544,9 +1569,15 @@ class ImportPlan:
         coverage_changed |= any(old_lengths.get(row["scope"]) != row for row in self.response_length_heads)
         from .file_coverage import review_files
         prior_files = self.receipts.report.get("file_coverage", {})
+        if "file_coverage" in self.receipts.report.get("unreadable", ()):
+            if not (self.reviewed_scope or {}).get("whole_library", manifest.get("reviewed_whole_library", False)):
+                raise ImportRefused("Earlier file coverage is unreadable. Review the whole library before applying changes.",
+                                    "receipt_unavailable")
+            coverage_changed = True
         reviewed_files = review_files(manifest, self.selection, self._review["mapping"],
                                       self._review["not_imported"], prior_files, self.reviewed_scope,
-                                      unresolved=self.unresolved, response_lengths=self.response_length_coverage)
+                                      unresolved=self.unresolved, response_lengths=self.response_length_coverage,
+                                      losses=self._review["losses"])
         if reviewed_files:
             self._review["file_coverage"] = reviewed_files
         coverage_changed |= reviewed_files != prior_files
@@ -1590,6 +1621,8 @@ class ImportPlan:
             self._review["source_components"] = self.source_components
         coverage_changed = coverage_changed or any((r.get("path"), r.get("what")) in resolved_losses
                                for r in self.receipts.report.get("losses", ()))
+        if not self.reviewed_scope and manifest.get("reviewed_whole_library"):
+            self._review["findings"] = list(manifest.get("findings", ()))
         if self.reviewed_scope:
             scope = self.reviewed_scope
             self._review.update(reviewed_scope=scope, source_components=self.source_components,

@@ -29,6 +29,7 @@ OPS = {
     "history_scan": "history.scan", "history_preview": "history.preview",
     "v1_scan": "v1.scan", "v1_preview": "v1.preview", "v1_receipts": "v1.receipts", "v1_status": "v1.status",
     "v1_file_coverage": "v1.file_coverage",
+    "v1_reference_files": "v1.reference_files",
     "v1_catalog_open": "v1.catalog_open", "v1_catalog_refresh": "v1.catalog_refresh",
     "v1_catalog_preview": "v1.catalog_preview", "v1_catalog_reconcile": "v1.catalog_reconcile",
     "v1_providers_preview": "v1.providers_preview", "v1_providers_apply": "v1.providers_apply",

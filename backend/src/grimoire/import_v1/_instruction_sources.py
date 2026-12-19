@@ -7,8 +7,9 @@ import re
 
 from grimoire.core.identity import ScopeRef
 from grimoire.library import LibraryPathError
+from grimoire.migrate_v1 import TooLarge
 from grimoire.migrate_v1._layout import (
-    CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, CHANGE_JOURNAL, REFUSED, RELATIONSHIP_FILES,
+    CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, CHANGE_JOURNAL, REFUSED, RELATIONSHIP_FILES, ROLL_FILES,
     TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT, UNREADABLE, effective_file_spelling,
 )
 from grimoire.scene_material import SourceFile
@@ -19,7 +20,7 @@ from .quick_reply_records import FAMILY as QUICK_REPLIES
 
 _CAMPAIGN_FILES = {"responses.json": "responses", "authors_notes.json": "authors_notes",
                    "default_prompt.md": "campaign_default", "regex.json": "campaign_regex",
-                   "rolls.json": "roll_witness", "proposals.json": "proposal_witness",
+                   **ROLL_FILES,
                    "chronicle.json": "chronicle_source", "timeline.md": "search_timeline_source"}
 CHRONICLE_FILES = frozenset(("chronicle_source", "search_timeline_source"))
 EVENT_FILE = "scheduled_events_source"
@@ -123,9 +124,37 @@ def replay_candidates(entries, campaign):
             and (row.get("flat_lower_alias") or row["disposition"] in (REFUSED, UNREADABLE))]
 
 
+def _declined_evidence_source(mapper, campaign):
+    from grimoire.migrate_v1._layout import ACTOR_BASES, FLAT_KINDS
+
+    prefix = f"v1:{mapper.archive}:campaigns/{campaign}/"
+    for path in mapper.sel.skip:
+        if not path.startswith(prefix):
+            continue
+        parts = path[len(prefix):].split("/")
+        if len(parts) >= 4 and parts[2].casefold() == "assets":
+            continue  # Declining a picture leaves the record and sheet selected.
+        if parts[0].casefold() in (*ACTOR_BASES, *FLAT_KINDS, "sheets"):
+            return True
+    return False
+
+
+def _declined_weather_location(mapper, campaign):
+    prefixes = [f"v1:{mapper.archive}:campaigns/{campaign.v1_id}/locations/"]
+    if campaign.world is not None:
+        world = mapper.out.sources[campaign.world]["world"]
+        prefixes.append(f"v1:{mapper.archive}:worlds/{world}/locations/")
+    return any(path.rpartition("/")[0] + "/" in prefixes and path.lower().endswith(".md")
+               for path in mapper.sel.skip)
+
+
 def map_files(mapper):
+    from . import reference_files, review_history
+    from .audit_history import LIVE as AUDIT_FAMILIES
+    from .story_ledgers import FILES as STORY_FILES
     from .tracker_layer_input import capture
 
+    reference_files.capture(mapper)
     mapper.tracker_layer_inputs = capture(mapper)
     campaigns = {c.v1_id: c for c in mapper.out.campaigns}
     scene_ids = {cid: {s.history.source.path.rsplit("/", 1)[-1][:-3] for s in c.scenes}
@@ -134,9 +163,13 @@ def map_files(mapper):
     declined_cast = {cid for cid, _ in mapper.declined_appearances}
     partial = {cid for cid in campaigns if partial_campaign(mapper, cid)}
     journals = {}
+    story = {}
     events = {}
     for path, row in mapper.entries.items():
         parts = path.split("/")
+        if (len(parts) == 3 and parts[0] == "campaigns" and parts[2].lower() in STORY_FILES
+                and row.get("kind") == "file" and literal_file_spelling(path, row, mapper.entries)):
+            story.setdefault((parts[1], parts[2].lower()), []).append(path)
         if (len(parts) == 3 and parts[0] == "campaigns" and parts[2].casefold() == "journal.json"
                 and row.get("kind") == "file"
                 and effective_file_spelling(parts[2], "journal.json", row.get("flat_lower_alias"))):
@@ -176,6 +209,28 @@ def map_files(mapper):
             dest = mapper.sel.worlds[scope]
         elif root == "campaigns" and scope in campaigns:
             family = _campaign_file(rest, scene_ids[scope], identities[scope])
+            name = rest[0].lower()
+            if len(rest) == 1 and name in STORY_FILES:
+                legacy = mapper.legacy(path)
+                if story.get((scope, name)) != [path]:
+                    mapper.unresolved(legacy, "story_filename_unverified")
+                    continue
+                if name in ROLL_FILES:
+                    if mapper.skipped(legacy) or mapper.skipped(mapper.legacy(f"campaigns/{scope}/{name}")):
+                        continue
+                    if name != rest[0] and (scope in partial or
+                            mapper.skipped(mapper.legacy(f"campaigns/{scope}/appearances.json"))):
+                        mapper.unresolved(legacy, "whole_file_excluded_by_selection")
+                        continue
+                elif (scope in partial or mapper.skipped(legacy)
+                        or (STORY_FILES[name] in review_history.LIVE and review_history.declined(mapper, campaigns[scope]))
+                        or (name == "weather.json" and _declined_weather_location(mapper, campaigns[scope]))
+                        or (STORY_FILES[name] in AUDIT_FAMILIES and _declined_evidence_source(mapper, scope))
+                        or mapper.skipped(mapper.legacy(f"campaigns/{scope}/appearances.json"))
+                        or mapper.skipped(mapper.legacy(f"campaigns/{scope}/{name}"))):
+                    mapper.unresolved(legacy, "whole_file_excluded_by_selection")
+                    continue
+                family = STORY_FILES[name]
             if path in events.get(scope, ()) and scope not in partial:
                 if len(events[scope]) == 1:
                     family = EVENT_FILE
@@ -243,13 +298,32 @@ def map_files(mapper):
         if scope in partial and family == "response_snapshot":
             if "/".join(rest[1:]) not in snapshot_members.get(scope, ()):
                 continue
-        data = mapper.read(path)
+        try:
+            data = mapper.read(path)
+        except TooLarge:
+            if family in ROLL_FILES.values() and rest[0] in ROLL_FILES:
+                from ._map import ImportRefused
+                raise ImportRefused("The V1 roll or proposal file exceeds the response verification limit.",
+                                    "state_witness_too_large") from None
+            if family not in STORY_FILES.values():
+                raise
+            mapper.unresolved(legacy, "story_file_too_large")
+            continue
         digest = hashlib.sha256(data).hexdigest()
         if len(data) != row["size"] or digest != row["sha256"]:
             mapper.unresolved(legacy, "instruction_source_changed")
             continue
         parent, members = None, ()
         status = "verified_original"
+        if family in review_history.LIVE:
+            try:
+                data, projected = review_history.capture(family, data)
+            except (ValueError, TypeError, RecursionError):
+                mapper.unresolved(legacy, "review_history_withheld")
+                continue
+            if projected:
+                parent, digest = digest, hashlib.sha256(data).hexdigest()
+                members, status = review_history.MEMBERS, "selected_members"
         if root == "campaigns" and scope in partial and family in ("responses", "authors_notes", "roll_witness", "proposal_witness"):
             from ._instruction_members import subset
             actors = {a.extras["v1"]["ref"].replace("/", ":", 1) for a in campaigns[scope].actors}
@@ -297,6 +371,7 @@ def snapshot_paths(data):
 
 
 def publish_files(plan, admitted):
+    from .reference_data import LIBRARY, LIBRARY_KINDS
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER_PRESET
     from .scene_sampler_records import LIBRARY as SAMPLER_LIBRARY, preset_record
 
@@ -305,6 +380,8 @@ def publish_files(plan, admitted):
         if source.scope.startswith("campaign:"):
             if source.scope not in campaign_scopes:
                 continue
+        elif source.scope == LIBRARY and source.family in LIBRARY_KINDS:
+            pass
         elif (source.family != SAMPLER_PRESET or source.scope != SAMPLER_LIBRARY) and not plan._source_usable(source.scope):
             continue
         legacy = f"v1:{source.archive}:{source.path}"

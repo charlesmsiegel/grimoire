@@ -1,5 +1,6 @@
 """Qualify V1 Tracker certificates against the reviewed source inputs."""
 
+from collections import ChainMap
 from hashlib import sha256
 
 from grimoire.migrate_v1 import decode_v1_text, parse_frontmatter, parse_posts
@@ -13,6 +14,10 @@ from .tracker_play_rules import rules_for_scene
 
 
 def _read(mapper, names, path, watch):
+    # A pins alias witness is for Director history only. In play the literal
+    # path still owns the lookup even if a second hard link has the same bytes.
+    if path.endswith("/pins.json") and path in mapper.entries:
+        names = ChainMap({path.casefold(): [path]}, names)
     status, saved = _lookup(mapper.entries, names, path)
     if mapper.skipped(mapper.legacy(path)) or mapper.skipped(mapper.legacy(saved)):
         raise ValueError("declined Tracker proof input")
@@ -23,6 +28,8 @@ def _read(mapper, names, path, watch):
         return None
     if status != "present":
         raise ValueError("unavailable Tracker proof input")
+    if path.endswith("/pins.json") and saved != path:
+        raise ValueError("unverified Tracker input spelling")
     row = mapper.entries[saved]
     raw = mapper.read(saved)
     digest = sha256(raw).hexdigest()
