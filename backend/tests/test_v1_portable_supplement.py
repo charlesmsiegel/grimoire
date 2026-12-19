@@ -269,3 +269,9 @@ def test_malformed_or_ambiguous_listing_never_authorizes_payload(tmp_path):
             plan = review(env)()
             assert PROMPT not in selected(plan)
             assert PROMPT in {r["path"] for r in plan.review()["losses"]}
+        for counter in ("legacy", None, float("inf")):
+            write(env.v1, INDEX, json.dumps({"next": counter, "entries": [item]}))
+            assert PROMPT not in selected(review(env)())
+        for values in ({}, {"next": "2"}):
+            write(env.v1, INDEX, json.dumps({**values, "entries": [item]}))
+            assert PROMPT in selected(review(env)())

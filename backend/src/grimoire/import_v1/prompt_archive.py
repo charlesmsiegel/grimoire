@@ -78,6 +78,13 @@ def _metadata(row, *, index=False):
 
 def listing(raw):
     doc = parse(raw)
+    # V1 discards the entire index when it cannot read the next entry number.
+    try:
+        int(doc.get("next", 1))
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("Unreadable prompt index") from error
+    if "next" in doc.duplicates:
+        raise ValueError("Ambiguous prompt index")
     if "entries" in doc.duplicates or not isinstance(doc.get("entries"), list) or len(doc["entries"]) > 100_000:
         raise ValueError
     rows = []

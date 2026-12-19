@@ -15,7 +15,8 @@ STYLE, PRICING, CHORES = "custom_style", "model_rates", "chore_dismissals"
 TAGS, CALENDAR = "world_tags", "world_calendar"
 ROOT_FILES = {"pricing.json": PRICING, "chores.json": CHORES}
 WORLD_FILES = {"tags.md": TAGS, "calendar.json": CALENDAR}
-LIBRARY_KINDS = {STYLE, PRICING, CHORES, preserved_files.CONFIG, preserved_files.PLUGIN}
+LIBRARY_KINDS = {STYLE, PRICING, CHORES, preserved_files.CONFIG, preserved_files.PLUGIN,
+                 preserved_files.source_editions.LIBRARY}
 PENDING = {**preserved_files.PENDING, STYLE: "apply_custom_style", PRICING: "use_custom_prices", CHORES: "restore_dismissals",
            TAGS: "resolve_world_tags", CALENDAR: "use_world_calendar"}
 _RATES = ("prompt_usd_per_1k", "completion_usd_per_1k", "cache_read_usd_per_1k", "cache_write_usd_per_1k")

@@ -10,12 +10,14 @@ from grimoire.migrate_v1._fs import calendar_plugin_lookup
 from grimoire.scene_material import SourceFile
 
 from . import prompt_archive as prompts
+from . import source_editions
 from .portable_settings import PORTABLE, sensitive, settings
 
 CONFIG, PLUGIN, INDEX, CAPTURE = "library_preferences", "calendar_source", "prompt_index", "frozen_prompt"
-PENDING = {CONFIG: "adopt_preferences", PLUGIN: "replace_calendar_provider",
+PENDING = {**dict.fromkeys(source_editions.FAMILIES, "source_edition_only"),
+           CONFIG: "adopt_preferences", PLUGIN: "replace_calendar_provider",
            INDEX: "inspect_historical_context", CAPTURE: "inspect_historical_context"}
-CAMPAIGN = {INDEX, CAPTURE}
+CAMPAIGN = {INDEX, CAPTURE, source_editions.CAMPAIGN}
 
 
 def coordinate(parts):
@@ -80,7 +82,11 @@ def capture(mapper, library_scope, members):
         if not family or row["kind"] != "file":
             continue
         legacy = mapper.guarded(mapper.legacy_of, row)
-        if not legacy or mapper.skipped(legacy) or legacy.casefold() in declined:
+        if not legacy or mapper.skipped(legacy):
+            continue
+        if any(f"v1:{mapper.archive}:{'/'.join(parts[:i])}".casefold() in declined
+               for i in range(1, len(parts) + 1)):
+            mapper.out.local_files.add(path)
             continue
         if not row.get("sha256") or not _witnessed(mapper.entries, parts, family):
             mapper.unresolved(legacy, "preservation_source_unverified")
@@ -99,6 +105,8 @@ def capture(mapper, library_scope, members):
                 if not values:
                     if partial:
                         mapper.unresolved(legacy, "preferences_need_review")
+                    else:
+                        mapper.out.local_files.add(path)
                     continue
                 save(path, family, prompts.encode({"settings": values, "partial": partial}), library_scope, True)
             else:
@@ -137,6 +145,10 @@ def capture(mapper, library_scope, members):
 
 def inspect(family, path, data, parent):
     """Return portable content, review flag and any exact original."""
+    if family in source_editions.FAMILIES:
+        if source_editions.project(path, data) != data:
+            raise ValueError
+        return {"text": data.decode("utf-8")}, bool(parent), None if parent else data
     if family == CONFIG:
         doc = prompts.parse(data)
         values = doc["settings"]

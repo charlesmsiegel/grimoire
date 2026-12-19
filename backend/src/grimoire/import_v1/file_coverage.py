@@ -116,7 +116,7 @@ def _gap_operation(path, owners, whole):
 
 
 def review_files(manifest, selection, mapping, not_imported, previous, scope, *, unresolved=(), response_lengths=None,
-                 losses=()):
+                 losses=(), local_files=()):
     """Describe independently reviewable uses and keep evidence for previously selected owners."""
     from grimoire.migrate_v1._layout import CAMPAIGN_CLOCK_FILES, CAMPAIGN_FACTS, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT
     from ._instruction_sources import EVENT_FILE, literal_file_spelling, replay_candidates
@@ -127,6 +127,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     from . import roll_history
     from . import reference_data as reference
     from . import preserved_files
+    from . import source_editions
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER, scoped_lookups
 
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
@@ -195,6 +196,12 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         family, _, remainder = path.partition("/")
         owner = remainder.partition("/")[0]
         fully_reviewed = whole or owner in full_owners.get(family, ())
+        if fully_reviewed and evidence.get("preservation"):
+            remaining = [u for u in evidence["uses"] if u.get("family") not in source_editions.FAMILIES
+                         and u["operation"] not in source_editions.AUDIT_OPERATIONS]
+            if not remaining:
+                continue
+            evidence = {"sha256": evidence["sha256"], "uses": remaining}
         if fully_reviewed and (reference.coordinate(path) or
                 family == "campaigns" and remainder.partition("/")[2].lower() in STORY_FILES):
             # The reader retains approved editions. The coverage row describes only
@@ -568,6 +575,8 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
             uses = row["uses"] if row.get("sha256") == entry["sha256"] else []
             pending_use = {"operation": operation, "status": "pending", "reason": "transfer_pending"}
             reviewed[path] = {"sha256": entry["sha256"], "uses": [*uses, pending_use]}
+    if (scope or {}).get("preserve_sources"):
+        source_editions.account(entries, selection, mapping, reviewed, local_files, manifest["archive_id"])
     return reviewed
 
 
@@ -655,7 +664,11 @@ def evidence_page(files, *, path=None, offset=0, limit=20, verify=None):
                 else:
                     outcome.update(checked or {"status": "supported" if use["operation"].startswith("edit_") else "verified"})
             uses.append(outcome)
-        rows.append({"path": key, "sha256": source["sha256"], "uses": uses})
+        row = {"path": key, "sha256": source["sha256"], "uses": uses}
+        if source.get("preservation"):
+            from .source_editions import preservation
+            row["preservation"] = preservation(uses, "verified" if verify else "planned")
+        rows.append(row)
     next_offset = offset + len(rows)
     return {"rows": rows, "total": len(paths), "next_offset": next_offset if next_offset < len(paths) else None}
 
@@ -684,6 +697,20 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_c
             _check_holds(store, receipt_source(archive), receipt.run, evidence)
 
     def verify(key, digest, use):
+        if use["operation"] == "verify_art_original":
+            from grimoire.art_original import original_pin, copy_original
+            from ._receipts import reviewed_head
+            reviewed_head(store, archive, owner)
+            if str(original_pin(archive, use["scope"], key, digest)) != use["pin"]:
+                raise ValueError("Wrong artwork original")
+            class Sink:
+                def write(self, data):
+                    return len(data)
+            copy_original(store, use["pin"], use["scope"], owner, Sink())
+            return
+        if use["operation"] in ("verify_protected_original", "verify_protected_projection"):
+            from .source_editions import verify_protected
+            return verify_protected(store, archive, owner, key, digest, use)
         if use["operation"] in ("read_reference_original", "read_reference_portable", "browse_reference_file"):
             from .reference_files import check
             return check(store, archive, owner, key, digest, use)

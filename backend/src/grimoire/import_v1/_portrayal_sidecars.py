@@ -137,6 +137,8 @@ def _capture(mapper, coord, entry, attachment, campaign, name, parent, pending, 
     if _sha(raw) != entry["sha256"]:
         mapper.unresolved(legacy, "sidecar_digest_mismatch")
         return
+    if coord.field in {"tagline", "voice_anchor"} and not mapper.allow_original(coord.path, raw):
+        return
     if coord.source in mapper.out.sources:
         raise ImportRefused("Two source identities claim the same portrayal field.", "duplicate_target")
     info = {"title": "Portrayal guidance", "legacy_id": legacy, "links": [], "portrayal": coord.fields}

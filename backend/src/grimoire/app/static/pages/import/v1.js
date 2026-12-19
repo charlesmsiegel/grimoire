@@ -9,8 +9,16 @@ export function sourceDiagnostic(row) {
 
 export function transferNotice(el, rows, report) {
   const t = report.transfer;
-  if (!t?.partial) return null;
+  const counts = t?.preservation;
+  const audit = counts ? el("div", {},
+    el("strong", {}, "Source preservation"),
+    el("p", {}, "Import plan covers " + counts.original + " originals and " + counts.projected +
+      " portable versions. " + counts.excluded + " excluded. " + counts.unverified +
+      " unverified. Open File coverage after import to check saved files."),
+    rows("Files without preservation evidence", t.unverified_files, sourceDiagnostic)) : null;
+  if (!t?.partial) return audit;
   return el("section", { class: "g-notice", role: "status" },
+    audit,
     el("strong", {}, "Partial transfer"),
     el("p", {}, "Some information or actions still need review. Keep the V1 library until you have verified the transfer."),
     t.omissions ? el("p", {}, "Omissions or unresolved items in this review: " + t.omissions) : null,
@@ -63,6 +71,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       const page = await ctx.api("imports.v1_file_coverage", { ...args, offset });
       for (const row of page.rows) {
         entries.append(el("li", {}, el("strong", {}, sourcePathLabel(row.path)),
+          row.preservation ? el("p", {}, "Source preservation · " + row.preservation) : null,
           el("p", { class: "g-muted" }, row.sha256 || "Digest unavailable"),
           el("ul", {}, row.uses.map(use => el("li", {},
             use.operation.replaceAll("_", " ") + " (" + use.status +
@@ -172,7 +181,8 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
       const version = ++sequence;
       const selection = { whole_library: whole.input.checked, parent_policy: parent.input.checked && !parent.input.disabled ? "whole" : "required",
         worlds: [], campaigns: [], overrides: { worlds: {}, campaigns: {} } };
-      if (!selection.whole_library) selection.standalone = choices.standalone.filter(c => c.box.checked).map(c => c.id);
+      if (selection.whole_library) selection.preserve_sources = true;
+      else selection.standalone = choices.standalone.filter(c => c.box.checked).map(c => c.id);
       if (!selection.whole_library && choices.packs.some(item => item.box.checked)) {
         selection.packs = choices.packs.filter(item => item.box.checked).map(item => item.id);
       }
@@ -232,7 +242,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     show(providerImport ? providerPanel(found) : null,
       step("Saved V1 inventory", facts([["Archive", found.archive_id], ["Scanned", found.scanned_at], ["Status", found.status]]),
       whole.node, el("p", {}, "Whole library includes standalone characters, PCs and their versions. " +
-        "Private prompt history, portable preferences and inactive calendar source also sync to paired devices. " +
+        "Source editions, private prompt history, portable preferences and inactive calendar source also sync to paired devices. " +
         "Review private text and source for sensitive information before approval."),
       el("h3", {}, "Worlds"), ...picks("worlds"), el("h3", {}, "Campaigns"), ...picks("campaigns"),
       ...(standalone.length ? [el("h3", {}, "Standalone characters and PCs"), ...standalone] : []),

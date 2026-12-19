@@ -12,6 +12,7 @@ from grimoire.scene_material import SourceFile
 
 from . import preserved_files as extra
 from . import reference_data as ref
+from . import source_editions
 from ._receipts import reviewed_head
 from .story_ledgers import read_approved
 
@@ -40,6 +41,7 @@ def _witnessed(entries, path, canonical):
 
 def capture(mapper):
     extra.capture(mapper, ref.LIBRARY, _MEMBERS)
+    source_editions.capture(mapper, ref.LIBRARY, _MEMBERS)
     whole = mapper.m.get("artwork_whole_library", False)
     worlds = mapper.m.get("reviewed_full_worlds", mapper.sel.worlds)
     candidates = {}
@@ -90,6 +92,13 @@ def describe(row, data):
     family = row["family"]
     row["consumers"] = ["imports.v1_reference_files"]
     row["pending_consumers"] = [ref.PENDING[family]]
+    if family in source_editions.FAMILIES:
+        row.pop("pending_consumers")
+        if not row.get("parent_sha256"):
+            row["preserved_original"] = True
+        else:
+            row["limitations"] = {"local_fields_withheld": True}
+        return "settings" if family == source_editions.LIBRARY else "campaign_state" if family == source_editions.CAMPAIGN else "world_state"
     if family in extra.PENDING:
         _, partial, original = extra.inspect(family, row["path"], data, row.get("parent_sha256"))
         if original is not None:
@@ -106,7 +115,9 @@ def describe(row, data):
 
 def _edition(archive, row, sources, campaigns):
     path, family, scope = row["path"], row["family"], row["scope"]
-    if ref.coordinate(path) != family:
+    expected = (source_editions.coordinate(path.split("/")) if family in source_editions.FAMILIES
+                else ref.coordinate(path))
+    if expected != family:
         raise OriginalUnavailable("Unrecognized reference path")
     if family in extra.CAMPAIGN:
         legacy = f"v1:{archive}:campaigns/{path.split('/')[1]}/campaign.md"
@@ -197,7 +208,7 @@ def browse(store, archive, owner, run, edition, query, offset, original, model, 
     result = {"partial": partial, "has_original": not source.parent_sha256}
     if source.family in extra.PENDING:
         result.update(has_original=raw is not None, has_portable=True)
-        text = json.dumps(rows, ensure_ascii=False, indent=2)
+        text = rows["text"] if source.family in source_editions.FAMILIES else json.dumps(rows, ensure_ascii=False, indent=2)
         rows = [{"text": text[i:i + 4096]} for i in range(0, len(text), 4096)]
     if model is not None:
         if source.family != ref.PRICING:

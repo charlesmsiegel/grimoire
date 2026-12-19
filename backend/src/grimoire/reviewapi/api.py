@@ -1040,11 +1040,17 @@ def _transfer_view(report: Mapping) -> dict:
                if any(row.get(key) for key in ("pending", "pending_consumers", "limitations", "rule_issues"))]
     pending_files = sum(any(use["status"] == "pending" for use in row["uses"])
                         for row in report.get("file_coverage", {}).values())
+    custody = {path: row["preservation"] for path, row in report.get("file_coverage", {}).items()
+               if "preservation" in row}
+    counts = {state: sum(value == state for value in custody.values())
+              for state in ("original", "projected", "excluded", "unverified")}
+    gaps = [path for path, state in custody.items() if state == "unverified"]
     omissions = sum(len(report.get(key, ())) for key in
                     ("losses", "not_imported", "skipped", "unresolved", "manifest_unresolved"))
     return {"partial": bool(omissions or pending_files or exceptions or findings or flags or pending or
                             report.get("unreadable")),
             "omissions": omissions, "pending_files": pending_files,
+            **({"preservation": counts, "unverified_files": bounded(gaps, MAX_ROWS)} if custody else {}),
             "exceptions": bounded(exceptions, MAX_ROWS), "pending_sources": bounded(pending, MAX_ROWS),
             "findings": bounded(findings, MAX_ROWS), "flags": bounded(flags, MAX_ROWS)}
 
