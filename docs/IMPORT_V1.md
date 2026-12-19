@@ -38,6 +38,16 @@ plan.apply(approvals)  # one store transaction, re-checked under the store lock
 3. **Plan** (`_plan.py`). Classifies every target against the library and the receipts, allocates nothing that is taken, and stages one `ImageBatch` holding every record, image, placement, blob and the new receipt.
 4. **Apply.** Re-reads the receipts and, under the store lock, re-checks new campaigns, new actor ids and every existing record the plan builds on (each present or kept target must still have the etag it was planned against, and each campaign it extends must still exist): `StaleWrite` if anything moved. Then it commits the batch. An untrusted handle needs a covering grant and one approval per previewed path, exactly as for any 010 write.
 
+### Recover private preferences, calendar source and prompt history
+
+Choose **Whole library** and review the files before approval. The saved import report's **Imported library and world files** panel lists the verified editions. Filter by relative filename, then inspect the data or download a copy. These editions sync to paired devices and require the owner's Director view. They remain private history. They never become instructions for a new turn.
+
+- **config.md** exports the recognized portable settings as JSON, including labels, system prompt, style, sampling choices and response controls. V2 leaves connection references, setup flags, backup settings and device logging local. It keeps the digest of the mixed file and never publishes its raw bytes. Unknown fields and malformed or duplicate declarations require review.
+- **calendars/*.py** retains verified user provider source as inert bytes. Original downloads end in `.py.txt`. V2 never imports or runs these modules. Review the source and free text for sensitive material before you sync. Checks for common credential declarations cannot recognize every secret written into prose or code.
+- **campaigns/<campaign>/prompts/** preserves the inspector index, per-turn sections and saved decision and investigation captures. Each portable capture records the scene or campaign association and index digest from the same review. The full original is available only where it passed the transfer checks. Ambiguous IDs, unlisted payloads, missing files and unsupported fields stay visible for review. These records are separate from response snapshots. A partial selection cannot newly authorize private prompt history.
+
+Repeat a reviewed whole-library import to add these editions to an earlier transfer. Keep the V1 backup for unresolved material. Downloading a prior edition leaves current V2 settings, clocks and play unchanged.
+
 ## Authored world and campaign records
 
 For a selected mechanics pack, a location sample can bring its custom climate from the original registry. The review lists the climate path and digest. Import retains its exact JSON after applying the released registry's validation, including the filename and document ID check. Other climate files do not become dependencies of that pack.

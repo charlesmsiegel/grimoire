@@ -813,10 +813,11 @@ class ReviewApi:
         model = _field(args, "model", str, required=False)
         offset = _field(args, "offset", int, required=False, default=0)
         original = _field(args, "original", bool, required=False, default=False)
+        portable = _field(args, "portable", bool, required=False, default=False)
         if len(query) > 500 or len(model or "") > 500 or offset < 0 or run < 1:
             raise ReviewRefused("invalid_field", "Choose a saved report, search and page.")
         try:
-            return browse(self.store, archive, self.owner, run, edition, query, offset, original, model)
+            return browse(self.store, archive, self.owner, run, edition, query, offset, original, model, portable)
         except (V1Refused, OSError, KeyError, TypeError, ValueError, StoreError, RecursionError) as error:
             raise ReviewRefused("reference_unavailable", "Reopen the saved report and check the selected file.") from error
 

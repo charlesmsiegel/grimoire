@@ -126,6 +126,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     from .story_ledgers import FILES as STORY_FILES, LIVE
     from . import roll_history
     from . import reference_data as reference
+    from . import preserved_files
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER, scoped_lookups
 
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
@@ -214,15 +215,17 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         if entry["kind"] != "file" or not legacy or legacy in selection.skip:
             continue
         kind = reference.coordinate(path)
-        if kind and (whole if kind in reference.LIBRARY_KINDS else parts[1] in full_owners["worlds"]):
+        if kind and (whole if kind in reference.LIBRARY_KINDS or kind in preserved_files.CAMPAIGN
+                     else parts[1] in full_owners["worlds"]):
             source = references.get((path, entry.get("sha256")))
             if not source:
                 continue
             use = {"status": "planned", "family": kind, "scope": source["scope"], "ref": source["ref"]}
             original = ({"status": "pending", "reason": "reference_fields_withheld"}
-                        if source.get("parent_sha256") else use)
+                        if source.get("parent_sha256") and not source.get("preserved_original") else use)
             reviewed[path] = {"sha256": entry["sha256"], "uses": [
                 {"operation": "read_reference_original", **original},
+                *([{"operation": "read_reference_portable", **use}] if kind in preserved_files.PENDING else []),
                 {"operation": "browse_reference_file", **use},
                 {"operation": reference.PENDING[kind], "status": "pending", "reason": "reference_adoption_pending"},
             ]}
@@ -681,7 +684,7 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_c
             _check_holds(store, receipt_source(archive), receipt.run, evidence)
 
     def verify(key, digest, use):
-        if use["operation"] in ("read_reference_original", "browse_reference_file"):
+        if use["operation"] in ("read_reference_original", "read_reference_portable", "browse_reference_file"):
             from .reference_files import check
             return check(store, archive, owner, key, digest, use)
         if use["operation"] in ("read_story_original", "read_portable_history", "browse_story_ledger"):

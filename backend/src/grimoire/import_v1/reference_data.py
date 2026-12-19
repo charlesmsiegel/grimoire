@@ -7,6 +7,7 @@ import re
 
 from grimoire.migrate_v1._text import parse_frontmatter, safe_id
 
+from . import preserved_files
 from .continuity import DecisionObject
 
 LIBRARY = "library:v1-reference"
@@ -14,8 +15,8 @@ STYLE, PRICING, CHORES = "custom_style", "model_rates", "chore_dismissals"
 TAGS, CALENDAR = "world_tags", "world_calendar"
 ROOT_FILES = {"pricing.json": PRICING, "chores.json": CHORES}
 WORLD_FILES = {"tags.md": TAGS, "calendar.json": CALENDAR}
-LIBRARY_KINDS = {STYLE, PRICING, CHORES}
-PENDING = {STYLE: "apply_custom_style", PRICING: "use_custom_prices", CHORES: "restore_dismissals",
+LIBRARY_KINDS = {STYLE, PRICING, CHORES, preserved_files.CONFIG, preserved_files.PLUGIN}
+PENDING = {**preserved_files.PENDING, STYLE: "apply_custom_style", PRICING: "use_custom_prices", CHORES: "restore_dismissals",
            TAGS: "resolve_world_tags", CALENDAR: "use_world_calendar"}
 _RATES = ("prompt_usd_per_1k", "completion_usd_per_1k", "cache_read_usd_per_1k", "cache_write_usd_per_1k")
 _CAMPAIGN = {"unreviewed", "open-scenes", "sheets", "anchors", "taglines", "avatars", "cover", "owed",
@@ -26,6 +27,8 @@ _CHORES = _CAMPAIGN | {"world-describe", "world-taglines", "world-anchors", "wor
 
 def coordinate(path):
     parts = path.split("/")
+    if family := preserved_files.coordinate(parts):
+        return family
     if len(parts) == 1:
         return ROOT_FILES.get(path.lower())
     if len(parts) == 3 and parts[0] == "worlds":

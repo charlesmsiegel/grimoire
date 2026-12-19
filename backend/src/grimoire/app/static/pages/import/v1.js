@@ -231,7 +231,9 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
     full.input.addEventListener("change", syncChoices);
     show(providerImport ? providerPanel(found) : null,
       step("Saved V1 inventory", facts([["Archive", found.archive_id], ["Scanned", found.scanned_at], ["Status", found.status]]),
-      whole.node, el("p", {}, "Whole library includes standalone characters, PCs and their versions."),
+      whole.node, el("p", {}, "Whole library includes standalone characters, PCs and their versions. " +
+        "Private prompt history, portable preferences and inactive calendar source also sync to paired devices. " +
+        "Review private text and source for sensitive information before approval."),
       el("h3", {}, "Worlds"), ...picks("worlds"), el("h3", {}, "Campaigns"), ...picks("campaigns"),
       ...(standalone.length ? [el("h3", {}, "Standalone characters and PCs"), ...standalone] : []),
       ...present(packChoices.length ? el("h3", {}, "Rules packs") : null, ...packChoices),
