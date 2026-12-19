@@ -96,7 +96,8 @@ def test_losses_survive_approval_and_stay_scoped(tmp_path):
         for path in files:
             row = review["file_coverage"][path]
             assert row["sha256"] == hashlib.sha256((env.v1 / path).read_bytes()).hexdigest()
-            if path.endswith(("/plot.json", "/scene_ideas.json", "/continuity.json", "/sheet_baselines.json")):
+            if path.endswith(("/plot.json", "/scene_ideas.json", "/continuity.json", "/sheet_baselines.json",
+                              "/climate.json", "/weather.json")):
                 assert [u["status"] for u in row["uses"]] == ["planned", "planned", "pending"]
             else:
                 assert len(row["uses"]) == 1 and row["uses"][0]["status"] == "pending"

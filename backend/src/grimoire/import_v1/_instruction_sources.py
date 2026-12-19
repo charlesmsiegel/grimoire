@@ -131,6 +131,15 @@ def _declined_evidence_source(mapper, campaign):
                for path in mapper.sel.skip if path.startswith(prefix))
 
 
+def _declined_weather_location(mapper, campaign):
+    prefixes = [f"v1:{mapper.archive}:campaigns/{campaign.v1_id}/locations/"]
+    if campaign.world is not None:
+        world = mapper.out.sources[campaign.world]["world"]
+        prefixes.append(f"v1:{mapper.archive}:worlds/{world}/locations/")
+    return any(path.rpartition("/")[0] + "/" in prefixes and path.lower().endswith(".md")
+               for path in mapper.sel.skip)
+
+
 def map_files(mapper):
     from .audit_history import LIVE as AUDIT_FAMILIES
     from .story_ledgers import FILES as STORY_FILES
@@ -197,6 +206,7 @@ def map_files(mapper):
                     mapper.unresolved(legacy, "story_filename_unverified")
                     continue
                 if (scope in partial or mapper.skipped(legacy)
+                        or (name == "weather.json" and _declined_weather_location(mapper, campaigns[scope]))
                         or (STORY_FILES[name] in AUDIT_FAMILIES and _declined_evidence_source(mapper, scope))
                         or mapper.skipped(mapper.legacy(f"campaigns/{scope}/appearances.json"))
                         or mapper.skipped(mapper.legacy(f"campaigns/{scope}/{name}"))):

@@ -55,6 +55,7 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     write(env.v1, journal, '{"entries":[]}')
     weather = CAMPAIGN + "/weather.json"
     write(env.v1, weather, "{}")
+    write(env.v1, "chores.json", "{}")
     try:
         catalog = Catalog(env.store, home=env.home, environ={})
         scan = catalog.refresh(env.v1, ARCHIVE)
@@ -79,9 +80,12 @@ def test_review_and_reopened_receipt_explain_each_scene_operation(tmp_path):
     with Device(phone) as device:
         api = AppApi(device.api)
         assert api.call("imports.v1_receipts", {"archive_id": ARCHIVE})["report"]["transfer"]["partial"]
-        gap = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": weather})
+        gap = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": "chores.json"})
         assert gap["rows"][0]["uses"] == [
-            {"operation": "resume_weather", "status": "pending", "reason": "transfer_pending"}]
+            {"operation": "restore_dismissals", "status": "pending", "reason": "transfer_pending"}]
+        spans = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": weather})
+        assert {use["operation"]: use["status"] for use in spans["rows"][0]["uses"]} == {
+            "read_story_original": "verified", "browse_story_ledger": "verified", "resume_weather": "pending"}
         page = api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "path": SCENE})
         with pytest.raises(ApiRefused) as stale:
             api.call("imports.v1_file_coverage", {"archive_id": ARCHIVE, "run": page["run"] + 1, "offset": 20})

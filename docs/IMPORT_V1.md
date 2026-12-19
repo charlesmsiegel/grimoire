@@ -276,6 +276,14 @@ The preview clears the scan's campaign-state loss for a readable, fully projecte
 
 Scene identifiers, cast, drivers and anchors retain their historical labels. They grant no authority or actor knowledge. The importer excludes these historical attachments from generation and holds them back on selective scene or cast exclusions. Live thread changes, idea adoption, prompt use and undo remain pending. Earlier V2 versions may lack some or all views. Refresh the inventory and approve a new preview to add planning history to an earlier import.
 
+### Imported weather overrides
+
+Open **Chronicle → Director view → Imported V1 planning and campaign history**. **Campaign climate** shows the preset ID selected in `climate.json`. A preset may have been deleted or replaced. **Weather overrides** shows campaign and location spans from `weather.json`. Select a reviewed edition to inspect the original dates, fixed coordinates, recorded conditions and notes. V2 reconstructs V1's missing IDs and tiebreaks in memory. The import report flags repaired or duplicate spans and the exact original remains available.
+
+Enter a V1 fixed day, pick a block and optionally supply a location ID. **Filter history** previews the applicable overrides across the edition before narrowing the list. The five blocks are dawn, morning, afternoon, evening and night. The night block includes the first four hours of the following day. The fixed start is inclusive and the end is exclusive. A blank location uses campaign defaults.
+
+Condition, temperature and wind resolve independently. Manual entries outrank extracted ones. For the same source priority, a local span wins over a campaign default. V1 then compares sequence, timestamp and tiebreak. A suppression sends that axis back to procedural weather. The preview identifies the deciding span and leaves procedural values unknown. Calendar conversion, climate registry resolution, generation, live weather and edits remain pending. A location exclusion in the campaign or its parent world withholds the shared weather file.
+
 ### Imported evidence for record and sheet changes
 
 In **Chronicle → Director view → Imported V1 planning and campaign history**, choose a reviewed campaign edition. **Record changes** shows the most recent write to each recorded target in `changes.json`. Compare the before and after text for each field, including fields V1 cleared. Earlier writes may appear in the separate change journal. **Field citations** shows the quotes, speakers, certainty, authority, review bands and timestamps in `provenance.json`. Search for the original key or scene. A zero certainty is a recorded value. An unknown certainty has no score.

@@ -11,19 +11,19 @@ from grimoire.store.layout import address_parts
 
 from ._receipts import reviewed_head
 from .chronicle_view import _scope, held
-from . import audit_history, campaign_marks, continuity
+from . import audit_history, campaign_marks, continuity, weather_history
 
 FILTERS = {"plot": ("open", "closed"), "ideas": ("used", "active", "dismissed"),
-           "continuity": continuity.SECTIONS, **campaign_marks.FILTERS, **audit_history.FILTERS}
-KINDS = {"plot": "plot.json", "ideas": "scene_ideas.json", "continuity": "continuity.json",
-         **{kind: kind + ".json" for kind in (*campaign_marks.FILTERS, *audit_history.FILTERS)}}
+           "continuity": continuity.SECTIONS, **campaign_marks.FILTERS, **audit_history.FILTERS,
+           **weather_history.FILTERS}
+KINDS = {kind: "scene_ideas.json" if kind == "ideas" else kind + ".json" for kind in FILTERS}
 KIND_BY_FAMILY = {FILES[name]: kind for kind, name in KINDS.items()}
 LIVE = {"plot_threads": "advance_plot_threads", "scene_ideas": "use_and_edit_scene_ideas",
         "continuity_decisions": "apply_live_continuity_decisions",
         campaign_marks.PROGRESS: "apply_greeting_availability",
         campaign_marks.NOTICES: "apply_notice_acknowledgements",
         campaign_marks.RULES: "apply_context_rules",
-        campaign_marks.HOLDS: "apply_world_update_holds", **audit_history.LIVE}
+        campaign_marks.HOLDS: "apply_world_update_holds", **audit_history.LIVE, **weather_history.LIVE}
 _BREAKS = str.maketrans({c: " " for c in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"})
 
 
@@ -103,6 +103,8 @@ def decode(family, data):
             return campaign_marks.project(family, doc)
         if not isinstance(doc, dict):
             raise ValueError
+        if family in weather_history.LIVE:
+            return weather_history.project(family, doc)
         if family in audit_history.LIVE:
             return audit_history.project(family, doc)
         if family == "continuity_decisions":
@@ -141,6 +143,8 @@ def describe(row, data):
             field = "campaign_choice_review"
         if row["family"] in audit_history.LIVE:
             field = "campaign_evidence_review"
+        if row["family"] in weather_history.LIVE:
+            field = "weather_review"
         row["limitations"] = {field: issues}
     return not issues
 
@@ -196,7 +200,7 @@ def _matches(value, needle):
     return isinstance(value, str) and needle in value.casefold()
 
 
-def view(store, owner, scope, kind, edition, query, status, offset, *, scene=None, posts=None):
+def view(store, owner, scope, kind, edition, query, status, offset, *, scene=None, posts=None, weather=None):
     with store.read_pass():
         sources, written = _editions(store, owner, scope, kind)
         editions = [{"edition": ref, "path": source.path, "sha256": source.sha256}
@@ -214,6 +218,10 @@ def view(store, owner, scope, kind, edition, query, status, offset, *, scene=Non
         return {**result, "unreadable": True}
     if kind == "pins" and scene is not None:
         campaign_marks.preview(rows, scene, posts)
+    if kind == "weather":
+        if weather is not None:
+            result["weather"] = weather_history.preview(rows, *weather)
+        weather_history.for_display(rows)
     if kind == "plot" and status == "open":
         rows = [r for r in rows if r["status"].lower() != "closed"]
     elif status != "all":

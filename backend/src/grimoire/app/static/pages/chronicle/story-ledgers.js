@@ -1,5 +1,6 @@
 // Immutable, reviewed V1 editions. Scene and cast labels have no current authority.
 import { auditEntry, auditFilters } from "./audit-history.js";
+import { weatherControls, weatherEntry } from "./weather-history.js";
 
 export function storyLedgers(ctx, campaign) {
   const { ui } = ctx;
@@ -11,6 +12,7 @@ export function storyLedgers(ctx, campaign) {
   let revision = 0;
 
   function entry(row, kind) {
+    if (kind === "weather" || kind === "climate") return weatherEntry(el, field, row, kind);
     if (auditFilters[kind]) return auditEntry(el, field, row, kind);
     if (["played", "notices", "sync_pins", "pins"].includes(kind)) {
       return el("li", { class: "g-card g-stack" }, el("strong", {}, row.id),
@@ -82,12 +84,14 @@ export function storyLedgers(ctx, campaign) {
     const filters = { plot: ["all", "open", "closed"], ideas: ["all", "active", "used", "dismissed"],
       continuity: ["all", "aliases", "links", "suppressions"], played: ["all", "played", "completed", "skipped"],
       notices: ["all", "event", "holiday", "unknown"], sync_pins: ["all", "held", "released"],
-      pins: ["all", "pin", "exclude"], ...auditFilters }[kind];
+      pins: ["all", "pin", "exclude"], weather: ["all", "manual", "extractor", "other"],
+      climate: ["all", "configured", "unset"], ...auditFilters }[kind];
     const chooser = el("select", { "aria-label": "Planning status" },
       filters.map(value => el("option", { value }, value === "open" ? "Open and advanced" : value)));
     chooser.value = status;
     const search = ui.field("Search planning history", { value: query });
     if (kind === "sync_pins") body.append(el("p", {}, "These holds paused world updates to the campaign. Device sync is unaffected."));
+    const weather = kind === "weather" ? weatherControls(ui, body, preview, result) : null;
     let scene, count;
     if (kind === "pins") {
       scene = ui.field("V1 scene ID", { value: preview.scene });
@@ -96,7 +100,8 @@ export function storyLedgers(ctx, campaign) {
         scene.node, count.node);
     }
     function filter() {
-      const params = {};
+      const params = weather ? weather() : {};
+      if (!params) return;
       if (scene && (scene.value || count.value)) {
         if (!scene.value.trim() || scene.value.length > 500 || !/^\d+$/.test(count.value) || !Number.isSafeInteger(Number(count.value))) {
           count.setError("Enter a scene ID of up to 500 characters and a whole post count of zero or more.");
@@ -121,7 +126,8 @@ export function storyLedgers(ctx, campaign) {
       button("Acknowledged notices", () => load("notices")), button("Context rules", () => load("pins")),
       button("World update holds", () => load("sync_pins"))),
     el("div", { class: "g-row" }, button("Record changes", () => load("changes")),
-      button("Field citations", () => load("provenance")), button("Scene-start sheets", () => load("sheet_baselines"))), body);
+      button("Field citations", () => load("provenance")), button("Scene-start sheets", () => load("sheet_baselines")),
+      button("Campaign climate", () => load("climate")), button("Weather overrides", () => load("weather"))), body);
   panel.addEventListener("toggle", () => {
     if (panel.open && !revision) ctx.act(() => load("plot"));
   });
