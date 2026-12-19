@@ -6,6 +6,8 @@ Use this alongside the [import contract](IMPORT_V1.md) and [milestone](roadmap/R
 
 ## Authorship and effective campaign state
 
+The app's Whole library review records source preservation independently of the runtime gaps in this table. See [Check what survived](IMPORT_V1.md#check-what-survived). `test_v1_source_editions` checks source headers, versions, PC edit history, cast and sync records, historical markers and custom climates against the original bytes with V1 disconnected on a paired device. The same suite checks protected fields, skipped owners, damaged editions and the browser download.
+
 | Input | Released reader and significant values | Owner and audience | V2 use and custody | Evidence or remaining work |
 |---|---|---|---|---|
 | `world.md`, `campaign.md` | worlds, campaigns, overlay. Identity, parent, headers, settings and body | World or campaign owner | Partial. Scoped records, ancestry and selected settings | test_import_v1_authored_scope. Check every inherited override and control assignment |
@@ -25,7 +27,7 @@ Use this alongside the [import contract](IMPORT_V1.md) and [milestone](roadmap/R
 | Input | Released reader and significant values | Owner and audience | V2 use and custody | Evidence or remaining work |
 |---|---|---|---|---|
 | Scene Markdown and scene-history members | scenes, scene_history. Order, speakers, presence, IDs and exclusions | Campaign, original audiences | Partial. Single chat history and exact original scene bytes. Missing versions hold play | test_recovered_scene_import, test_v1_file_coverage. Verify all historical editions |
-| `presentation.json` | vn/overrides. Revision, reset and asset selections | Scene owner | Partial. Stage projections | test_import_v1_stage_art. Verify every override and reset |
+| `presentation.json` | vn/overrides. Revision, reset and asset selections | Scene owner | Stage projections plus identified public checkpoint and presentation source editions | test_import_v1_stage_art, test_v1_source_editions. Verify every live override and reset |
 | `chronicle.json`, `timeline.md` | chronicle, search. Recaps, corrections and append-only lines | Director | Partial. Chronicle and timeline search | test_peersync_v1_chronicle. Recap in play open |
 | `journal.json`, `changes.json` | journal, changes, undo. Reversals and rolling earlier values | Director | Partial. Read journal and inspect latest before and after values per record with exact originals | test_v1_journal_transfer, test_peersync_v1_journal, test_v1_audit_history. Targets and undo open |
 | `provenance.json` | provenance. Field quotes, speaker, certainty, authority, band, scene and date | Director | Partial. Historical citations and original file | test_v1_audit_history. Verify current field links and retcon decisions |
@@ -45,13 +47,14 @@ Use this alongside the [import contract](IMPORT_V1.md) and [milestone](roadmap/R
 | `rolls.json`, `proposals.json` | rolls.read and replay, proposals.get, scene routes. Results and decisions | Director | Historical review, seeded result comparison, original download and response witnesses. Live resolution pending | test_v1_roll_history and test_v1_replay_release |
 | `membership_review_tokens.json` | group_proposals and pending_reviews. Review tokens | Director | Keep old approval tokens inactive | Verify historical review without authority reuse |
 | `attempts.json` | attempts.retained. Combined scene and send markers | Campaign owner | Exact historical lookup. Live transport and rollback reconciliation remain separate | test_v1_review_history. No send is repeated |
-| Prompt `index.json`, prompts and response-prompts | prompt_log, context. Captured inputs, primary and resume snapshots | Director | Partial. Response generation evidence | Audit frozen prompt history and redact device secrets before sync |
+| Prompt `index.json`, prompts and response-prompts | prompt_log, context. Captured inputs, primary and resume snapshots | Director | Frozen prompt index and associated private captures in Whole library, plus response generation evidence | test_v1_portable_supplement. Review withheld fields and broken associations |
 
 ## Preferences, art and mechanics
 
 | Input | Released reader and significant values | Owner and audience | V2 use and custody | Evidence or remaining work |
 |---|---|---|---|---|
-| `config.md`, sampler and response presets | config, inference, sampler_presets, response_presets. Scoped defaults, ceilings and controls | Library owner and selected scope | Partial. Native lengths and ordinary scene temperature. Device connection data stays local | test_v1_response_lengths, test_v1_scene_sampling. Check other controls, routes and mixed fields |
+| `config.md`, sampler and response presets | config, inference, sampler_presets, response_presets. Scoped defaults, ceilings and controls | Library owner and selected scope | Portable preferences in Whole library, native lengths and ordinary scene temperature. Device connection data stays local | test_v1_portable_supplement, test_v1_response_lengths, test_v1_scene_sampling. Further live controls remain open |
+| Calendar provider source | calendars/plugins. User calendar implementations | Library owner | Verified inert source, safe text download in Whole library | test_v1_portable_supplement. Native replacement requires separate review |
 | `prompt_layout.json`, `regex.json`, styles, author notes, default prompts and macros | styles, regex, context. Order, replacements, defaults and private directions | Author and selected audience | Partial. Selected instructions and rendering. Custom style guides can be copied. Automatic use pending | test_v1_reference_files. Test every enabled and disabled rule, macro and inherited layout |
 | `quick_replies.json` | quick_replies. Overrides, hides, action and text | World or campaign owner | Partial. Composer insert and send, edits and originals | test_v1_quick_reply_release. Director notes, rolls, tasks and openers open |
 | `pricing.json`, `chores.json` | pricing, chores. User rates and dismissals | Library owner | Rate lookup and dismissal history. Live estimates and dismissals pending | test_v1_reference_files checks precedence and ignored entries |
@@ -64,7 +67,7 @@ Use this alongside the [import contract](IMPORT_V1.md) and [milestone](roadmap/R
 | Input | Released reader and significant values | Owner and audience | V2 use and custody | Evidence or remaining work |
 |---|---|---|---|---|
 | `.grimoire.json`, provider connections, keys | paths, llm_connections. Machine paths and credentials | Device owner | Local only. Separate explicit provider setup | test_v1_provider_connections. Keep out of sync |
-| `activity.txt`, `revision.txt` | campaigns/paths. Activity and revision markers | Campaign owner | Rebuild V2 revision state. Audit whether display ordering requires original activity | Confirm visible sort semantics before excluding fields |
+| `activity.txt`, `revision.txt` | campaigns/paths. Activity and revision markers | Campaign owner | Preserve as inert campaign source editions. V2 owns ordering and revision state | test_v1_source_editions |
 | `map.json`, `maintenance.json`, `scene-identities.json`, `inference-migration.json` | image_migration, maintenance_reports, migrations, inference/migrate. V1 operation bookkeeping | Device owner | Local. Never resume a V1 migration in V2 | Check that completed decisions and identities survive in the source records |
 | `actor.zip`, `expressions.zip` | routes/expressions. Generated export archives | Export recipient | Outside library. Transfer contributing assets | Verify expression library members separately |
 | .git, logs, usage, caches, backups and staging | paths, backups, cache_sync. Repository history, diagnostics, metering and copies | Device owner | Excluded. Rebuild derived indexes from canonical inputs | Verify excluded paths and no credentials in paired fixtures |

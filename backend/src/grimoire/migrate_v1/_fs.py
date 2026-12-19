@@ -376,7 +376,9 @@ class Snapshot:
         from ._sampling import DIRECTORY
 
         actual = parts[-1]
-        reference = (len(parts) == 1 and actual.lower() in ("pricing.json", "chores.json", "styles")
+        reference = (len(parts) == 1 and actual.lower() in ("pricing.json", "chores.json", "styles", "config.md")
+                     or len(parts) == 3 and parts[0] == "campaigns" and actual.lower() == "prompts"
+                     or len(parts) == 4 and parts[0] == "campaigns" and parts[2].lower() == "prompts"
                      or len(parts) == 3 and parts[0] == "worlds" and actual.lower() in ("tags.md", "calendar.json"))
         style = len(parts) == 2 and parts[0].lower() == "styles" and actual.lower().endswith(".md")
         flat = len(parts) == 4 and parts[0] in ("worlds", "campaigns") and parts[2] in _layout.FLAT_KINDS

@@ -74,7 +74,7 @@ def standalone_members(manifest):
 class Scope:
     def __init__(self, manifest, raw, receipts):
         fields = {"worlds", "campaigns", "standalone", "packs", "whole_library", "parent_policy", "overrides",
-                  "replay_bindings"}
+                  "replay_bindings", "preserve_sources"}
         if not isinstance(raw, Mapping) or set(raw) - fields:
             raise ImportRefused("Choose a world, a campaign or the whole library.", "invalid_selection")
         self.archive = manifest["archive_id"]
@@ -85,6 +85,9 @@ class Scope:
         self.worlds, self.campaigns = _picks(raw, "worlds", worlds), _picks(raw, "campaigns", campaigns)
         self.standalone = _picks(raw, "standalone", standalone_members(manifest))
         self.whole = raw.get("whole_library", False)
+        self.preserve_sources = raw.get("preserve_sources", False)
+        if type(self.preserve_sources) is not bool or self.preserve_sources and self.whole is not True:
+            raise ImportRefused("Source editions require Whole library.", "invalid_selection")
         self.policy = raw.get("parent_policy", "required")
         if (type(self.whole) is not bool or self.policy not in ("required", "whole")
                 or self.whole and (self.worlds or self.campaigns or self.standalone or self.packs)):
@@ -505,6 +508,7 @@ class Scope:
     def describe(self):
         return {"worlds": sorted(self.worlds), "campaigns": sorted(self.campaigns), "packs": sorted(self.packs),
                 "whole_library": self.whole,
+                **({"preserve_sources": True} if self.preserve_sources else {}),
                 **({"standalone": sorted(self.standalone)} if self.standalone else {}),
                 **({"replay_bindings": list(self.selection.replay_bindings)} if self.selection.replay_bindings else {}),
                 "parent_policy": self.policy, "dependencies": self.dependencies, "full_worlds": sorted(self.full_worlds)}
@@ -541,7 +545,7 @@ class Scope:
     def projection(self, manifest):
         """Keep exactly the fields the mapper consumes. Witnesses can withhold a candidate but never become one."""
         if self.whole:
-            return {**manifest, "artwork_whole_library": True}
+            return {**manifest, "artwork_whole_library": True, "preserve_sources": self.preserve_sources}
         m = dict(manifest)
         m["artwork_full_worlds"] = self.full_worlds
         owned = self.members.contains

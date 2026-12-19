@@ -1577,7 +1577,7 @@ class ImportPlan:
         reviewed_files = review_files(manifest, self.selection, self._review["mapping"],
                                       self._review["not_imported"], prior_files, self.reviewed_scope,
                                       unresolved=self.unresolved, response_lengths=self.response_length_coverage,
-                                      losses=self._review["losses"])
+                                      losses=self._review["losses"], local_files=self.desired.local_files)
         if reviewed_files:
             self._review["file_coverage"] = reviewed_files
         coverage_changed |= reviewed_files != prior_files
@@ -2024,6 +2024,9 @@ def plan_verified(store, manifest, read, chosen, *, handle, owner, clock=None, r
     desired = mapper.out
     from ._instruction_closure import extend
     extend(desired, manifest, read, *(instruction_origin or (None, None)))
+    if manifest.get("preserve_sources"):
+        from .source_editions import check_instructions
+        check_instructions(mapper)
     at = (clock or _now)()
     archive = manifest["archive_id"]
     with store.read_pass(), _no_unstorable():

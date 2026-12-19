@@ -12,11 +12,13 @@ from grimoire.store.layout import address_parts, manifest_parts
 
 
 def plan_packs(plan, manifest, read):
+    from .source_editions import declined, declined_paths, native_safe
     if not (plan.selection.packs or manifest.get("mechanics_sheets") or
             any(c.get("meta", {}).get("module") for c in manifest["campaigns"]) or
             any(w.get("module") for w in manifest["worlds"])):
         return
     archive = plan.archive_id
+    skipped = declined_paths(plan.selection, archive) if manifest.get("preserve_sources") else set()
     source = f"import:{archive}:mechanics"
     path = "/".join(manifest_parts(source))
     legacy = f"v1:{archive}:modules"
@@ -45,6 +47,12 @@ def plan_packs(plan, manifest, read):
         key = pack_ref(archive, pack["id"], source_kind)
         head_key = f"{key.kind}/{key.entity_id}"
         claimed = prior.get(origin)
+        if manifest.get("preserve_sources"):
+            inputs = [*pack.get("climates", ()), *(pack["members"] if source_kind == "user" else ())]
+            if (any(declined(row["path"], skipped) for row in inputs)
+                    or any(not native_safe(row["path"], read(row["path"])) for row in inputs)):
+                plan._unresolve(origin, "native_original_withheld")
+                continue
         candidates = _prepare(plan, origin, make_records(key, pack, read, plan.owner))
         if not candidates:
             continue
@@ -223,7 +231,16 @@ def _plan_scope_records(plan, manifest, read, heads):
         origin = f"v1:{archive}:{path}"
         if origin in plan.selection.skip:
             continue
+        if manifest.get("preserve_sources"):
+            from .source_editions import declined, declined_paths
+            if declined(path, declined_paths(plan.selection, archive)):
+                continue
         raw = read(path)
+        if manifest.get("preserve_sources"):
+            from .source_editions import native_safe
+            if not native_safe(path, raw):
+                plan._unresolve(origin, "native_original_withheld")
+                continue
         if len(raw) != row["size"] or _digest(raw) != row["sha256"]:
             raise ValueError("sheet differs from its reviewed bytes")
         base = sheet_ref(archive, scope, row["kind"], row["holder"], module)

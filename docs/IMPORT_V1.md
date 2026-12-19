@@ -1,5 +1,15 @@
 # Reviewed V0.2.1 import apply
 
+## Check what survived
+
+Refresh the inventory, choose **Whole library**, then select **Preview import**. The app includes source editions in this selection. Catalog clients request the same review with `{"whole_library": true, "preserve_sources": true}`. Older selections retain their original scope. An earlier import can be reviewed again with the same archive name to add missing editions. The review still respects earlier skips.
+
+**Source preservation** counts the planned originals, portable versions, exclusions and files without preservation evidence independently of play features. Each inventoried regular file gets a row. Excluded subtrees such as device credentials, logs, backups and Git history are outside that inventory. Review unverified filenames, reported limitations and unresolved items before approving. An unverified file can be unknown to V1 or lack a checkable V2 copy. A portable version can omit local settings, credentials or unrecognized fields. Keep V1 for anything withheld or unverified.
+
+After approval, open **File coverage** in the import report. Loading each page verifies the saved evidence again. The summary describes the plan at approval time. The Director can open **Imported library and world files** and filter by filename to inspect read-only source editions, download original bytes where available or retrieve portable JSON. Projected text files use a JSON object with a `text` field. Art, transcripts, restricted evidence and other existing originals retain their own readers and protections.
+
+Whole library adds source editions alongside conversions for authored headers and versions, PC edit history, content, copy and sync ledgers, presentation and valid public checkpoints for identified scenes, art metadata, custom climates, rules and settings. Historical activity and revision markers are inert. They cannot change V2 ordering or sync revisions. The source files do not grant knowledge, select active settings or overwrite play history. A new edition can coexist with an earlier one. Approved private material syncs to paired devices. Review private text and custom source for embedded secrets before approval. Field filters cannot detect every secret in prose.
+
 **Whole library** selects the available source scopes. Keep the source backup. The [reader matrix](V1_TRANSFER.md) lists known gaps. **Partial transfer** appears in preview and on reopening a receipt when the run records omissions, pending source uses, review findings, conflicts, unreadable report sections, or when file evidence across the archive has pending operations. Counts are computed before truncating lists. One file can generate several findings. A pending operation can coexist with other working uses of that file. For example, retaining a roll as evidence for a response leaves campaign roll handling pending.
 
 File coverage includes previously reviewed owners. The pending file count describes recorded operations at review time. Loading a saved page checks supported operations against the current destination. An unchanged preview uses the matching saved run and refuses a newer run until refreshed. Earlier reports can lack coverage for newly identified gaps. Refresh the inventory and preview again to review them. If some earlier file evidence is unreadable, readable rows remain available and a whole-library review is required to rebuild coverage safely. A digest beside a pending action does not establish that the source bytes were retained. Absence of a warning cannot certify a complete transfer.
@@ -37,6 +47,16 @@ plan.apply(approvals)  # one store transaction, re-checked under the store lock
 2. **Map** (`_map.py`, pure). Builds the desired V2 state from the manifest rows and the verified bytes.
 3. **Plan** (`_plan.py`). Classifies every target against the library and the receipts, allocates nothing that is taken, and stages one `ImageBatch` holding every record, image, placement, blob and the new receipt.
 4. **Apply.** Re-reads the receipts and, under the store lock, re-checks new campaigns, new actor ids and every existing record the plan builds on (each present or kept target must still have the etag it was planned against, and each campaign it extends must still exist): `StaleWrite` if anything moved. Then it commits the batch. An untrusted handle needs a covering grant and one approval per previewed path, exactly as for any 010 write.
+
+### Recover private preferences, calendar source and prompt history
+
+Choose **Whole library** and review the files before approval. The saved import report's **Imported library and world files** panel lists the verified editions. Filter by relative filename, then inspect the data or download a copy. These editions sync to paired devices and require the owner's Director view. They remain private history. They never become instructions for a new turn.
+
+- **config.md** exports the recognized portable settings as JSON, including labels, system prompt, style, sampling choices and response controls. V2 leaves connection references, setup flags, backup settings and device logging local. It keeps the digest of the mixed file and never publishes its raw bytes. Unknown fields and malformed or duplicate declarations require review.
+- **calendars/*.py** retains verified user provider source as inert bytes. Original downloads end in `.py.txt`. V2 never imports or runs these modules. Review the source and free text for sensitive material before you sync. Checks for common credential declarations cannot recognize every secret written into prose or code.
+- **campaigns/<campaign>/prompts/** preserves the inspector index, per-turn sections and saved decision and investigation captures. Each portable capture records the scene or campaign association and index digest from the same review. The full original is available only where it passed the transfer checks. Ambiguous IDs, unlisted payloads, missing files and unsupported fields stay visible for review. These records are separate from response snapshots. A partial selection cannot newly authorize private prompt history.
+
+Repeat a reviewed whole-library import to add these editions to an earlier transfer. Keep the V1 backup for unresolved material. Downloading a prior edition leaves current V2 settings, clocks and play unchanged.
 
 ## Authored world and campaign records
 

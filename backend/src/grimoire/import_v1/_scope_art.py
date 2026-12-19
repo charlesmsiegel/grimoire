@@ -258,23 +258,25 @@ def global_originals(mapper):
     scope = "import:" + mapper.archive
     images = mapper.m["images"]
     for row in (*images["objects"], *images["blobs"]):
-        path = row["path"]
-        entry = mapper.entries.get(path)
-        if not entry or not entry.get("sha256"):
-            continue
-        def capture():
-            legacy = mapper.legacy(path)
-            try:
-                data = mapper.out.art_capture.file(path, mapper.read)
-            except ValueError:
-                mapper.unresolved(legacy, "art_original_unavailable", "size_limit")
-                return
-            digest = data.sha256
-            if entry["sha256"] != digest or entry["size"] != data.size:
-                mapper.unresolved(legacy, "art_original_unavailable", "digest_mismatch")
-                return
-            mapper.out.originals[scope, path] = Original(mapper.archive, scope, path, digest, data, None)
-        mapper.guarded(capture)
+        entry = mapper.entries.get(row["path"])
+        if entry and entry.get("sha256"):
+            mapper.guarded(archive_original, mapper, entry, scope)
+
+
+def archive_original(mapper, entry, scope):
+    path = entry["path"]
+    legacy = mapper.legacy(path)
+    try:
+        data = mapper.out.art_capture.file(path, mapper.read)
+    except ValueError:
+        mapper.unresolved(legacy, "art_original_unavailable", "size_limit")
+        return
+    digest = data.sha256
+    if entry["sha256"] != digest or entry["size"] != data.size:
+        mapper.unresolved(legacy, "art_original_unavailable", "digest_mismatch")
+        return
+    mapper.out.originals[scope, path] = Original(mapper.archive, scope, path, digest, data, None)
+
 
 def bundle_art_originals(mapper):
     """Retain reviewed world bundle art and inactive artwork as owner-only originals."""

@@ -813,10 +813,11 @@ class ReviewApi:
         model = _field(args, "model", str, required=False)
         offset = _field(args, "offset", int, required=False, default=0)
         original = _field(args, "original", bool, required=False, default=False)
+        portable = _field(args, "portable", bool, required=False, default=False)
         if len(query) > 500 or len(model or "") > 500 or offset < 0 or run < 1:
             raise ReviewRefused("invalid_field", "Choose a saved report, search and page.")
         try:
-            return browse(self.store, archive, self.owner, run, edition, query, offset, original, model)
+            return browse(self.store, archive, self.owner, run, edition, query, offset, original, model, portable)
         except (V1Refused, OSError, KeyError, TypeError, ValueError, StoreError, RecursionError) as error:
             raise ReviewRefused("reference_unavailable", "Reopen the saved report and check the selected file.") from error
 
@@ -1039,11 +1040,17 @@ def _transfer_view(report: Mapping) -> dict:
                if any(row.get(key) for key in ("pending", "pending_consumers", "limitations", "rule_issues"))]
     pending_files = sum(any(use["status"] == "pending" for use in row["uses"])
                         for row in report.get("file_coverage", {}).values())
+    custody = {path: row["preservation"] for path, row in report.get("file_coverage", {}).items()
+               if "preservation" in row}
+    counts = {state: sum(value == state for value in custody.values())
+              for state in ("original", "projected", "excluded", "unverified")}
+    gaps = [path for path, state in custody.items() if state == "unverified"]
     omissions = sum(len(report.get(key, ())) for key in
                     ("losses", "not_imported", "skipped", "unresolved", "manifest_unresolved"))
     return {"partial": bool(omissions or pending_files or exceptions or findings or flags or pending or
                             report.get("unreadable")),
             "omissions": omissions, "pending_files": pending_files,
+            **({"preservation": counts, "unverified_files": bounded(gaps, MAX_ROWS)} if custody else {}),
             "exceptions": bounded(exceptions, MAX_ROWS), "pending_sources": bounded(pending, MAX_ROWS),
             "findings": bounded(findings, MAX_ROWS), "flags": bounded(flags, MAX_ROWS)}
 

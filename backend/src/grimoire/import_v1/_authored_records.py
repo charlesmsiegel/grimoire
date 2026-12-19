@@ -96,6 +96,8 @@ def _map_record(mapper, row, source, campaign):
     if _sha(raw) != expected:
         mapper.unresolved(legacy, "record_digest_mismatch")
         return
+    if not mapper.allow_original(path, raw):
+        return
     text = original.replace("\r\n", "\n").replace("\r", "\n")
     meta, body = parse_frontmatter(text)
     if text.startswith("---\n") and body == text:

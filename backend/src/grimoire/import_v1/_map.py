@@ -227,6 +227,7 @@ class Desired:
     placings: list[Placing] = field(default_factory=list)
     unresolved: list[dict] = field(default_factory=list)
     instruction_files: list[tuple] = field(default_factory=list)
+    local_files: set[str] = field(default_factory=set)
     prompt_layout: dict = field(default_factory=dict)
     not_imported: list[dict] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
@@ -281,6 +282,8 @@ class _Mapper:
         self.m = manifest
         self.archive = manifest["archive_id"]
         self.sel = selection
+        from .source_editions import declined_paths
+        self.declined_paths = declined_paths(selection, self.archive) if manifest.get("preserve_sources") else set()
         self.read = read
         self.owner = owner
         self.out = Desired()
@@ -323,6 +326,15 @@ class _Mapper:
             if re.fullmatch(r"campaigns/[^/]+/tracker/[0-9a-f]{32}/[pr]-[0-9a-f-]+\.json", path):
                 self.stage_tracker_folders.add(path.rpartition("/")[0])
 
+    def allow_original(self, path, raw):
+        """Native records containing the entire source must respect projection decisions."""
+        from .source_editions import native_safe
+
+        if self.m.get("preserve_sources") and (self.skipped(self.legacy(path)) or not native_safe(path, raw)):
+            self.unresolved(self.legacy(path), "native_original_withheld")
+            return False
+        return True
+
     def legacy(self, path: str) -> str:
         try:
             return str(LegacyId(self.archive, path))
@@ -352,7 +364,9 @@ class _Mapper:
         self.out.unresolved.append(row)
 
     def skipped(self, legacy_id: str) -> bool:
-        if legacy_id in self.sel.skip:
+        from .source_editions import declined
+        if legacy_id in self.sel.skip or (self.declined_paths and
+                declined(legacy_id.removeprefix(f"v1:{self.archive}:"), self.declined_paths)):
             if legacy_id not in self.out.skipped:
                 self.out.skipped.append(legacy_id)
             return True
@@ -515,6 +529,8 @@ class _Mapper:
         # V1 hashes the newline-normalized text (a card saved on Windows has CRLF); the bytes name the revision
         if _sha(data) != digest or _sha(text.replace("\r\n", "\n").replace("\r", "\n")) != version.get("v1_hash"):
             self.unresolved(legacy, "unhashed_portrayal")
+            return None
+        if not self.allow_original(version["path"], data):
             return None
         ref = identity.at(revision_of(digest))
         if not storable(ref):  # e.g. a character called con: map it to another id, or skip it
@@ -765,6 +781,8 @@ class _Mapper:
         digest = _sha(data)
         if digest != self.entries.get(path, {}).get("sha256") or (
                 _sha(text.replace("\r\n", "\n").replace("\r", "\n")) != version.get("v1_hash")):
+            return None
+        if not self.allow_original(path, data):
             return None
         return {"legacy_id": self.legacy(path), "sha256": digest, "text": text}, path
 

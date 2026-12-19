@@ -32,6 +32,7 @@ export function referenceFiles(ctx, receipt) {
         day.day != null ? " · Day " + day.day : " · Weekday " + day.weekday + " · Occurrence " + day.nth)));
   }
   function render(family, row) {
+    if (Object.hasOwn(row, "text")) return el("pre", {}, row.text);
     if (family === "model_rates") return rates(row);
     if (family === "world_tags") return text(el("strong", {}, row.id), " · ", row.label);
     if (family === "chore_dismissals") return text("Dismissed · ", row.id);
@@ -60,9 +61,16 @@ export function referenceFiles(ctx, receipt) {
     const lookup = el("div", { role: "status" });
     const download = button("Download original", async () => {
       const result = await call({ edition, original: true });
-      if (download.isConnected) el("a", { download: path.split("/").pop(),
+      const suffix = family === "calendar_source" ? ".txt" : "";
+      if (download.isConnected) el("a", { download: path.split("/").pop() + suffix,
         href: "data:application/octet-stream;base64," + result.original }).click();
     });
+    const portable = button("Download portable JSON", async () => {
+      const result = await call({ edition, portable: true });
+      if (portable.isConnected) el("a", { download: path.split("/").pop() + ".portable.json",
+        href: "data:application/json;base64," + result.portable }).click();
+    });
+    portable.hidden = true;
     download.hidden = true;
     async function load(offset, query) {
       const current = ++request;
@@ -70,6 +78,7 @@ export function referenceFiles(ctx, receipt) {
       const result = await call({ edition, offset, query });
       if (current !== request || !results.isConnected) return;
       download.hidden = !result.has_original;
+      portable.hidden = !result.has_portable;
       results.replaceChildren(result.partial ? text("Some data was withheld or needs review.") : "",
         ...result.rows.map(row => render(family, row)), pages(result.total, offset, n => load(n, query)));
     }
@@ -87,7 +96,7 @@ export function referenceFiles(ctx, receipt) {
     detail.replaceChildren(el("h4", {}, sourcePathLabel(path)), text(item.scope), text(item.sha256),
       controls, results);
     await load(0, "");
-    controls.append(download, search.node, button("Search file", () => load(0, search.value)),
+    controls.append(download, portable, search.node, button("Search file", () => load(0, search.value)),
       ...(family === "model_rates" ? [model.node, check, lookup] : []));
   }
   async function list(offset, query) {
