@@ -11,15 +11,16 @@ from grimoire.store.layout import address_parts
 
 from ._receipts import reviewed_head
 from .chronicle_view import _scope, held
-from . import audit_history, campaign_marks, continuity, roll_history, weather_history
+from . import audit_history, campaign_marks, continuity, review_history, roll_history, weather_history
 
 FILES = {**STORY_FILES, **ROLL_FILES}
 FILTERS = {"plot": ("open", "closed"), "ideas": ("used", "active", "dismissed"), **roll_history.FILTERS,
            "continuity": continuity.SECTIONS, **campaign_marks.FILTERS, **audit_history.FILTERS,
-           **weather_history.FILTERS}
+           **weather_history.FILTERS, **review_history.FILTERS}
 KINDS = {kind: "scene_ideas.json" if kind == "ideas" else kind + ".json" for kind in FILTERS}
 KIND_BY_FAMILY = {FILES[name]: kind for kind, name in KINDS.items()}
-LIVE = {**roll_history.LIVE, "plot_threads": "advance_plot_threads", "scene_ideas": "use_and_edit_scene_ideas",
+LIVE = {**roll_history.LIVE, **review_history.LIVE,
+        "plot_threads": "advance_plot_threads", "scene_ideas": "use_and_edit_scene_ideas",
         "continuity_decisions": "apply_live_continuity_decisions",
         campaign_marks.PROGRESS: "apply_greeting_availability",
         campaign_marks.NOTICES: "apply_notice_acknowledgements",
@@ -95,8 +96,10 @@ def _thread(key, record):
             "latest_beat": _text(last, "text") if isinstance(last, dict) else ""}, bad
 
 
-def decode(family, data):
+def decode(family, data, *, portable=False):
     try:
+        if family in review_history.LIVE:
+            return review_history.decode(family, data, portable)
         if family in roll_history.LIVE:
             return roll_history.project(family, roll_history.parse(data))
         marks = family in campaign_marks.FAMILIES
@@ -132,10 +135,11 @@ def decode(family, data):
 
 
 def describe(row, data):
-    row["consumers"] = ["chronicle.imported_story_original"]
+    portable = bool(row.get("parent_sha256"))
+    row["consumers"] = ["chronicle.imported_story_portable" if portable else "chronicle.imported_story_original"]
     row["pending_consumers"] = [LIVE[row["family"]]]
     try:
-        _, issues = decode(row["family"], data)
+        _, issues = decode(row["family"], data, portable=portable)
     except ValueError:
         row["pending"] = "unreadable_story_ledger"
         return False
@@ -150,6 +154,8 @@ def describe(row, data):
             field = "weather_review"
         if row["family"] in roll_history.LIVE:
             field = "roll_history_review"
+        if row["family"] in review_history.LIVE:
+            field = "review_history_issues"
         row["limitations"] = {field: issues}
     return not issues
 
@@ -171,10 +177,17 @@ def _editions(store, owner, scope, kind, archive=None):
             continue
         if row["family"] in roll_history.LIVE and not roll_history.whole(row):
             continue
-        source = SourceFile(archive, str(scope), row["path"], row["family"], row["sha256"], row["size"])
+        parent = row.get("parent_sha256")
+        source = SourceFile(archive, str(scope), row["path"], row["family"], row["sha256"], row["size"],
+                            parent, row.get("members", ()))
+        if parent and (source.family not in review_history.LIVE or source.members != review_history.MEMBERS
+                       or row.get("custody") != "selected_members"):
+            raise OriginalUnavailable("Unverified portable history")
         if (source.path.rpartition("/")[0] != f"campaigns/{campaign}"
                 or source.path.rpartition("/")[2].casefold() != KINDS[kind]
-                or row["ref"] != str(source.pin) or row.get("status") != "verified_original"):
+                or not parent and (source.members or row.get("custody") or source.family == review_history.CANDIDATES)
+                or row["ref"] != str(source.pin)
+                or row.get("status") != ("selected_members" if parent else "verified_original")):
             raise OriginalUnavailable("Unverified planning edition")
         sources[row["ref"]] = source
     if kind in roll_history.FILTERS:
@@ -209,10 +222,11 @@ def _matches(value, needle):
     return isinstance(value, str) and needle in value.casefold()
 
 
-def view(store, owner, scope, kind, edition, query, status, offset, *, scene=None, posts=None, weather=None):
+def view(store, owner, scope, kind, edition, query, status, offset, *, scene=None, posts=None, weather=None, send=None):
     with store.read_pass():
         sources, written = _editions(store, owner, scope, kind)
-        editions = [{"edition": ref, "path": source.path, "sha256": source.sha256}
+        editions = [{"edition": ref, "path": source.path, "sha256": source.parent_sha256 or source.sha256,
+                     **({"portable_sha256": source.sha256} if source.parent_sha256 else {})}
                     for ref, source in sources.items()]
         if edition is None:
             if len(editions) != 1:
@@ -222,11 +236,13 @@ def view(store, owner, scope, kind, edition, query, status, offset, *, scene=Non
         data = read_approved(store, owner, source, written)
     result = {"editions": editions, "selected": edition}
     try:
-        rows, issues = decode(source.family, data)
+        rows, issues = decode(source.family, data, portable=bool(source.parent_sha256))
     except ValueError:
         return {**result, "unreadable": True}
     if kind == "pins" and scene is not None:
         campaign_marks.preview(rows, scene, posts)
+    if kind == "attempts" and send:
+        result["recorded"] = any(row["id"] == ":".join(send) for row in rows)
     if kind == "weather":
         if weather is not None:
             result["weather"] = weather_history.preview(rows, *weather)

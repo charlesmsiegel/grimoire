@@ -56,6 +56,8 @@ CAMPAIGN_FACTS = "campaign_facts"
 CAMPAIGN_EVENTS = "scheduled_campaign_events"
 ROLL_FILES = {"rolls.json": "roll_witness", "proposals.json": "proposal_witness"}
 STORY_FILES = {"plot.json": "plot_threads", "scene_ideas.json": "scene_ideas",
+               "commits.json": "chronicle_saves", "attempts.json": "retained_sends",
+               "continuity_candidates.json": "continuity_suggestions",
                "climate.json": "campaign_climate", "weather.json": "weather_history",
                "changes.json": "record_changes", "provenance.json": "field_citations",
                "sheet_baselines.json": "sheet_baselines",
@@ -64,8 +66,7 @@ STORY_FILES = {"plot.json": "plot_threads", "scene_ideas.json": "scene_ideas",
 #: Campaign-local state hashed for separate import review (V1 overlay docstring).
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
     *ROLL_FILES, *STORY_FILES,
-    "responses.json", "continuity_candidates.json",
-    "commits.json", "attempts.json",
+    "responses.json",
     "authors_notes.json", "membership_review_tokens.json", "revision.txt",
     "activity.txt", "plotmap.json"})
 CAMPAIGN_UNSUPPORTED_DIRS = frozenset({"response-prompts", "tracker", "rewrites", "prompts",

@@ -661,7 +661,7 @@ def _imported_journal_originals(ctx, args):
         raise ApiRefused("journal_originals_unavailable", "The journal's exact source approvals are unavailable.") from error
 
 
-def _story(ctx, args, *, original=False):
+def _story(ctx, args, *, original=False, portable=False):
     import base64
     from grimoire.import_v1.story_ledgers import FILTERS, verified, view
     from grimoire.import_v1.weather_history import BLOCKS
@@ -672,6 +672,12 @@ def _story(ctx, args, *, original=False):
     kind, edition = args.get("kind"), args.get("edition")
     status, query, offset = args.get("status", "all"), args.get("query", ""), args.get("offset", 0)
     scene, posts = args.get("scene"), args.get("posts")
+    send = None
+    if "identity" in args or "attempt" in args:
+        send = args.get("identity"), args.get("attempt")
+        if (kind != "attempts" or original or portable
+                or not all(isinstance(v, str) and v and len(v) <= 500 for v in send)):
+            raise ApiRefused("invalid_field", "Enter a scene identity and attempt ID.")
     weather = None
     if any(k in args for k in ("day", "block", "location")):
         day, block, location = args.get("day"), args.get("block"), args.get("location", "")
@@ -688,11 +694,14 @@ def _story(ctx, args, *, original=False):
             or edition is not None and not isinstance(edition, str)):
         raise ApiRefused("invalid_field", "Choose a planning ledger, edition and page.")
     try:
-        if original:
+        if original or portable:
             source, raw = verified(ctx.store, ctx.owner, scope, kind, edition)
-            return {"path": source.path, "original": base64.b64encode(raw).decode("ascii")}
+            if bool(source.parent_sha256) != portable:
+                raise ApiRefused("story_unavailable", "Choose an available type of download.")
+            path = source.path + ".portable.json" if portable else source.path
+            return {"path": path, "original": base64.b64encode(raw).decode("ascii")}
         return view(ctx.store, ctx.owner, scope, kind, edition, query, status, offset,
-                    scene=scene, posts=posts, weather=weather)
+                    scene=scene, posts=posts, weather=weather, send=send)
     except (KeyError, ValueError, TypeError, StoreError, OSError) as error:
         raise ApiRefused("story_unavailable", "The reviewed planning edition is unavailable.") from error
 
@@ -704,6 +713,7 @@ ADAPTER = Adapter("chronicle", owner="115",
                        "memory": _memory, "remember": _remember, "coverage": _coverage,
                        "imported_history": _imported_history, "correct_imported_recap": _correct_imported_recap,
                        "imported_story": _story, "imported_story_original": lambda ctx, args: _story(ctx, args, original=True),
+                       "imported_story_portable": lambda ctx, args: _story(ctx, args, portable=True),
                        "imported_original": _imported_chronicle_original,
                        "campaign_dossiers": _campaign_dossiers, "campaign_dossier": _campaign_dossier,
                        "save_campaign_dossier": _save_campaign_dossier,

@@ -12,6 +12,21 @@ export function storyLedgers(ctx, campaign) {
   let revision = 0;
 
   function entry(row, kind) {
+    if (kind === "attempts") return el("li", { class: "g-card" }, el("strong", {}, row.id),
+      row.when ? field("Recorded", row.when) : el("p", {}, "Timestamp unavailable"));
+    if (kind === "commits") {
+      const label = { completed: "Completed save", unfinished: "Unfinished save",
+        unverified: "Unverified record", epoch: "Scene epoch" };
+      return el("li", { class: "g-card g-stack" }, el("strong", {}, label[row.status]), el("span", {}, row.id),
+        field("Scene", row.scene), field("Recorded", row.when), field("Epoch", row.epoch),
+        row.detail ? el("details", {}, el("summary", {}, "Saved progress and result"), el("pre", {}, row.detail)) : null);
+    }
+    if (kind === "continuity_candidates") return el("li", { class: "g-card g-stack" },
+      el("strong", {}, row.kind.replaceAll("_", " ")), el("span", {}, row.id),
+      field("References", row.refs.join(" · ")), field("Historical status", row.status),
+      row.model_only ? el("span", {}, "Model-only nomination") : null,
+      row.settled ? el("span", {}, "Model declined") : null, row.reason ? el("p", {}, row.reason) : null,
+      el("details", {}, el("summary", {}, "Evidence and proposal"), el("pre", {}, row.detail)));
     if (kind === "rolls" || kind === "proposals") {
       const roll = kind === "rolls";
       const replay = { match: "Replay matched", mismatch: "Replay differs", unavailable: "Replay unavailable" };
@@ -83,16 +98,39 @@ export function storyLedgers(ctx, campaign) {
     if (!result.selected) return;
     const selected = result.selected;
     const source = result.editions.find(file => file.edition === selected);
+    const portable = !!source.portable_sha256;
     body.append(el("p", {}, "Viewing " + source.sha256.slice(0, 12)),
-      button("Download " + name, async () => {
-        const data = await ctx.api("chronicle.imported_story_original", { ...args, kind, edition: selected });
-        if (current()) el("a", { download: name, href: "data:application/octet-stream;base64," + data.original }).click();
+      button(portable ? "Download portable history" : "Download " + name, async () => {
+        const op = portable ? "chronicle.imported_story_portable" : "chronicle.imported_story_original";
+        const data = await ctx.api(op, { ...args, kind, edition: selected });
+        if (current()) el("a", { download: portable ? kind + ".portable.json" : name,
+          href: "data:application/octet-stream;base64," + data.original }).click();
       }));
+    if (portable) body.append(el("p", {}, "This copy contains portable evidence only. The original stays in V1."));
     if (result.unreadable) {
       body.append(el("p", { role: "alert" }, "Only the original is available. The document could not be read."));
       return;
     }
     if (kind === "continuity") body.append(el("p", {}, "These recorded decisions have no effect on live records. Their targets may no longer exist."));
+    if (kind === "continuity_candidates") body.append(el("p", {}, "Archived suggestions may be stale. Current eligibility has not been checked."));
+    if (kind === "commits") body.append(el("p", {}, "Historical saves only. An unfinished step may already have taken effect. Nothing will be retried."));
+    if (kind === "attempts") {
+      const identity = ui.field("Scene identity");
+      const attempt = ui.field("Attempt ID");
+      const message = el("p", { role: "status" });
+      const clear = () => { message.textContent = ""; };
+      identity.input.addEventListener("input", clear);
+      attempt.input.addEventListener("input", clear);
+      body.append(el("p", {}, "Check both original identifiers across this edition. Missing markers cannot establish a failed delivery or rollback."),
+        identity.node, attempt.node, button("Check retained send", async () => {
+          clear();
+          const params = { ...args, kind, edition: selected, identity: identity.value, attempt: attempt.value };
+          const page = await ctx.api("chronicle.imported_story", params);
+          if (current() && identity.value === params.identity && attempt.value === params.attempt) {
+            message.textContent = page.recorded ? "Recorded at export" : "Unknown at export";
+          }
+        }), message);
+    }
     if (kind === "rolls") body.append(el("p", {}, "Newest first. Replay checks the saved seed and notation against the recorded result. It leaves the campaign unchanged."));
     if (kind === "proposals") body.append(el("p", {}, "Historical decisions only. Scene and roll IDs refer to V1. Opening a pending proposal leaves it inactive."));
     if (auditFilters[kind]) body.append(el("p", {}, "These values belong to the reviewed edition. Current records, sheet defaults and undo eligibility are unverified."));
@@ -105,6 +143,8 @@ export function storyLedgers(ctx, campaign) {
       pins: ["all", "pin", "exclude"], weather: ["all", "manual", "extractor", "other"],
       climate: ["all", "configured", "unset"], rolls: ["all", "match", "mismatch", "unavailable"],
       proposals: ["all", "pending", "resolving", "resolved", "declined", "narrated", "superseded", "unavailable"],
+      commits: ["all", "completed", "unfinished", "epoch", "unverified"], attempts: ["all", "recorded", "unverified"],
+      continuity_candidates: ["all", "dismissed", "settled", "recorded"],
       ...auditFilters }[kind];
     const chooser = el("select", { "aria-label": "Planning status" },
       filters.map(value => el("option", { value }, value === "open" ? "Open and advanced" : value)));
@@ -148,7 +188,9 @@ export function storyLedgers(ctx, campaign) {
     el("div", { class: "g-row" }, button("Record changes", () => load("changes")),
       button("Field citations", () => load("provenance")), button("Scene-start sheets", () => load("sheet_baselines")),
       button("Campaign climate", () => load("climate")), button("Weather overrides", () => load("weather")),
-      button("Roll history", () => load("rolls")), button("Roll proposals", () => load("proposals"))), body);
+      button("Roll history", () => load("rolls")), button("Roll proposals", () => load("proposals"))),
+    el("div", { class: "g-row" }, button("Continuity suggestions", () => load("continuity_candidates")),
+      button("Chronicle saves", () => load("commits")), button("Retained sends", () => load("attempts"))), body);
   panel.addEventListener("toggle", () => {
     if (panel.open && !revision) ctx.act(() => load("plot"));
   });

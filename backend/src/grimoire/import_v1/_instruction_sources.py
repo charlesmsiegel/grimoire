@@ -149,7 +149,7 @@ def _declined_weather_location(mapper, campaign):
 
 
 def map_files(mapper):
-    from . import reference_files
+    from . import reference_files, review_history
     from .audit_history import LIVE as AUDIT_FAMILIES
     from .story_ledgers import FILES as STORY_FILES
     from .tracker_layer_input import capture
@@ -223,6 +223,7 @@ def map_files(mapper):
                         mapper.unresolved(legacy, "whole_file_excluded_by_selection")
                         continue
                 elif (scope in partial or mapper.skipped(legacy)
+                        or (STORY_FILES[name] in review_history.LIVE and review_history.declined(mapper, campaigns[scope]))
                         or (name == "weather.json" and _declined_weather_location(mapper, campaigns[scope]))
                         or (STORY_FILES[name] in AUDIT_FAMILIES and _declined_evidence_source(mapper, scope))
                         or mapper.skipped(mapper.legacy(f"campaigns/{scope}/appearances.json"))
@@ -314,6 +315,15 @@ def map_files(mapper):
             continue
         parent, members = None, ()
         status = "verified_original"
+        if family in review_history.LIVE:
+            try:
+                data, projected = review_history.capture(family, data)
+            except (ValueError, TypeError, RecursionError):
+                mapper.unresolved(legacy, "review_history_withheld")
+                continue
+            if projected:
+                parent, digest = digest, hashlib.sha256(data).hexdigest()
+                members, status = review_history.MEMBERS, "selected_members"
         if root == "campaigns" and scope in partial and family in ("responses", "authors_notes", "roll_witness", "proposal_witness"):
             from ._instruction_members import subset
             actors = {a.extras["v1"]["ref"].replace("/", ":", 1) for a in campaigns[scope].actors}

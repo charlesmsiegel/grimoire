@@ -234,9 +234,12 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
             if source and family in roll_history.LIVE and not roll_history.whole(source):
                 source = None
             uses = []
-            for operation in ("read_story_original", "browse_story_ledger"):
+            portable = source and source.get("parent_sha256")
+            if portable:
+                uses.append({"operation": "read_story_original", "status": "pending", "reason": "local_fields_withheld"})
+            for operation in ("read_portable_history" if portable else "read_story_original", "browse_story_ledger"):
                 use = {"operation": operation, "status": "pending", "reason": "story_source_unavailable"}
-                if source and source["sha256"] == entry["sha256"]:
+                if source and (portable or source["sha256"]) == entry["sha256"]:
                     if operation == "browse_story_ledger" and source.get("pending"):
                         use["reason"] = source["pending"]
                     else:
@@ -681,15 +684,18 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_c
         if use["operation"] in ("read_reference_original", "browse_reference_file"):
             from .reference_files import check
             return check(store, archive, owner, key, digest, use)
-        if use["operation"] in ("read_story_original", "browse_story_ledger"):
+        if use["operation"] in ("read_story_original", "read_portable_history", "browse_story_ledger"):
             from grimoire.core.identity import ScopeRef
             from .story_ledgers import KIND_BY_FAMILY, decode, verified
 
             kind = KIND_BY_FAMILY[use["family"]]
             source, data = verified(store, owner, ScopeRef.parse(use["scope"]), kind, use["ref"], archive=archive)
-            if source.path != key or source.sha256 != digest:
+            portable = bool(source.parent_sha256)
+            if (source.path != key or (source.parent_sha256 or source.sha256) != digest
+                    or use["operation"] == "read_story_original" and portable
+                    or use["operation"] == "read_portable_history" and not portable):
                 raise ValueError("The planning edition does not match this file")
-            if use["operation"] == "browse_story_ledger" and decode(source.family, data)[1]:
+            if use["operation"] == "browse_story_ledger" and decode(source.family, data, portable=portable)[1]:
                 return {"status": "pending", "reason": "malformed_story_records"}
             return None
         if use["operation"] == "open_authored_revision":

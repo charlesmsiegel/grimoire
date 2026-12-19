@@ -970,6 +970,8 @@ Voice/immersion implementations and UI exit 119 are absent.
 
 ## Complete V1 library transfer
 
+[Campaign review history](../IMPORT_V1.md#imported-campaign-review-history) covers Chronicle save journals, retained send markers and archived continuity nominations. [Tagged reader and sync tests](../../backend/tests/test_v1_review_history.py) check historical evidence and withholding of local coordinates and approvals. Live restoration, reconciliation and interrupted-write recovery remain open.
+
 [Roll history tests](../../backend/tests/test_v1_roll_history.py) compare saved outcomes to the released dice replay, preserve historical decisions and verify that partial approvals never release entire files. [Director review](../IMPORT_V1.md#imported-rolls-and-roll-proposals) leaves live decisions, projection recovery and narration pending.
 
 [Library and world file tests](../../backend/tests/test_v1_reference_files.py) compare custom styles, rates, dismissed chores, world tags and world calendar defaults to 0.2.1 and check offline paired access, selection, original downloads and rejected JSON. [The saved report](../IMPORT_V1.md#imported-library-and-world-files) leaves live settings pending.
