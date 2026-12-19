@@ -139,7 +139,7 @@ jobs:
     # slower still. The app and rest groups each have two shards after slow runners reached their job
     # limits with passing pytest summaries. See tests/conftest.py and docs/TESTING.md#ci-gate.
     # The Ubuntu cells are the os x python x shard product; each include entry names another OS, so it
-    # adds a cell of its own. Windows runs one shard per cell and macOS groups the smaller shards.
+    # adds a cell of its own. Windows splits rest-late across five cells. macOS groups smaller shards.
     # Slow compatibility cells have a per-cell deadline when the default is too short.
     timeout-minutes: ${{ matrix.timeout || (matrix.os == 'ubuntu-24.04' && matrix.shard == 'rest-late') && 45 || 30 }}
     strategy:
@@ -199,7 +199,23 @@ jobs:
             timeout: 45
           - os: windows-latest
             python: "3.11"
-            shard: rest-late
+            shard: late-other
+            timeout: 90
+          - os: windows-latest
+            python: "3.11"
+            shard: late-v1-a-f
+            timeout: 90
+          - os: windows-latest
+            python: "3.11"
+            shard: late-v1-g-p
+            timeout: 90
+          - os: windows-latest
+            python: "3.11"
+            shard: late-v1-q-r
+            timeout: 90
+          - os: windows-latest
+            python: "3.11"
+            shard: late-v1-s-z
             timeout: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

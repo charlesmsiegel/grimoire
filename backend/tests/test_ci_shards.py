@@ -16,6 +16,7 @@ TESTS = Path(__file__).parent
 WORKFLOW = TESTS.parents[1] / ".github" / "workflows" / "ci.yml"
 UBUNTU_MIGRATION = "(matrix.os == 'ubuntu-24.04' && matrix.shard == 'rest-late') && 45"
 COMPAT_BUDGET = "${{ matrix.timeout || " + UBUNTU_MIGRATION + " || 30 }}"
+WINDOWS_LATE = ("late-other", "late-v1-a-f", "late-v1-g-p", "late-v1-q-r", "late-v1-s-z")
 
 
 def _collected(shard: str) -> set[str]:
@@ -67,6 +68,32 @@ def test_shard_boundaries_and_priority(name, shard):
     assert shard_of(name) == shard
 
 
+def test_windows_parts_keep_priority_and_cover_the_original_files():
+    from conftest import part_of
+
+    for name in (path.name for path in TESTS.glob("test_*.py")):
+        if shard_of(name) == "rest-late":
+            assert part_of(name) in WINDOWS_LATE
+        else:
+            assert part_of(name) == shard_of(name)
+    for letters, part in zip(("abcdef", "ghijklmnop", "qr", "stuvwxyz"), WINDOWS_LATE[1:], strict=True):
+        for letter in letters:
+            assert part_of(f"test_v1_{letter}.py") == part
+    for name in ("test_voice.py", "test_v1_2.py", "test_v1.py"):
+        assert part_of(name) == "late-other"
+    for key, shard in (("sync", "sync"), ("scene", "scenes"), ("page", "app-late"),
+                       ("store", "stores"), ("recovery", "explorations")):
+        assert part_of(f"test_v1_{key}.py") == shard
+
+
+@pytest.mark.skipif(bool(os.environ.get("GRIMOIRE_TEST_SHARD")), reason="checked by unsharded runs")
+def test_windows_parts_match_the_full_late_collection():
+    whole = _collected("rest-late")
+    parts = [_collected(part) for part in WINDOWS_LATE]
+    assert all(parts) and set().union(*parts) == whole
+    assert sum(map(len, parts)) == len(whole)
+
+
 @pytest.mark.skipif(bool(os.environ.get("GRIMOIRE_TEST_SHARD")),
                     reason="checked once, by the unsharded jobs")
 def test_collection_under_each_shard_is_disjoint_and_complete():
@@ -79,7 +106,8 @@ def test_collection_under_each_shard_is_disjoint_and_complete():
 def test_shards_joined_by_plus_run_together_and_a_wrong_name_is_refused():
     for first, second in [("peersync", "deletion-explorations"), ("app", "app-late"), ("rest", "rest-late")]:
         assert _collected(first + "+" + second) == _collected(first) | _collected(second)
-    for wrong in ("peersync+nowhere", "peersync+peersync", "+"):
+    for wrong in ("peersync+nowhere", "peersync+peersync", "+", "rest-late+late-other",
+                  "late-v1-q-r+rest-late", "late-v1-g-p+late-v1-g-p"):
         env = {**os.environ, "GRIMOIRE_TEST_SHARD": wrong}
         result = subprocess.run([sys.executable, "-m", "pytest", str(TESTS), "--collect-only", "-q", "-p", "no:cacheprovider"],
                                 capture_output=True, text=True, env=env, cwd=TESTS.parent, check=False)
@@ -113,7 +141,7 @@ def _compat_cells() -> list[tuple[str, str, str | None, int | None]]:
 def test_the_workflow_runs_every_shard_on_every_sharded_os():
     """Every OS and Python runs each shard exactly once, and the compat job passes the shard on."""
     cells = _compat_cells()
-    assert len(cells) + len(SHARDS) + 1 == 49  # Compatibility, domain and voice.
+    assert len(cells) + len(SHARDS) + 1 == 53  # Compatibility, domain and voice.
     assert len(cells) == len({cell[:3] for cell in cells})
     runs: dict[tuple[str, str], list[str]] = {}
     jobs: dict[tuple[str, str], list[str]] = {}
@@ -121,13 +149,15 @@ def test_the_workflow_runs_every_shard_on_every_sharded_os():
         assert shard is not None, f"{os_name} py{python} runs the whole suite in one job"
         runs.setdefault((os_name, python), []).extend(shard.split("+"))
         jobs.setdefault((os_name, python), []).append(shard)
-    for (os_name, python), shards in runs.items():
-        assert sorted(shards) == sorted(SHARDS), f"{os_name} py{python} runs {shards}"
+    windows = ("windows-latest", "3.11")
+    windows_shards = (set(SHARDS) - {"rest-late"}) | set(WINDOWS_LATE)
+    for key, shards in runs.items():
+        assert sorted(shards) == sorted(windows_shards if key == windows else SHARDS), (key, shards)
     individual = {("ubuntu-24.04", "3.12"), ("ubuntu-24.04", "3.13"), ("windows-latest", "3.11")}
     mac = ("macos-latest", "3.11")
     assert set(jobs) == individual | {mac}
     for cell in individual:
-        assert sorted(jobs[cell]) == sorted(SHARDS)
+        assert sorted(jobs[cell]) == sorted(windows_shards if cell == windows else SHARDS)
     assert set(jobs[mac]) == {"store-explorations+deletion-explorations+explorations+sync+peersync",
                              "stores+scenes+app+app-late", "rest", "rest-late"}
     text = WORKFLOW.read_text(encoding="utf-8")
@@ -151,7 +181,23 @@ def test_the_workflow_applies_only_the_bounded_compat_timeout_overrides():
                          ("windows-latest", "3.11", "scenes"): 45,
                          ("windows-latest", "3.11", "app-late"): 45,
                          ("windows-latest", "3.11", "rest"): 45,
-                         ("windows-latest", "3.11", "rest-late"): 90}, "unexpected compat timeout overrides"
+                         **{("windows-latest", "3.11", part): 90
+                            for part in WINDOWS_LATE}}, "unexpected compat timeout overrides"
+
+
+def test_windows_parts_cannot_be_lost_repeated_replaced_or_retimed(tmp_path, monkeypatch):
+    original = WORKFLOW.read_text(encoding="utf-8")
+    cell = '          - os: windows-latest\n            python: "3.11"\n            shard: late-v1-g-p\n            timeout: 90\n'
+    assert original.count(cell) == 1
+    modified = tmp_path / "ci.yml"
+    monkeypatch.setattr(sys.modules[__name__], "WORKFLOW", modified)
+    for replacement in ("", cell * 2, cell.replace("late-v1-g-p", "rest-late")):
+        modified.write_text(original.replace(cell, replacement), encoding="utf-8")
+        with pytest.raises(AssertionError):
+            test_the_workflow_runs_every_shard_on_every_sharded_os()
+    modified.write_text(original.replace(cell, cell.replace("90", "100")), encoding="utf-8")
+    with pytest.raises(AssertionError, match="unexpected compat timeout overrides"):
+        test_the_workflow_applies_only_the_bounded_compat_timeout_overrides()
 
 
 def test_the_domain_job_runs_every_shard_once():

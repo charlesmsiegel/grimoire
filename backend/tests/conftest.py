@@ -20,6 +20,7 @@ pytest_plugins = ["pytester"]
 #: unset runs everything. Several shards joined by ``+`` run in one job.
 SHARDS = ("store-explorations", "deletion-explorations", "explorations", "sync", "peersync", "stores", "scenes",
           "app", "app-late", "rest", "rest-late")
+LATE_PARTS = ("late-other", "late-v1-a-f", "late-v1-g-p", "late-v1-q-r", "late-v1-s-z")
 
 
 def is_exploration(name: str) -> bool:
@@ -48,16 +49,32 @@ def shard_of(name: str) -> str:
     return "rest" if name < "test_j" else "rest-late"
 
 
+def part_of(name: str) -> str:
+    """Windows splits the same rest-late files into five jobs without changing shard priority."""
+    shard = shard_of(name)
+    if shard != "rest-late":
+        return shard
+    if name.startswith("test_v1_"):
+        initial = name[len("test_v1_"):][:1]
+        for part in LATE_PARTS[1:]:
+            start, end = part.split("-")[-2:]
+            if start <= initial <= end:
+                return part
+    return "late-other"
+
+
 def asked_shards() -> tuple[str, ...]:
-    """The shards ``GRIMOIRE_TEST_SHARD`` asks for: one, or several joined by ``+``; none when it is unset."""
-    return tuple(part for part in os.environ.get("GRIMOIRE_TEST_SHARD", "").split("+") if part)
+    """Expand the full rest-late selector so overlapping requests fail the duplicate check."""
+    names = os.environ.get("GRIMOIRE_TEST_SHARD", "").split("+")
+    return tuple(part for name in names if name for part in (LATE_PARTS if name == "rest-late" else (name,)))
 
 
 def pytest_configure(config):
     asked = asked_shards()
-    if any(shard not in SHARDS for shard in asked) or len(set(asked)) != len(asked) \
+    valid = SHARDS + LATE_PARTS
+    if any(shard not in valid for shard in asked) or len(set(asked)) != len(asked) \
             or (os.environ.get("GRIMOIRE_TEST_SHARD") and not asked):
-        raise pytest.UsageError(f"GRIMOIRE_TEST_SHARD must be one of {SHARDS}, several joined by '+', or unset, "
+        raise pytest.UsageError(f"GRIMOIRE_TEST_SHARD must be one of {valid}, disjoint groups joined by '+', or unset, "
                                 f"not {os.environ.get('GRIMOIRE_TEST_SHARD')!r}")
 
 
@@ -65,7 +82,7 @@ def pytest_ignore_collect(collection_path: Path, config):
     asked = asked_shards()
     if not asked or collection_path.suffix != ".py" or not collection_path.name.startswith("test_"):
         return None
-    return None if shard_of(collection_path.name) in asked else True
+    return None if part_of(collection_path.name) in asked else True
 
 
 def pytest_report_header(config):
