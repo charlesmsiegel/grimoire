@@ -54,13 +54,15 @@ RELATIONSHIP_FILES = {"relationships.json": "relationship_standing",
                       "relationship_history.json": "relationship_history"}
 CAMPAIGN_FACTS = "campaign_facts"
 CAMPAIGN_EVENTS = "scheduled_campaign_events"
-#: Campaign-local state the first importer does not carry (V1 overlay docstring).
+STORY_FILES = {"plot.json": "plot_threads", "scene_ideas.json": "scene_ideas",
+               "continuity.json": "continuity_decisions", "played.json": "greeting_progress",
+               "notices.json": "notice_history", "pins.json": "context_rules", "sync_pins.json": "world_update_holds"}
+#: Campaign-local state hashed for separate import review (V1 overlay docstring).
 CAMPAIGN_UNSUPPORTED_FILES = frozenset({
     "climate.json", "changes.json",
-    "sheet_baselines.json", "proposals.json", "plot.json",
-    "rolls.json", "responses.json", "notices.json", "pins.json", "sync_pins.json",
-    "weather.json", "scene_ideas.json", "continuity.json", "continuity_candidates.json",
-    "commits.json", "provenance.json", "played.json", "attempts.json",
+    "sheet_baselines.json", "proposals.json", *STORY_FILES,
+    "rolls.json", "responses.json", "weather.json", "continuity_candidates.json",
+    "commits.json", "provenance.json", "attempts.json",
     "authors_notes.json", "membership_review_tokens.json", "revision.txt",
     "activity.txt", "plotmap.json"})
 CAMPAIGN_UNSUPPORTED_DIRS = frozenset({"response-prompts", "tracker", "rewrites", "prompts",
@@ -187,8 +189,7 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(CAMPAIGN_CLOCK_FILES[name.casefold()], **scope)
         if campaign and name.casefold() == "events.json":
             return _interpreted(CAMPAIGN_EVENTS, **scope)
-        if campaign and (name in CAMPAIGN_UNSUPPORTED_FILES or name.lower() in (
-                "plot.json", "scene_ideas.json", "continuity.json")):
+        if campaign and (name in CAMPAIGN_UNSUPPORTED_FILES or name.lower() in STORY_FILES):
             return _unsupported("campaign_state", **scope)
         if not campaign and name in WORLD_UNSUPPORTED_FILES:
             return _unsupported("world_state", **scope)

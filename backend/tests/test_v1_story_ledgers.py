@@ -151,7 +151,7 @@ def test_director_browser(tmp_path, browser):  # noqa: F811
         page.get_by_role("heading", name="Your characters").wait_for()
         page.evaluate("(id) => location.hash = '#/chronicle/' + id", CAMPAIGN_ID)
         page.get_by_text("Director view", exact=True).click()
-        page.get_by_text("Imported plot threads, scene ideas and continuity", exact=True).click()
+        page.get_by_text("Imported V1 planning and campaign history", exact=True).click()
         page.get_by_text("The key", exact=True).wait_for()
         page.get_by_role("button", name="Scene ideas", exact=True).click()
         page.get_by_text(PRIVATE, exact=True).first.wait_for()

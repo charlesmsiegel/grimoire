@@ -663,17 +663,19 @@ def _imported_journal_originals(ctx, args):
 
 def _story(ctx, args, *, original=False):
     import base64
-    from grimoire.import_v1.continuity import SECTIONS
-    from grimoire.import_v1.story_ledgers import KINDS, verified, view
+    from grimoire.import_v1.story_ledgers import FILTERS, verified, view
     from grimoire.store import StoreError
 
     _director(args, "Imported planning history")
     scope = _campaign(args)
     kind, edition = args.get("kind"), args.get("edition")
     status, query, offset = args.get("status", "all"), args.get("query", ""), args.get("offset", 0)
-    choices = {"plot": ("all", "open", "closed"), "ideas": ("all", "used", "active", "dismissed"),
-               "continuity": ("all", *SECTIONS)}
-    if (not isinstance(kind, str) or kind not in KINDS or status not in choices[kind]
+    scene, posts = args.get("scene"), args.get("posts")
+    if "scene" in args or "posts" in args:
+        if (kind != "pins" or original or not isinstance(scene, str) or not scene.strip() or len(scene) > 500
+                or type(posts) is not int or not 0 <= posts <= 2**53 - 1):
+            raise ApiRefused("invalid_field", "Enter a scene ID and non-negative post count together.")
+    if (not isinstance(kind, str) or kind not in FILTERS or status not in ("all", *FILTERS[kind])
             or not isinstance(query, str) or len(query) > 500 or type(offset) is not int or offset < 0
             or edition is not None and not isinstance(edition, str)):
         raise ApiRefused("invalid_field", "Choose a planning ledger, edition and page.")
@@ -681,7 +683,7 @@ def _story(ctx, args, *, original=False):
         if original:
             source, raw = verified(ctx.store, ctx.owner, scope, kind, edition)
             return {"path": source.path, "original": base64.b64encode(raw).decode("ascii")}
-        return view(ctx.store, ctx.owner, scope, kind, edition, query, status, offset)
+        return view(ctx.store, ctx.owner, scope, kind, edition, query, status, offset, scene=scene, posts=posts)
     except (KeyError, ValueError, TypeError, StoreError, OSError) as error:
         raise ApiRefused("story_unavailable", "The reviewed planning edition is unavailable.") from error
 

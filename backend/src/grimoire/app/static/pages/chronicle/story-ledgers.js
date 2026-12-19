@@ -9,6 +9,15 @@ export function storyLedgers(ctx, campaign) {
   let revision = 0;
 
   function entry(row, kind) {
+    if (["played", "notices", "sync_pins", "pins"].includes(kind)) {
+      return el("li", { class: "g-card g-stack" }, el("strong", {}, row.id),
+        field("Recorded status", row.status), field("Fixed day", row.day), field("Occurrence", row.subject),
+        field("Acknowledged", row.noticed_at), field("Scene", row.scene || row.sid),
+        field("Reference", row.ref), field("Scope", row.scope), field("Created", row.created),
+        field("Post count at creation", row.created_posts?.toString()),
+        kind === "pins" ? field("Post window", row.ttl_posts ? String(row.ttl_posts) : "Unlimited") : null,
+        field("V1 preview", row.effect), field("Posts remaining", row.remaining == null ? "" : String(Math.max(0, row.remaining))));
+    }
     if (kind === "continuity") {
       return el("li", { class: "g-card g-stack" }, el("strong", {}, row.id),
         field("Section", row.status), field("Recorded target", row.to), field("Final recorded target", row.resolved),
@@ -30,19 +39,19 @@ export function storyLedgers(ctx, campaign) {
       el("span", { class: "g-muted" }, row.status + " · " + row.id), ...detail);
   }
 
-  async function load(kind, edition = null, status = "all", query = "", offset = 0) {
+  async function load(kind, edition = null, status = "all", query = "", offset = 0, preview = {}) {
     const version = ++revision;
     const current = () => version === revision && panel.isConnected;
     body.replaceChildren(el("p", { role: "status" }, "Opening planning history…"));
     let result;
     try {
-      result = await ctx.api("chronicle.imported_story", { ...args, kind, edition, status, query, offset });
+      result = await ctx.api("chronicle.imported_story", { ...args, kind, edition, status, query, offset, ...preview });
     } catch (error) {
       if (current()) body.replaceChildren(el("p", { role: "alert" }, "This planning edition could not be verified."));
       return;
     }
     if (!current()) return;
-    const name = { plot: "plot.json", ideas: "scene_ideas.json", continuity: "continuity.json" }[kind];
+    const name = kind === "ideas" ? "scene_ideas.json" : kind + ".json";
     if (!result.editions.length) {
       body.replaceChildren(el("p", {}, "No reviewed editions of " + name + "."));
       return;
@@ -64,25 +73,49 @@ export function storyLedgers(ctx, campaign) {
     }
     if (kind === "continuity") body.append(el("p", {}, "These recorded decisions have no effect on live records. Their targets may no longer exist."));
     if (result.issues.length) body.append(el("p", { role: "alert" },
-      (kind === "continuity" ? "Check the original for " : "Check the original for incomplete records at positions ") +
+      (["plot", "ideas"].includes(kind) ? "Check the original for incomplete records at positions " : "Check the original for ") +
       result.issues.join(", ")));
     const filters = { plot: ["all", "open", "closed"], ideas: ["all", "active", "used", "dismissed"],
-      continuity: ["all", "aliases", "links", "suppressions"] }[kind];
+      continuity: ["all", "aliases", "links", "suppressions"], played: ["all", "played", "completed", "skipped"],
+      notices: ["all", "event", "holiday", "unknown"], sync_pins: ["all", "held", "released"],
+      pins: ["all", "pin", "exclude"] }[kind];
     const chooser = el("select", { "aria-label": "Planning status" },
       filters.map(value => el("option", { value }, value === "open" ? "Open and advanced" : value)));
     chooser.value = status;
     const search = ui.field("Search planning history", { value: query });
-    body.append(chooser, search.node, button("Filter history", () => load(kind, selected, chooser.value, search.input.value)),
+    if (kind === "sync_pins") body.append(el("p", {}, "These holds paused world updates to the campaign. Device sync is unaffected."));
+    let scene, count;
+    if (kind === "pins") {
+      scene = ui.field("V1 scene ID", { value: preview.scene });
+      count = ui.field("Transcript post count", { value: preview.posts });
+      body.append(el("p", {}, "Enter both fields to preview V1 context rules before filtering. Leave both blank to browse stored rules. Live prompts are unchanged."),
+        scene.node, count.node);
+    }
+    function filter() {
+      const params = {};
+      if (scene && (scene.value || count.value)) {
+        if (!scene.value.trim() || scene.value.length > 500 || !/^\d+$/.test(count.value) || !Number.isSafeInteger(Number(count.value))) {
+          count.setError("Enter a scene ID of up to 500 characters and a whole post count of zero or more.");
+          return;
+        }
+        params.scene = scene.value;
+        params.posts = Number(count.value);
+      }
+      return load(kind, selected, chooser.value, search.value, 0, params);
+    }
+    body.append(chooser, search.node, button("Filter history", filter),
       el("p", { role: "status" }, result.total + " matching records"),
       el("ul", { class: "g-stack" }, result.rows.map(row => entry(row, kind))));
-    if (offset) body.append(button("Previous records", () => load(kind, selected, status, query, offset - 20)));
-    if (offset + 20 < result.total) body.append(button("Next records", () => load(kind, selected, status, query, offset + 20)));
+    if (offset) body.append(button("Previous records", () => load(kind, selected, status, query, offset - 20, preview)));
+    if (offset + 20 < result.total) body.append(button("Next records", () => load(kind, selected, status, query, offset + 20, preview)));
   }
 
-  const panel = el("details", { class: "g-card g-stack" }, el("summary", {}, "Imported plot threads, scene ideas and continuity"),
-    el("p", {}, "These are historical records. References use the original V1 names."),
+  const panel = el("details", { class: "g-card g-stack" }, el("summary", {}, "Imported V1 planning and campaign history"),
+    el("p", {}, "These records use original V1 names. Importing this history leaves live campaign settings unchanged."),
     el("div", { class: "g-row" }, button("Plot threads", () => load("plot")), button("Scene ideas", () => load("ideas")),
-      button("Continuity decisions", () => load("continuity"))), body);
+      button("Continuity decisions", () => load("continuity")), button("Greeting progress", () => load("played")),
+      button("Acknowledged notices", () => load("notices")), button("Context rules", () => load("pins")),
+      button("World update holds", () => load("sync_pins"))), body);
   panel.addEventListener("toggle", () => {
     if (panel.open && !revision) ctx.act(() => load("plot"));
   });

@@ -308,6 +308,7 @@ def _with_response_files(plan, scene, record):
     from grimoire.migrate_v1._layout import TRACKER_INDEX, TRACKER_SNAPSHOT
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER
     from ._instruction_sources import CHRONICLE_FILES, COMMITMENTS, REPLAY
+    from .story_ledgers import KIND_BY_FAMILY
     from .quick_reply_records import FAMILY as QUICK_REPLIES
 
     campaign = next(c for c in plan.desired.campaigns if c.campaign_id == scene.ref.campaign_id)
@@ -324,8 +325,7 @@ def _with_response_files(plan, scene, record):
             "history_knowledge", "change_journal", "campaign_facts", "relationship_standing", "relationship_history",
             QUICK_REPLIES, TRACKER_FIELD_LAYER, TRACKER_INDEX, TRACKER_SNAPSHOT, REPLAY,
             "campaign_clock", "campaign_calendar", "scheduled_events_source", COMMITMENTS, SAMPLER,
-            "plot_threads", "scene_ideas", "continuity_decisions",
-        ) or family in CHRONICLE_FILES:
+        ) or family in CHRONICLE_FILES or family in KIND_BY_FAMILY:
             continue
         if family in ("alternates", "steering", "review_witness") and not path.startswith(scene_stem + "."):
             continue
