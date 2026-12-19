@@ -1,5 +1,6 @@
 // Browse the last full scan offline. Each preview and refresh explicitly names its inventory generation.
 import { trackerPanel } from "../tracker-fields.js";
+import { referenceFiles } from "./reference-files.js";
 import { sourcePathLabel } from "../../shell/ui.js";
 
 export function sourceDiagnostic(row) {
@@ -78,6 +79,7 @@ export function catalogForm({ ctx, ui, el, check, show, review, facts, rows, pre
   }
   function reportView(receipt) {
     const report = receiptReport(receipt);
+    if (report && ctx.has?.("imports.v1_reference_files")) report.append(referenceFiles(ctx, receipt));
     if (report) report.append(fileEvidence({ archive_id: receipt.archive_id, run: receipt.runs }));
     if (report && ctx.has?.("tracker.scopes")) report.append(trackerPanel(ctx, "library", receipt.archive_id));
     return report;

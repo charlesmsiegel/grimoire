@@ -148,10 +148,12 @@ def _declined_weather_location(mapper, campaign):
 
 
 def map_files(mapper):
+    from . import reference_files
     from .audit_history import LIVE as AUDIT_FAMILIES
     from .story_ledgers import FILES as STORY_FILES
     from .tracker_layer_input import capture
 
+    reference_files.capture(mapper)
     mapper.tracker_layer_inputs = capture(mapper)
     campaigns = {c.v1_id: c for c in mapper.out.campaigns}
     scene_ids = {cid: {s.history.source.path.rsplit("/", 1)[-1][:-3] for s in c.scenes}
@@ -341,6 +343,7 @@ def snapshot_paths(data):
 
 
 def publish_files(plan, admitted):
+    from .reference_data import LIBRARY, LIBRARY_KINDS
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER_PRESET
     from .scene_sampler_records import LIBRARY as SAMPLER_LIBRARY, preset_record
 
@@ -349,6 +352,8 @@ def publish_files(plan, admitted):
         if source.scope.startswith("campaign:"):
             if source.scope not in campaign_scopes:
                 continue
+        elif source.scope == LIBRARY and source.family in LIBRARY_KINDS:
+            pass
         elif (source.family != SAMPLER_PRESET or source.scope != SAMPLER_LIBRARY) and not plan._source_usable(source.scope):
             continue
         legacy = f"v1:{source.archive}:{source.path}"

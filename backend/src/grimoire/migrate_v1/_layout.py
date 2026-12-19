@@ -139,7 +139,7 @@ def classify(parts: tuple[str, ...], is_dir: bool) -> Layout:
             return _interpreted("config")
         if top.casefold() == "prompt_layout.json":
             return Layout(HASHED, "prompt_layout")
-        if top in UNSUPPORTED_ROOT_FILES:
+        if top in UNSUPPORTED_ROOT_FILES or top.lower() in ("pricing.json", "chores.json"):
             return _unsupported("settings")
         return _UNKNOWN
     if top.casefold() == "response_presets" and len(parts) == 2 and parts[1].casefold().endswith(".md"):
@@ -150,7 +150,7 @@ def classify(parts: tuple[str, ...], is_dir: bool) -> Layout:
             return Layout(HASHED, "module_member", {"role": role})
     if top.casefold() == DIRECTORY and len(parts) == 2 and parts[-1].casefold().endswith(".json"):
         return _interpreted(FAMILY)
-    if top in UNSUPPORTED_ROOT_DIRS:
+    if top in UNSUPPORTED_ROOT_DIRS or top.lower() == "styles":
         return _unsupported("settings")
     if top in ("worlds", "campaigns") and len(parts) >= 3:
         scope = "world" if top == "worlds" else "campaign"
@@ -193,7 +193,7 @@ def _scoped(rest: tuple[str, ...], scope: dict) -> Layout:
             return _interpreted(CAMPAIGN_EVENTS, **scope)
         if campaign and (name in CAMPAIGN_UNSUPPORTED_FILES or name.lower() in STORY_FILES):
             return _unsupported("campaign_state", **scope)
-        if not campaign and name in WORLD_UNSUPPORTED_FILES:
+        if not campaign and (name in WORLD_UNSUPPORTED_FILES or name.lower() in ("calendar.json", "tags.md")):
             return _unsupported("world_state", **scope)
         return _UNKNOWN
     if head == "sheets" and (coords := sheet_coordinates(rest, scope)):

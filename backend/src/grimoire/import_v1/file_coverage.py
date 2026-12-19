@@ -113,7 +113,7 @@ def _gap_operation(path, owners, whole):
         operations = _CAMPAIGN_GAPS if parts[0] == "campaigns" else _WORLD_GAPS
         return operations.get(parts[2].casefold())
     if whole:
-        if len(parts) == 2 and parts[0] == "styles" and path.casefold().endswith(".md"):
+        if len(parts) == 2 and parts[0].lower() == "styles" and path.casefold().endswith(".md"):
             return "apply_custom_style"
         return _LIBRARY_GAPS.get(path.casefold())
     return None
@@ -128,11 +128,15 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
     from .relationship_records import FILES
     from .tracker_layer_input import _lookup
     from .story_ledgers import FILES as STORY_FILES, LIVE
+    from . import reference_data as reference
     from grimoire.migrate_v1._sampling import FAMILY as SAMPLER, scoped_lookups
 
     scenes = {LegacyId.parse(row["legacy_id"]).path: row for row in mapping["scenes"]}
     selected_campaigns = set(selection.campaigns)
     ledgers = {item["path"]: item for item in mapping.get("instruction_sources", ()) if item["family"] in LIVE}
+    references = {(item["path"], item.get("parent_sha256") or item["sha256"]): item
+                  for item in mapping.get("instruction_sources", ())
+                  if item["family"] in reference.PENDING}
     scene_paths = {row["path"] for row in manifest["scenes"] if row["campaign"] in selected_campaigns}
     authored = {LegacyId.parse(row["legacy_id"]).path: row["ref"] for row in mapping.get("records", ())}
     chosen = {"world": selection.worlds, "campaign": selected_campaigns}
@@ -206,6 +210,20 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         parts = path.split("/")
         legacy = entry.get("legacy_id")
         if entry["kind"] != "file" or not legacy or legacy in selection.skip:
+            continue
+        kind = reference.coordinate(path)
+        if kind and (whole if kind in reference.LIBRARY_KINDS else parts[1] in full_owners["worlds"]):
+            source = references.get((path, entry.get("sha256")))
+            if not source:
+                continue
+            use = {"status": "planned", "family": kind, "scope": source["scope"], "ref": source["ref"]}
+            original = ({"status": "pending", "reason": "reference_fields_withheld"}
+                        if source.get("parent_sha256") else use)
+            reviewed[path] = {"sha256": entry["sha256"], "uses": [
+                {"operation": "read_reference_original", **original},
+                {"operation": "browse_reference_file", **use},
+                {"operation": reference.PENDING[kind], "status": "pending", "reason": "reference_adoption_pending"},
+            ]}
             continue
         if (len(parts) == 3 and parts[0] == "campaigns" and parts[1] in selected_campaigns
                 and parts[2].lower() in STORY_FILES):
@@ -535,7 +553,7 @@ def review_files(manifest, selection, mapping, not_imported, previous, scope, *,
         if not entry or entry["kind"] != "file" or not entry.get("sha256") or entry.get("legacy_id") in selection.skip:
             continue
         operation = _gap_operation(path, full_owners, whole)
-        if operation:
+        if operation and (path, entry["sha256"]) not in references:
             row = reviewed.get(path, {})
             uses = row["uses"] if row.get("sha256") == entry["sha256"] else []
             pending_use = {"operation": operation, "status": "pending", "reason": "transfer_pending"}
@@ -656,6 +674,9 @@ def receipt_page(store, files, archive, owner, *, path=None, offset=0, tracker_c
             _check_holds(store, receipt_source(archive), receipt.run, evidence)
 
     def verify(key, digest, use):
+        if use["operation"] in ("read_reference_original", "browse_reference_file"):
+            from .reference_files import check
+            return check(store, archive, owner, key, digest, use)
         if use["operation"] in ("read_story_original", "browse_story_ledger"):
             from grimoire.core.identity import ScopeRef
             from .story_ledgers import KIND_BY_FAMILY, decode, verified

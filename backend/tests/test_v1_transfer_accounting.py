@@ -79,7 +79,7 @@ def test_losses_survive_approval_and_stay_scoped(tmp_path):
              "worlds/saltmarch/calendar.json", *(CAMPAIGN + "/" + name + ".json" for name in (
                  "plot", "climate", "weather", "scene_ideas", "continuity", "sheet_baselines", "rolls", "proposals"))}
     for path in files:
-        write(env.v1, path, "{}")
+        write(env.v1, path, "---\nlake: Lake\n---\n" if path.endswith("/tags.md") else "{}")
     before = tree_digest(env.v1)
     try:
         catalog = Catalog(env.store, home=env.home, environ={})
@@ -96,8 +96,7 @@ def test_losses_survive_approval_and_stay_scoped(tmp_path):
         for path in files:
             row = review["file_coverage"][path]
             assert row["sha256"] == hashlib.sha256((env.v1 / path).read_bytes()).hexdigest()
-            if path.endswith(("/plot.json", "/scene_ideas.json", "/continuity.json", "/sheet_baselines.json",
-                              "/climate.json", "/weather.json")):
+            if not path.endswith(("/rolls.json", "/proposals.json")):
                 assert [u["status"] for u in row["uses"]] == ["planned", "planned", "pending"]
             else:
                 assert len(row["uses"]) == 1 and row["uses"][0]["status"] == "pending"

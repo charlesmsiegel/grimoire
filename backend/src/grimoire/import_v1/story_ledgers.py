@@ -173,7 +173,7 @@ def _editions(store, owner, scope, kind, archive=None):
     return sources, receipt["written"]
 
 
-def _read(store, owner, source, written):
+def read_approved(store, owner, source, written):
     index = store.read(source.pin)
     chunks = file_descriptors(source.pin, index.envelope)
     for ref in (source.pin, *(SourceRef.parse(item["ref"]) for item in chunks)):
@@ -189,7 +189,7 @@ def verified(store, owner, scope, kind, edition, *, archive=None):
         if not isinstance(edition, str) or edition not in sources:
             raise OriginalUnavailable("Choose a reviewed planning edition")
         source = sources[edition]
-        return source, _read(store, owner, source, written)
+        return source, read_approved(store, owner, source, written)
 
 
 def _matches(value, needle):
@@ -210,7 +210,7 @@ def view(store, owner, scope, kind, edition, query, status, offset, *, scene=Non
                 return {"editions": editions, "selected": None}
             edition = editions[0]["edition"]
         source = sources[edition]
-        data = _read(store, owner, source, written)
+        data = read_approved(store, owner, source, written)
     result = {"editions": editions, "selected": edition}
     try:
         rows, issues = decode(source.family, data)

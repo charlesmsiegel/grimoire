@@ -276,6 +276,16 @@ The preview clears the scan's campaign-state loss for a readable, fully projecte
 
 Scene identifiers, cast, drivers and anchors retain their historical labels. They grant no authority or actor knowledge. The importer excludes these historical attachments from generation and holds them back on selective scene or cast exclusions. Live thread changes, idea adoption, prompt use and undo remain pending. Earlier V2 versions may lack some or all views. Refresh the inventory and approve a new preview to add planning history to an earlier import.
 
+### Imported library and world files
+
+Open **Import → V1 library → Show the last import report → Imported library and world files**. Filter filenames, choose an edition by its source digest and search within the file. The Director can download each verified original. If the report predates these readers, refresh the inventory and approve a new preview to add the files. Existing editions remain available on paired devices with V1 disconnected.
+
+A whole-library selection includes custom Markdown style guides, dismissed chore IDs and historical model rates. Copy a guide to reuse its text. Enter a V1 model name to check a table of up to 500 usable rates. Exact names take precedence over the longest matching wildcard prefix and then the default. A zero rate means free. An unmatched model is unpriced. Opening these files leaves prompts, budgets and current dismissals unchanged.
+
+Selecting a whole world includes its tag vocabulary and calendar defaults, including anchors, holidays, confirmation and warning periods. A campaign selection alone omits these defaults. Browsing runs no calendar plugins and leaves the campaign clock unchanged.
+
+The report flags malformed data and unrecognized settings. For partially readable JSON, only recognized values and the original digest can travel, and original download is unavailable. Retain V1 for recovery. File coverage tracks reading separately from adoption into live settings.
+
 ### Imported weather overrides
 
 Open **Chronicle → Director view → Imported V1 planning and campaign history**. **Campaign climate** shows the preset ID selected in `climate.json`. A preset may have been deleted or replaced. **Weather overrides** shows campaign and location spans from `weather.json`. Select a reviewed edition to inspect the original dates, fixed coordinates, recorded conditions and notes. V2 reconstructs V1's missing IDs and tiebreaks in memory. The import report flags repaired or duplicate spans and the exact original remains available.

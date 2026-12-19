@@ -246,6 +246,7 @@ class ReviewApi:
             "history.scan": self._history_scan, "history.preview": self._history_preview,
             "v1.scan": self._v1_scan, "v1.preview": self._v1_preview, "v1.receipts": self._v1_receipts,
             "v1.file_coverage": self._v1_file_coverage,
+            "v1.reference_files": self._v1_reference_files,
             "v1.status": self._v1_status,
             "rebase.candidates": self._rebase_candidates, "rebase.review": self._rebase_review,
             "rebase.preview": self._rebase_preview,
@@ -799,6 +800,25 @@ class ReviewApi:
         if self._scene_runner is None:
             self._scene_runner = SceneRunner(self.store, self.authority, self.handle, owner=self.owner)
         return has_current_actor_context(self._scene_runner, self.owner, chat, selected)
+
+    def _v1_reference_files(self, args: Mapping[str, object]) -> dict:
+        from grimoire.import_v1.reference_files import browse
+
+        if args.get("audience") != "director":
+            raise ReviewRefused("director_only", "Open the Director view of the saved import.")
+        archive = _text(args, "archive_id", limit=128)
+        run = _field(args, "run", int)
+        edition = _text(args, "edition", required=False, limit=512)
+        query = _field(args, "query", str, required=False, default="")
+        model = _field(args, "model", str, required=False)
+        offset = _field(args, "offset", int, required=False, default=0)
+        original = _field(args, "original", bool, required=False, default=False)
+        if len(query) > 500 or len(model or "") > 500 or offset < 0 or run < 1:
+            raise ReviewRefused("invalid_field", "Choose a saved report, search and page.")
+        try:
+            return browse(self.store, archive, self.owner, run, edition, query, offset, original, model)
+        except (V1Refused, OSError, KeyError, TypeError, ValueError, StoreError, RecursionError) as error:
+            raise ReviewRefused("reference_unavailable", "Reopen the saved report and check the selected file.") from error
 
     def _v1_file_coverage(self, args: Mapping[str, object]) -> dict:
         from grimoire.import_v1._plan import receipt_source
